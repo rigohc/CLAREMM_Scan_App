@@ -171,9 +171,12 @@ export async function connect() {
   const settings = await response.json();
   if (!settings.url || !settings.publishableKey) throw new Error('La conexión de inventario está incompleta.');
   const sdk = await sdkScript();
-  return sdk.createClient(settings.url, settings.publishableKey, {
+  const client = sdk.createClient(settings.url, settings.publishableKey, {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
   });
+  const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
+  const catalogWrites = settings.rastroCatalogWrites === true && loopback(location.hostname) && loopback(new URL(settings.url).hostname);
+  return { client, catalogWrites };
 }
 
 export async function loadContext(client, session, signal) {
@@ -220,7 +223,7 @@ export async function loadDashboard(client, context, branchId, days, signal) {
     activity: branchIds.length ? paged(() => movementQuery('id,created_at').like('reason', 'Captura scanner%')
       .gte('created_at', firstDay + 'T00:00:00-06:00').order('id'), signal)
       .then(result => captureSeries(result, days, now)) : captureSeries([], days, now),
-    recent: branchIds.length ? rows(withSignal(movementQuery('id,branch_id,operation,created_at,quantity,previous_quantity,new_quantity,reason,product_variants(size,products(estilo,color))')
+    recent: branchIds.length ? rows(withSignal(movementQuery('id,branch_id,operation,created_at,quantity,previous_quantity,new_quantity,reason,product_variants(size,products(id,estilo,color))')
       .order('created_at', { ascending: false }).order('id').limit(12), signal))
       .then(result => result.map(row => ({ ...row, branch: branchCodes.get(row.branch_id) }))) : [],
   };

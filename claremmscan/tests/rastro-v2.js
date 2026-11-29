@@ -13,6 +13,16 @@ const screenshotsDir = process.argv[2] || path.resolve(scanner, '..', 'entregabl
 const chromeBinary = process.env.RASTRO_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const sizes = [320, 360, 375, 390, 414, 768, 1024, 1280, 1440, 1920];
 const screenshots = new Set([360, 390, 768, 1024, 1280, 1440, 1920]);
+function isolatedConfig() {
+  const url = process.env.RASTRO_LOCAL_SUPABASE_URL;
+  const publishableKey = process.env.RASTRO_LOCAL_SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !publishableKey) return null;
+  try {
+    const parsed = new URL(url);
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return null;
+    return { url, publishableKey, rastroCatalogWrites: process.env.RASTRO_LOCAL_CATALOG_WRITES === '1' };
+  } catch { return null; }
+}
 const server = http.createServer(async (req, res) => {
   const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
   if (pathname === '/v2') {
@@ -20,12 +30,14 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
   if (pathname === '/api/supabase-config') {
-    if (serve) {
+    const config = serve ? isolatedConfig() : { url: 'https://example.invalid', publishableKey: 'fixture' };
+    res.setHeader('Cache-Control', 'no-store');
+    if (!config) {
       res.writeHead(503);
       return res.end();
     }
     res.setHeader('Content-Type', 'application/json');
-    return res.end(JSON.stringify({ url: 'https://example.invalid', publishableKey: 'fixture' }));
+    return res.end(JSON.stringify(config));
   }
   if (pathname.split('/').some(segment => segment.startsWith('.'))) {
     res.writeHead(404);
@@ -63,6 +75,9 @@ function stubSupabase() {
     { branch_id: 'n', quantity: 5, product_variants: { id: 'v3', size: '22', products: { estilo: '0900', color: 'CAFÉ', marca: 'Marca de prueba' } } },
   ];
   const review = [{ id: 'p1', descripcion: 'CLAREMM_REVIEW:{"status":"Pendiente","branch_code":"Juárez"}' }];
+  const inventory = [{ id: 'fixture-product', estilo: '000034', marca: 'Marca de prueba', color: 'NEGRO', precio: 659,
+    corrida: '18.0-21.5', linea: 'NIÑAS', estado: 'PENDIENTE EN SAZ', registry: [],
+    variants: [{ id: 'v1', size: '21.0', levels: [{ branch_id: 'j', quantity: 4 }] }] }];
   const movements = [{
     id: 'm1', branch_id: 'j', operation: 'add', created_at: now, quantity: 4, previous_quantity: 0, new_quantity: 4,
     reason: 'Captura scanner', product_variants: { size: '21.0', products: { estilo: '000034', color: 'NEGRO' } },
@@ -79,7 +94,7 @@ function stubSupabase() {
       let scoped;
       const query = {
         select(value, options) { selected = value; head = options?.head; return query; },
-        eq() { return query; }, gt() { return query; }, like() { return query; }, gte() { return query; },
+        eq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; }, gte() { return query; }, or() { return query; },
         in(field, values) { if (field === 'branch_id') scoped = values; return query; },
         order() { return query; }, limit() { return query; }, range() { return query; }, abortSignal() { return query; },
         // oxlint-disable-next-line unicorn/no-thenable -- Emula la ejecución diferida de las consultas Supabase.
@@ -87,7 +102,8 @@ function stubSupabase() {
           state.requests.push({ table, selected, scoped });
           const data = {
             organization_members: [{ role: 'operator', organizations: { id: 'test-company', name: 'Cuenta de pruebas' } }],
-            branches, products: review,
+            branches, products: selected.startsWith('id,estilo,color') ? inventory : review,
+            estilo_corridas: [{ corridas: { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
             inventory_levels: levels, inventory_movements_relational: movements,
           }[table];
           return Promise.resolve(resolve(head ? { data: null, count: 2 }
@@ -219,6 +235,178 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Salir de la demostración')"));
     await click('dialog .overlay-actions button');
 
+    const inventoryQuery = value => evaluate(`{
+      const input=document.querySelector('#inventory-query');input.value=${JSON.stringify(value)};
+      input.dispatchEvent(new Event('input'));input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
+    }`);
+    const choose = (selector, value) => evaluate(`{
+      const control=document.querySelector(${JSON.stringify(selector)});control.value=${JSON.stringify(value)};
+      control.dispatchEvent(new Event('change'));
+    }`);
+    const saveScreen = async name => {
+      const shot = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+      await fs.writeFile(path.join(screenshotsDir, name + '.png'), Buffer.from(shot.data, 'base64'));
+    };
+    await viewport(1440);
+    await evaluate("location.hash='#/inventario'");
+    await ready('Inventario');
+    await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 20"));
+    if (await evaluate("document.querySelector('.app-shell').classList.contains('app-shell--compact')")) await click('#sidebar-toggle');
+    await click('#inventory-next');
+    await until(() => evaluate("document.querySelector('.inventory-pages')?.textContent.includes('Página 2')"));
+    await click('#inventory-previous');
+    await until(() => evaluate("document.querySelector('.inventory-pages')?.textContent.includes('Página 1')"));
+    if (!(await evaluate("document.querySelector('.inventory-table') !== null"))) await click('#inventory-table-view');
+    await saveScreen('inventario-1440');
+    await inventoryQuery('00');
+    await until(() => evaluate("document.querySelector('.inventory-results').textContent.includes('Sigue escribiendo')"));
+    await inventoryQuery('000034');
+    await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent === '034'"));
+    await inventoryQuery('MIRLO ROJO');
+    await until(() => evaluate("document.querySelector('.inventory-results').textContent.includes('MIR808')"));
+    await inventoryQuery('7501000234567');
+    await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 1 && document.querySelector('.inventory-open-product strong')?.textContent === 'COS901'"));
+    await inventoryQuery('COS901');
+    await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 5"));
+    await click('#inventory-select-all');
+    assert.ok(await evaluate("document.querySelector('.inventory-selection').textContent.includes('5 seleccionadas')"));
+    await click('#inventory-card-view');
+    assert.equal(await evaluate("document.querySelectorAll('.inventory-card input:checked').length"), 5);
+    await click('.inventory-open-product');
+    await until(() => evaluate("document.querySelector('.inventory-quick[open] .product-title h3')?.textContent === 'COS901'"));
+    await choose('#product-color', 'NEGRO');
+    await choose('#product-run', 'cos-niñas');
+    assert.equal(await evaluate("document.querySelector('.branch-stock-total strong').textContent"), '4');
+    assert.ok(await evaluate("!document.querySelector('.size-matrix table').textContent.includes('22.0')"));
+    await choose('#product-run', 'cos-mediana');
+    assert.ok(await evaluate("document.querySelector('.size-matrix table').textContent.includes('21.5')"));
+    const middleTotal = Number(await evaluate("document.querySelector('.branch-stock-total strong').textContent"));
+    await choose('#product-branch', 'demo-nl');
+    assert.equal(await evaluate("document.querySelector('.branch-stock-total strong').textContent"), '1');
+    assert.ok(middleTotal > 1);
+    await click('.inventory-quick .product-breadcrumb a');
+    await ready('COS901');
+    await choose('#product-color', 'NEGRO');
+    await choose('#product-run', 'cos-mediana');
+    await viewport(768);
+    await saveScreen('ficha-768');
+    await viewport(390);
+    await saveScreen('ficha-390');
+    for (const width of [320, 360, 375, 390, 414, 768, 1024, 1440, 1920]) {
+      await viewport(width);
+      await evaluate('new Promise(resolve => requestAnimationFrame(resolve))');
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'));
+    }
+    await click('#product-content-photos');
+    assert.ok(await evaluate("document.querySelector('.product-tab-panel').textContent.includes('Fotografía de producto')"));
+    await click('#product-content-history');
+    await until(() => evaluate("document.querySelector('.product-tab-panel').textContent.includes('Captura de muestra')"));
+    await click('.product-breadcrumb a');
+    await ready('Inventario');
+    assert.equal(await evaluate("document.querySelector('#inventory-query').value"), 'COS901');
+    await viewport(390);
+    await click('#inventory-open-filters');
+    await evaluate("{const field=document.querySelector('#inventory-filter-color');field.value='NEGRO';field.dispatchEvent(new Event('input'));}");
+    await click('dialog .overlay-actions button:last-child');
+    await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 3"));
+    await saveScreen('inventario-390');
+    await click('.inventory-open-product');
+    await ready('COS901');
+    assert.ok(await evaluate("!document.querySelector('.inventory-quick[open]')"));
+    assert.ok(await evaluate("!Array.from(document.querySelector('.product-detail').childNodes).some(node=>node.textContent==='false')"));
+
+    await send('Emulation.setCPUThrottlingRate', { rate: 4 });
+    const mobileInventory = await evaluate(`(async () => {
+      const { demoProducts, memoryInventorySource } = await import('/v2/inventory-demo.mjs');
+      const { createInventoryRepository } = await import('/v2/inventory-repository.mjs');
+      const { createInventoryView } = await import('/v2/inventory.mjs');
+      const { ProductDetail } = await import('/v2/product.mjs');
+      const { demoContext } = await import('/v2/demo.mjs');
+      const reports = [];
+      const host = document.createElement('div');
+      host.className = 'mobile-perf-fixture';
+      host.style.cssText = 'position:fixed;inset:0;background:white;z-index:99;overflow:auto';
+      document.body.append(host);
+      const price = (amount) => Number(amount.toFixed(2));
+      const measure = (trigger, verify) => new Promise((resolve) => {
+        const start = performance.now();
+        const observer = new MutationObserver(() => {
+          if (!verify()) return;
+          observer.disconnect();
+          resolve(price(performance.now() - start));
+        });
+        observer.observe(host, { childList: true, subtree: true });
+        trigger();
+      });
+      for (const count of [2500, 10000, 50000]) {
+        const rows = demoProducts(count);
+        const data = memoryInventorySource({ catalog: () => rows });
+        const repository = createInventoryRepository({ source:data, context:demoContext, isOnline:()=>true });
+        const inventoryView = createInventoryView({ repository, context:demoContext, isOnline:()=>true });
+        const view = { route:{key:'inventario'}, online:true, branch:'all' };
+        const load = await measure(() => host.replaceChildren(inventoryView.mount(view)), () => host.querySelectorAll('.inventory-card').length === 20);
+        const search = async value => {
+          const input = host.querySelector('input[type=search]');
+          const expected = value === '000034' ? '034' : 'MIR808';
+          return measure(() => {
+            input.value = value;
+            input.dispatchEvent(new Event('input'));
+            input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
+          }, () => host.querySelector('.inventory-card strong')?.textContent === expected);
+        };
+        const exact = await search('000034');
+        const text = await search('MIRLO ROJO');
+        const branch = await measure(() => inventoryView.mount({...view, branch:'demo-jrz'}), () => Boolean(host.querySelector('.inventory-card')));
+        const reading = new AbortController();
+        const detail = await measure(() => host.replaceChildren(ProductDetail({ id:'cos901-negro', repository, context:demoContext,
+          branch:'all', signal:reading.signal, isOnline:()=>true })), () => Boolean(host.querySelector('.size-matrix table')));
+        reports.push({ records:count, loadMs:load, exactMs:exact, textMs:text, branchMs:branch, detailMs:detail });
+        reading.abort();
+        inventoryView.close();
+      }
+      host.remove();
+      return reports;
+    })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    console.log(JSON.stringify({ mobile390CPU4: mobileInventory }));
+
+    await evaluate(`(async () => {
+      const { demoProducts, memoryInventorySource } = await import('/v2/inventory-demo.mjs');
+      const { createInventoryRepository } = await import('/v2/inventory-repository.mjs');
+      const { ProductDetail } = await import('/v2/product.mjs');
+      const { demoContext } = await import('/v2/demo.mjs');
+      let rows = demoProducts();
+      const source = memoryInventorySource({ catalog: () => rows });
+      const context = { ...demoContext, demo:false, canOperate:true };
+      const editor = new AbortController();
+      const host = document.createElement('div');
+      host.id = 'editor-fixture';
+      const repository = createInventoryRepository({ source, context, isOnline:()=>true, writer:{ async commit(intent) {
+        await new Promise(resolve => { window.confirmEditorFixture = resolve; });
+        const ids = new Set(intent.records.map(item => item.id));
+        rows = rows.map(row => ids.has(row.id) ? {...row, precio:intent.value} : row);
+        return { eventId:intent.eventId, event:intent.event, updated:ids.size };
+      } } });
+      host.append(ProductDetail({ id:'cos901-negro', repository, context, branch:'all', signal:editor.signal, isOnline:()=>true }));
+      document.body.append(host);
+      window.closeEditorFixture = () => { editor.abort(); repository.close(); host.remove(); };
+    })()`);
+    await until(() => evaluate("document.querySelector('#editor-fixture .product-price strong')?.textContent.includes('629')"));
+    await click('#editor-fixture .product-edit-actions button:first-child');
+    await evaluate(`{
+      for (const [id,value] of [['edit-value','679'],['edit-reason','Prueba de confirmación']]) {
+        const input = document.getElementById(id);input.value=value;input.dispatchEvent(new Event('input'));
+      }
+    }`);
+    await click('.product-editor .overlay-actions button');
+    assert.ok(await evaluate("Array.from(document.querySelectorAll('dialog[open]')).at(-1).textContent.includes('2 fichas en el alcance')"));
+    await click('dialog[open]:last-child .overlay-actions button:last-child');
+    await until(() => evaluate("typeof window.confirmEditorFixture === 'function'"));
+    assert.ok(await evaluate("document.querySelector('#editor-fixture .product-price strong').textContent.includes('629')"));
+    await evaluate('window.confirmEditorFixture()');
+    await until(() => evaluate("document.querySelector('#editor-fixture .product-price strong')?.textContent.includes('679')"));
+    await evaluate('window.closeEditorFixture()');
+
     await until(() => evaluate("navigator.serviceWorker.controller?.scriptURL.endsWith('/v2/sw.js')"));
     await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
     await go('/v2/?demo=1&offline=1#/inicio');
@@ -245,8 +433,16 @@ async function run() {
     assert.equal(await evaluate('window.fixture.requests.length'), reads);
     await click('.table-action');
     assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Cantidad nueva')"));
+    await click('dialog .overlay-heading button');
+    await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await evaluate("location.hash='#/inventario'");
+    await ready('Inventario');
+    await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent === '000034'"));
+    await click('.inventory-open-product');
+    await until(() => evaluate("document.querySelector('.inventory-quick[open] .product-title h3')?.textContent === '000034'"));
+    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Solo consulta')"));
     await evaluate("window.fixture.auth('SIGNED_OUT',null)");
-    await until(() => evaluate("!document.querySelector('.metric-value') && document.body.textContent.includes('Inicia sesión para ver tus datos')"));
+    await until(() => evaluate("!document.querySelector('.inventory-open-product') && document.body.textContent.includes('Inicia sesión para consultar el inventario')"));
     assert.ok(await evaluate("!document.querySelector('dialog[open]')"));
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 

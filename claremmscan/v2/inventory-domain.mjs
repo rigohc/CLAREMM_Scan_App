@@ -62,17 +62,22 @@ export function integrationStatus(product) {
 
 export function listItem(product, branches) {
   const allowed = new Set(branches.map(branch => branch.id));
+  const run = runsCore().parseCorridaText(product.corrida, product.linea);
   let pairs = 0;
+  let outsidePairs = 0;
   const sizes = new Set();
   for (const variant of product.variants || []) {
+    const normalized = sizeKey(variant.size);
+    const inside = !run.valid || runsCore().corridaContainsSize(run, normalized);
     for (const level of variant.levels) {
       if (!allowed.has(level.branch_id) || level.quantity <= 0) continue;
-      pairs += Number(level.quantity);
-      const normalized = sizeKey(variant.size);
-      if (normalized) sizes.add(normalized);
+      if (inside) {
+        pairs += Number(level.quantity);
+        if (normalized) sizes.add(normalized);
+      } else outsidePairs += Number(level.quantity);
     }
   }
-  return { ...product, pairs, sizeCount: sizes.size, integration: integrationStatus(product) };
+  return { ...product, pairs, outsidePairs, sizeCount: sizes.size, integration: integrationStatus(product) };
 }
 
 function rowRun(product, allRuns) {
@@ -111,7 +116,8 @@ export function productPresentation(detail, color, runId) {
   const run = runs.find(run => run.id === runId) || rowRun(preferred || {}, runs) || runs[0] || null;
   const sources = run ? products.filter(product => rowRun(product, runs)?.id === run.id) : products;
   const product = sources.find(entry => entry.id === preferred?.id) || sources[0] || preferred;
-  const prices = new Set(sources.map(entry => Number(entry.precio)));
+  const prices = new Set(sources.length ? detail.products.filter(entry => legacyRunKey(entry) === legacyRunKey(product))
+    .map(entry => Number(entry.precio)) : []);
   return { products, product, run, runs, sources, price: prices.size === 1 ? [...prices][0] : null, priceConflict: prices.size > 1 };
 }
 

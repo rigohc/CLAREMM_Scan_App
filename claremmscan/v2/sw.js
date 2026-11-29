@@ -1,10 +1,12 @@
-const CACHE = 'rastro-v2-shell-1';
+const CACHE = 'rastro-v2-shell-2';
 const BASE = self.registration.scope;
 const entry = new URL('./', BASE).href;
 const assets = [
   './', './index.html', './tokens.css', './app.css', './components.mjs', './data.mjs', './demo.mjs', './dashboard.mjs', './app.mjs',
   './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png', './fonts/inter.woff2', './fonts/manrope.woff2',
+  './inventory.css', './inventory.mjs', './inventory-domain.mjs', './inventory-repository.mjs', './inventory-demo.mjs', './product.mjs',
   '../inventory-search.js?v=54', '../saz-prep-excel.js?v=54',
+  '../lib/corridas-core.js?v=53',
 ].map(path => new URL(path, BASE).href);
 const staticAssets = new Set(assets);
 

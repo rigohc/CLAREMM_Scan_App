@@ -1,8 +1,11 @@
-import { h, Icon, AppShell, BranchSelector, PageHeader, Button, StatusBadge, Drawer, Dialog, ConfirmDialog,
+import { h, Icon, AppShell, BranchSelector, EmptyState, PageHeader, Button, StatusBadge, Drawer, Dialog, ConfirmDialog,
   Select, SyncIndicator, MenuLinks, Toast } from './components.mjs';
 import { connect, createStore, loadContext, loadDashboard, pendingCaptures, rememberedBranch, rememberBranch, ALL_BRANCHES } from './data.mjs';
 import { demoContext, loadDemo } from './demo.mjs';
 import { Dashboard, Movements, summaryAbout, formatReadAt } from './dashboard.mjs';
+import { createInventoryRepository, rpcCatalogWriter, supabaseInventorySource } from './inventory-repository.mjs';
+import { demoInventorySource } from './inventory-demo.mjs';
+import { createInventoryView } from './inventory.mjs';
 
 const routes = [
   { key: 'inicio', label: 'Inicio', icon: 'home', group: 'Operación' },
@@ -16,7 +19,11 @@ const routes = [
   { key: 'configuracion', label: 'Configuración', icon: 'settings', group: 'Sistema', description: 'Consulta la cuenta, la sincronización y las fuentes de los indicadores.' },
 ];
 const emptyContext = { user: null, organization: null, role: null, branches: [], canOperate: false };
-const routeFromHash = () => routes.find(route => '#/' + route.key === location.hash) || routes[0];
+function routeFromHash() {
+  const match = location.hash.match(/^#\/inventario\/([A-Za-z0-9-]{1,80})$/);
+  if (match) return { ...routes.find(route => route.key === 'inventario'), productId: match[1] };
+  return routes.find(route => '#/' + route.key === location.hash) || routes[0];
+}
 const settings = new URL(location.href);
 const demo = settings.searchParams.get('demo') === '1';
 const readSidebar = () => { try { return localStorage.getItem('rastro-v2-sidebar') === 'compact'; } catch { return false; } };
@@ -29,9 +36,33 @@ const state = createStore({
 const cache = new Map();
 const maxCacheAge = 30_000;
 let client;
+let catalogWrites = false;
 let activeSession;
 let sessionRequest;
 let dashboardRequest;
+let inventoryView;
+let inventoryContext;
+
+function inventoryScreen(view) {
+  if (!view.context.organization) {
+    return h('div', { class: 'module-page' }, PageHeader({ title: 'Inventario' }),
+      h('section', { class: 'panel' }, EmptyState({ title: view.loading ? 'Validando sesión…' : 'Inicia sesión para consultar el inventario',
+        description: view.error || 'Usa tu cuenta de CLAREMM Scan para consultar tu catálogo.',
+        actions: view.loading ? [] : [Button({ label: 'Abrir sesión', href: '../#cloudCard', kind: 'primary' }),
+          Button({ label: 'Ver demostración', onClick: () => switchDemo(true) })] })));
+  }
+  if (inventoryContext !== view.context) {
+    inventoryView?.close();
+    inventoryContext = view.context;
+    const isOnline = () => state.get().online;
+    const source = view.demo ? demoInventorySource() : supabaseInventorySource(client, view.context);
+    const repository = createInventoryRepository({ source, context: view.context, isOnline,
+      writer: !view.demo && catalogWrites ? rpcCatalogWriter(client) : null,
+      onChange: () => { cache.clear(); } });
+    inventoryView = createInventoryView({ repository, context: view.context, isOnline, onBranch: setBranch });
+  }
+  return inventoryView.mount(view);
+}
 
 function conditions() {
   const view = state.get();
@@ -106,6 +137,10 @@ function toggleSidebar() {
 
 function filters() {
   const view = state.get();
+  if (view.route.key === 'inventario' && !view.route.productId && inventoryView) {
+    inventoryView.openFilters();
+    return;
+  }
   const drawer = Drawer({ title: 'Filtros del inventario',
     content: h('div', { class: 'filter-fields' },
       BranchSelector({ branches: view.context.branches, current: view.branch, compact: false,
@@ -145,8 +180,6 @@ const handlers = {
 const bridges = {
   escaner: { title: 'Captura de etiquetas', description: 'La cámara, la lectura asistida y la revisión de capturas están en la vista vigente.',
     links: [['Abrir escáner', '../#scanCard'], ['Captura manual', '../#manualCard']], write: true },
-  inventario: { title: 'Catálogo y existencias', description: 'La vista vigente contiene el buscador, la ficha editable, las corridas y los saldos por talla.',
-    links: [['Abrir inventario', '../#inventoryCard']] },
   revision: { title: 'Revisión pendiente', description: 'Abre el control Revisión pendiente en la vista vigente para validar las fichas oficiales. Las lecturas en borrador están en el escáner.',
     links: [['Abrir revisión', '../#catalogReviewOpen'], ['Abrir escáner', '../#scanCard']] },
   movimientos: { title: 'Carga por sucursal', description: 'El registro de nuevas entradas y la carga masiva siguen disponibles en la vista vigente.',
@@ -186,6 +219,7 @@ function configuration(view) {
 
 function screen(view) {
   if (view.route.key === 'inicio') return Dashboard({ state: view, context: view.context, handlers });
+  if (view.route.key === 'inventario') return inventoryScreen(view);
   const body = view.route.key === 'configuracion' ? configuration(view)
     : view.route.key === 'movimientos' ? [Movements({ state: view, handlers }), moduleBridge(view.route, view.context)]
       : moduleBridge(view.route, view.context);
@@ -206,7 +240,9 @@ render(state.get());
 
 window.addEventListener('hashchange', () => {
   const route = routeFromHash();
-  if (route.key === state.get().route.key) return;
+  const previous = state.get().route;
+  if (route.key === previous.key && route.productId === previous.productId) return;
+  if (route.key !== 'inventario') inventoryView?.leave();
   state.set({ route });
   window.scrollTo({ top: 0 });
   document.getElementById('rastro-main')?.focus({ preventScroll: true });
@@ -242,6 +278,9 @@ async function useSession(session, { retry = false } = {}) {
   sessionRequest?.abort();
   dashboardRequest?.abort();
   cache.clear();
+  inventoryView?.close();
+  inventoryView = null;
+  inventoryContext = null;
   document.getElementById('overlay-root').replaceChildren();
   document.getElementById('toast-root').replaceChildren();
   state.set({ context: emptyContext, dashboard: null, branch: ALL_BRANCHES, pending: null, loading: Boolean(userId), error: '' });
@@ -265,7 +304,7 @@ async function initialize() {
     return;
   }
   try {
-    client = await connect();
+    ({ client, catalogWrites } = await connect());
     client.auth.onAuthStateChange((_event, session) => { void useSession(session); });
     const { data, error } = await client.auth.getSession();
     if (error) throw error;

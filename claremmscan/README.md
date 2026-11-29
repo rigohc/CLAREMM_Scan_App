@@ -16,6 +16,10 @@ node claremmscan/tests/rastro-v2.js --serve
 
 Abre [Rastro en modo demostración](http://127.0.0.1:8765/v2/?demo=1). La consulta real requiere `/api/supabase-config` y una sesión con acceso a la empresa. El dashboard consulta Supabase en modo de solo lectura, tiene un selector de sucursal y explica sus fuentes en **Configuración → Fuentes de indicadores**. Los conteos de estilos y variantes se basan en existencia positiva. Las capturas cuentan movimientos confirmados y la revisión cuenta fichas persistidas en la cola de catálogo. Los pendientes SAZ reflejan los estados de conciliación de Juárez.
 
+El inventario nativo abre en [`/v2/#/inventario`](http://127.0.0.1:8765/v2/?demo=1#/inventario). La tabla y las tarjetas comparten búsqueda, filtros, selección y paginación. La ficha abre en un panel de consulta rápida o en `/v2/#/inventario/<id>`. Su matriz separa existencias por talla, corrida y sucursal, y muestra las tallas que requieren verificación. Los movimientos recientes del dashboard también pueden abrir esa ficha.
+
+El editor de catálogo se habilita en un entorno local de pruebas cuando `/api/supabase-config` incluye `rastroCatalogWrites: true` y tanto la aplicación como Supabase usan loopback. El contrato SQL conserva los IDs de ficha, controla versiones y confirma los cambios con un recibo durable. El modo demostración y la conexión habitual usan la consulta. [Auditoría, reglas, pruebas y resultados de la Fase 3](../docs/INVENTORY_PHASE_3.md).
+
 La PWA de Rastro tiene un service worker de alcance `/v2/`. Después de la primera visita, el App Shell abre sin conexión. La última consulta sigue visible durante una desconexión en la misma pestaña. Los datos de inventario se mantienen en memoria y las capturas por enviar se consultan en la cola local del escáner vigente.
 
 Verifica navegación, sesión, separación de la demostración, recarga sin conexión y resoluciones con `node claremmscan/tests/rastro-v2.js`. Requiere Node.js 22 o posterior y Chrome instalado. Si Chrome está en otra ruta, configura `RASTRO_CHROME`. Las capturas se generan en `entregables/rastro-v2-preview/`.

@@ -1,5 +1,6 @@
 import { h, Icon, Button, PageHeader, MetricCard, Tabs, Tooltip, DataTable, EmptyState,
   ErrorState, Skeleton, SyncIndicator, StatusBadge, Drawer, SearchInput } from './components.mjs';
+import { productHref } from './inventory-repository.mjs';
 
 const number = new Intl.NumberFormat('es-MX');
 const time = new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Mexico_City' });
@@ -81,7 +82,7 @@ const delta = movement => {
 
 export function movementDetails(movement) {
   const product = productOf(movement);
-  Drawer({ title: product?.estilo || 'Detalle de movimiento',
+  const drawer = Drawer({ title: product?.estilo || 'Detalle de movimiento',
     content: h('div', { class: 'movement-detail' },
       StatusBadge({ label: operationNames[movement.operation] || 'Movimiento', tone: 'info' }),
       h('dl', {}, [
@@ -89,7 +90,9 @@ export function movementDetails(movement) {
         ['Confirmado', movement.created_at ? time.format(new Date(movement.created_at)) : null],
         ['Cantidad anterior', movement.previous_quantity], ['Cantidad nueva', movement.new_quantity], ['Motivo', movement.reason],
       ].map(([key, value]) => h('div', {}, h('dt', {}, key), h('dd', {}, value ?? '—'))))),
+    actions: product?.id ? [Button({ label: 'Abrir ficha', href: productHref(product.id), trailing: 'arrow' })] : [],
   });
+  drawer.querySelector('a')?.addEventListener('click', () => drawer.close());
 }
 
 function movementsTable(recent, { search = false } = {}) {

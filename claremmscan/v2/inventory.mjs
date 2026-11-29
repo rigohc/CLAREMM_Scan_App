@@ -1,0 +1,298 @@
+import { BranchSelector, Button, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, h, replaceContents } from './components.mjs';
+import { defaultFilters, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
+import { productHref } from './inventory-repository.mjs';
+import { ProductDetail, ProductIntegrationStatus, formatPairs, formatPrice } from './product.mjs';
+
+const inventoryFilters = [
+  ['marca', 'Marca', 'Ej. MIRLO'], ['color', 'Color', 'Ej. NEGRO'], ['linea', 'Línea', 'Ej. NIÑAS'],
+  ['sublinea', 'Sublínea', 'Ej. BOTA'], ['size', 'Talla', 'Ej. 21.5'],
+];
+const sazFilters = [{ id: 'all', name: 'Todos los estados' }, { id: 'pending', name: 'Pendientes SAZ' }, { id: 'loaded', name: 'En SAZ' }];
+
+export function createInventoryView({ repository, context, isOnline, onBranch }) {
+  const panel = h('div', { class: 'module-page inventory-page' });
+  let filters = { ...defaultFilters };
+  let display = matchMedia('(width < 48rem)').matches ? 'cards' : 'table';
+  let branch = 'all';
+  let page = 0;
+  let cursors = [null];
+  let selected = new Set();
+  let request;
+  let debounce;
+  let productRequest;
+  let quickRequest;
+  let quickDialog;
+  let network;
+  let detailId;
+  let detailView;
+  let initialized = false;
+  let waiting = false;
+
+  const results = h('div', { class: 'inventory-results', 'aria-live': 'polite' });
+  const controls = h('div', { class: 'inventory-controls' });
+  const applied = h('div', { class: 'inventory-applied' });
+  const tools = h('div', { class: 'inventory-view-controls' });
+  const status = h('div', { class: 'inventory-result-meta' });
+  const connection = h('p', { class: 'offline-note', hidden: true }, 'Sin conexión. Se muestran las consultas abiertas en esta sesión.');
+  const query = SearchInput({ id: 'inventory-query', label: 'Buscar inventario', hideLabel: true,
+    placeholder: 'Estilo, marca, color, talla o código de barras',
+    onInput: value => {
+      filters.query = value;
+      selected.clear();
+      resetPage();
+      request?.abort();
+      clearTimeout(debounce);
+      debounce = setTimeout(load, globalThis.ClaremmInventorySearch.LIMITS.DEBOUNCE_MS);
+    } });
+  const input = query.querySelector('input');
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      clearTimeout(debounce);
+      load();
+    }
+  });
+  let lastData;
+  let quickId;
+
+  function resetPage() {
+    page = 0;
+    cursors = [null];
+  }
+  function updateFilters(patch) {
+    filters = normalizeFilters({ ...filters, ...patch });
+    if (Object.keys(patch).some(key => key !== 'order')) selected.clear();
+    resetPage();
+    renderControls();
+    load();
+  }
+  function openFilters() {
+    const draft = { ...filters };
+    const form = h('div', { class: 'inventory-filter-form' },
+      BranchSelector({ branches: context.branches, current: branch, id: 'inventory-filter-branch', compact: false,
+        onChange: value => { draft.branch = value; } }),
+      inventoryFilters.map(([key, label, placeholder]) => Input({ id: 'inventory-filter-' + key, label, placeholder, value: draft[key],
+        onInput: value => { draft[key] = value; } })),
+      Select({ id: 'inventory-filter-saz', label: 'Estado SAZ', values: sazFilters, current: draft.saz, onChange: value => { draft.saz = value; } }));
+    const drawer = Drawer({ title: 'Filtros de inventario', content: form, actions: [
+      Button({ label: 'Limpiar', onClick: () => {
+        drawer.close();
+        updateFilters({ ...defaultFilters, query: filters.query, order: filters.order });
+        if (branch !== 'all') onBranch('all');
+      } }),
+      Button({ label: 'Aplicar filtros', kind: 'primary', onClick: () => {
+        const { branch: nextBranch, ...next } = draft;
+        drawer.close();
+        updateFilters(next);
+        if (nextBranch && nextBranch !== branch) onBranch(nextBranch);
+      } }),
+    ] });
+  }
+
+  function renderControls() {
+    const activeFilters = inventoryFilters.filter(([key]) => filters[key]);
+    const count = activeFilters.length + (filters.saz !== 'all' ? 1 : 0);
+    tools.replaceChildren(
+      Button({ id: 'inventory-table-view', label: 'Vista de tabla', icon: 'menu', iconOnly: true, pressed: display === 'table',
+        onClick: () => switchView('table') }),
+      Button({ id: 'inventory-card-view', label: 'Vista de tarjetas', icon: 'grid', iconOnly: true, pressed: display === 'cards',
+        onClick: () => switchView('cards') }));
+    controls.replaceChildren(query,
+      Button({ id: 'inventory-open-filters', label: count ? 'Filtros (' + count + ')' : 'Filtros', icon: 'filters', onClick: openFilters }),
+      Select({ id: 'inventory-sort', label: 'Orden', compact: true, current: filters.order, values: ORDER_OPTIONS, onChange: order => updateFilters({ order }) }),
+      tools);
+    replaceContents(applied,
+      BranchSelector({ branches: context.branches, current: branch, id: 'inventory-branch', onChange: onBranch }),
+      activeFilters.map(([key, label]) => Button({ label: label + ' · ' + filters[key], trailing: 'close', kind: 'quiet',
+        title: 'Quitar filtro de ' + label, onClick: () => updateFilters({ [key]: '' }) })),
+      filters.saz !== 'all' && Button({ label: sazFilters.find(item => item.id === filters.saz).name,
+        trailing: 'close', kind: 'quiet', onClick: () => updateFilters({ saz: 'all' }) }));
+  }
+  function switchView(next) {
+    display = next;
+    renderControls();
+    if (!waiting && lastData) renderResults(lastData);
+    document.getElementById(next === 'table' ? 'inventory-table-view' : 'inventory-card-view')?.focus({ preventScroll: true });
+  }
+
+  function navigate(id) { location.hash = productHref(id); }
+  function showQuick(id) {
+    if (matchMedia('(width < 48rem)').matches) { navigate(id); return; }
+    closeQuick();
+    quickId = id;
+    quickRequest = new AbortController();
+    const content = ProductDetail({ id, repository, context, branch, quick: true, signal: quickRequest.signal, isOnline, notifyChange: load });
+    quickDialog = Drawer({ title: 'Vista rápida', content });
+    quickDialog.classList.add('inventory-quick');
+    const current = quickRequest;
+    quickDialog.addEventListener('close', () => current.abort(), { once: true });
+  }
+  function closeQuick() {
+    quickRequest?.abort();
+    quickDialog?.close();
+    quickId = null;
+  }
+
+  function selectRow(row, value) {
+    if (value) selected.add(row.id);
+    else selected.delete(row.id);
+    renderStatus();
+    for (const element of results.querySelectorAll('input[data-product-id]')) {
+      element.checked = selected.has(element.dataset.productId);
+    }
+    const all = results.querySelector('#inventory-select-all');
+    if (all) {
+      const count = (lastData?.rows || []).filter(item => selected.has(item.id)).length;
+      all.checked = count === lastData?.rows.length;
+      all.indeterminate = count > 0 && !all.checked;
+    }
+  }
+  function checkbox(row) {
+    return h('input', { id: 'inventory-select-' + row.id, class: 'inventory-check', type: 'checkbox', checked: selected.has(row.id), 'data-product-id': row.id,
+      'aria-label': 'Seleccionar ' + row.estilo + ' ' + row.color + ' ' + (row.corrida || ''),
+      onchange: event => selectRow(row, event.target.checked) });
+  }
+  function primaryAction(row, card = false) {
+    return h('button', { type: 'button', class: 'inventory-open-product', onclick: () => showQuick(row.id) },
+      h('span', {}, h('strong', {}, row.estilo), card && h('small', {}, row.marca || 'Sin marca')), Icon('right', 16));
+  }
+  function stockIndicator(row, card = false) {
+    const outside = row.outsidePairs ? row.outsidePairs + ' fuera de corrida' : '';
+    return h('span', { class: 'inventory-stock', title: outside || null },
+      h('strong', { class: row.pairs ? null : 'stock-zero' }, formatPairs(row.pairs)), card && ' pares',
+      outside && h('small', {}, outside));
+  }
+  function cards(rows) {
+    return h('div', { class: 'inventory-cards' }, rows.map(row =>
+      h('article', { class: 'inventory-card' },
+        h('div', { class: 'inventory-card-heading' }, primaryAction(row, true), checkbox(row)),
+        h('p', { class: 'inventory-card-context' }, [row.color, row.linea, row.corrida].filter(Boolean).join(' · ')),
+        h('div', { class: 'inventory-card-footer' },
+          stockIndicator(row, true),
+          h('span', {}, formatPrice(row.precio)),
+          ProductIntegrationStatus({ product: row })))));
+  }
+  function table(rows) {
+    const selectAll = h('input', { id: 'inventory-select-all', class: 'inventory-check', type: 'checkbox', 'aria-label': 'Seleccionar fichas de esta página',
+      checked: rows.every(row => selected.has(row.id)), onchange: event => {
+        const { checked } = event.target;
+        for (const row of rows) {
+          if (checked) selected.add(row.id);
+          else selected.delete(row.id);
+        }
+        renderResults(lastData);
+        document.getElementById('inventory-select-all')?.focus({ preventScroll: true });
+      } });
+    selectAll.indeterminate = !selectAll.checked && rows.some(row => selected.has(row.id));
+    return h('div', { class: 'inventory-table' }, DataTable({ label: 'Fichas del inventario', rows, columns: [
+      { label: selectAll, dataLabel: 'Seleccionar', format: checkbox },
+      { label: 'Estilo', format: row => primaryAction(row) }, { label: 'Color', key: 'color' },
+      { label: 'Marca', key: 'marca' }, { label: 'Corrida de ficha', format: row => row.corrida || '—' },
+      { label: 'Pares', numeric: true, format: stockIndicator },
+      { label: 'Precio', numeric: true, format: row => formatPrice(row.precio) },
+      { label: 'Estado SAZ', format: row => ProductIntegrationStatus({ product: row }) },
+    ] }));
+  }
+
+  function renderStatus() {
+    const count = lastData?.rows.length || 0;
+    replaceContents(status,
+      h('p', {}, count ? count + (count === 1 ? ' ficha en esta página' : ' fichas en esta página') : ''),
+      selected.size > 0 && h('div', { class: 'inventory-selection' },
+        StatusBadge({ label: selected.size + ' seleccionadas', tone: 'info', dot: false }),
+        selected.size === 1 && Button({ label: 'Abrir ficha', kind: 'quiet', onClick: () => navigate([...selected][0]) }),
+        Button({ label: 'Limpiar selección', kind: 'quiet', onClick: () => { selected.clear(); renderResults(lastData); } })));
+  }
+
+  function renderResults(data) {
+    lastData = data;
+    renderStatus();
+    if (!data.rows.length) {
+      results.replaceChildren(EmptyState({ title: data.wait || 'No se encontraron fichas',
+        description: data.wait ? 'Puedes buscar también por marca, color o código de barras.' : 'Prueba otro término o cambia los filtros.', icon: 'search' }));
+      return;
+    }
+    results.replaceChildren(display === 'cards' ? cards(data.rows) : table(data.rows),
+      h('div', { class: 'inventory-pages' },
+        h('span', {}, 'Página ' + (page + 1) + (data.capped ? ' · Hasta 40 coincidencias por búsqueda' : '')),
+        h('div', {},
+          Button({ label: 'Anterior', id: 'inventory-previous', disabled: page === 0, onClick: () => { page--; load(); } }),
+          Button({ label: 'Siguiente', id: 'inventory-next', disabled: !data.next, trailing: 'right', onClick: () => {
+            cursors[page + 1] = data.next; page++; load();
+          } }))));
+  }
+
+  function load() {
+    clearTimeout(debounce);
+    request?.abort();
+    request = new AbortController();
+    const signal = request.signal;
+    waiting = true;
+    status.replaceChildren();
+    results.replaceChildren(h('div', { class: 'inventory-loading', role: 'status' }, Skeleton(), 'Consultando inventario…'));
+    void repository.list({ filters, branch, cursor: cursors[page], count: page * PAGE_SIZE }, signal).then(data => {
+      if (signal.aborted) return;
+      waiting = false;
+      renderResults(data);
+    }).catch(error => {
+      if (signal.aborted) return;
+      waiting = false;
+      results.replaceChildren(ErrorState({ description: error.message, retry: load }));
+    });
+  }
+
+  function mount(view) {
+    const branchChanged = branch !== view.branch;
+    if (branchChanged) {
+      branch = view.branch;
+      resetPage();
+      selected.clear();
+      initialized = false;
+    }
+    connection.hidden = view.online || context.demo;
+    if (network !== view.online) {
+      if (network !== undefined && view.online) repository.invalidate();
+      network = view.online;
+      initialized = false;
+      if (view.route.productId && detailId === view.route.productId) detailView?.refresh();
+      if (quickId && quickDialog?.open) quickDialog.querySelector('.product-detail')?.refresh();
+    }
+    const next = view.route.productId;
+    if (next) {
+      if (next !== detailId || !detailView) {
+        closeQuick();
+        productRequest?.abort();
+        productRequest = new AbortController();
+        detailId = next;
+        detailView = ProductDetail({ id: next, repository, context, branch, signal: productRequest.signal, isOnline,
+          notifyChange: () => { initialized = false; } });
+      } else if (branchChanged) detailView.setBranch(branch);
+      return detailView;
+    }
+    detailId = null;
+    detailView = null;
+    productRequest?.abort();
+    if (!initialized) {
+      initialized = true;
+      renderControls();
+      load();
+    }
+    return panel;
+  }
+
+  panel.append(PageHeader({ title: 'Inventario', description: 'Catálogo, corridas y existencias por sucursal.',
+    actions: [Button({ label: 'Actualizar', icon: 'refresh', id: 'inventory-refresh', onClick: () => { repository.invalidate(); load(); } })] }),
+    connection, h('section', { class: 'inventory-list panel' }, controls, applied, status, results));
+  return {
+    mount, openFilters,
+    leave() {
+      closeQuick();
+      if (detailId) {
+        productRequest?.abort();
+        detailId = null;
+        detailView = null;
+      }
+    },
+    close() { this.leave(); request?.abort(); clearTimeout(debounce); repository.close(); },
+  };
+}

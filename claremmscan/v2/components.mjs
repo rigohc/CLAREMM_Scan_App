@@ -29,6 +29,12 @@ const icons = {
   offline: 'M3 9a14 14 0 0 1 18 0M6 13a9 9 0 0 1 12 0m-9 4a4 4 0 0 1 6 0m-3 3h.01M3 3l18 18',
 };
 
+const contentNodes = children => children.flat(Infinity).filter(child => child != null && typeof child !== 'boolean');
+
+export function replaceContents(element, ...children) {
+  element.replaceChildren(...contentNodes(children));
+}
+
 export function h(tag, attributes = {}, ...children) {
   const el = document.createElement(tag);
   for (const [name, value] of Object.entries(attributes)) {
@@ -37,7 +43,7 @@ export function h(tag, attributes = {}, ...children) {
     else if (name.startsWith('on') && typeof value === 'function') el.addEventListener(name.slice(2), value);
     else el.setAttribute(name, value === true ? '' : value);
   }
-  el.append(...children.flat(Infinity).filter(child => child != null && child !== false));
+  el.append(...contentNodes(children));
   return el;
 }
 
@@ -113,7 +119,7 @@ export function DataTable({ label, columns, rows, onSelect }) {
       h('thead', {}, h('tr', {}, columns.map(column => h('th', { scope: 'col', class: column.numeric ? 'number' : null }, column.label)))),
       h('tbody', {}, rows.map(row => h('tr', {}, columns.map((column, index) => {
         const value = column.format ? column.format(row) : row[column.key];
-        return h('td', { class: column.numeric ? 'number' : null, 'data-label': column.label },
+        return h('td', { class: column.numeric ? 'number' : null, 'data-label': column.dataLabel ?? column.label },
           index === 0 && onSelect ? h('button', { class: 'table-action', type: 'button', onclick: () => onSelect(row) }, value, Icon('right', 15)) : value);
       }))))));
 }
