@@ -11,6 +11,7 @@ const scanner = path.resolve(__dirname, '..');
 const serve = process.argv[2] === '--serve';
 const screenshotsDir = process.argv[2] || path.resolve(scanner, '..', 'entregables/rastro-v2-preview');
 const chromeBinary = process.env.RASTRO_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+let cloudFixture;
 const sizes = [320, 360, 375, 390, 414, 768, 1024, 1280, 1440, 1920];
 const screenshots = new Set([360, 390, 768, 1024, 1280, 1440, 1920]);
 function isolatedConfig() {
@@ -21,7 +22,7 @@ function isolatedConfig() {
     const parsed = new URL(url);
     if (!['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return null;
     return { url, publishableKey, rastroCatalogWrites: process.env.RASTRO_LOCAL_CATALOG_WRITES === '1',
-      rastroInventoryKeys: process.env.RASTRO_LOCAL_INVENTORY_KEYS === '1', rastroScanWrites: process.env.RASTRO_LOCAL_SCAN_WRITES === '1' };
+      rastroInventoryKeys: process.env.RASTRO_LOCAL_INVENTORY_KEYS === '1', rastroScanWrites: process.env.RASTRO_LOCAL_SCAN_WRITES === '1', rastroScanCloud: process.env.RASTRO_LOCAL_SCAN_CLOUD === '1' };
   } catch { return null; }
 }
 const server = http.createServer(async (req, res) => {
@@ -33,8 +34,12 @@ const server = http.createServer(async (req, res) => {
   }
   if (pathname === '/api/supabase-config') {
     const scanPilot = req.headers.referer?.includes('scan-pilot=1');
-    const config = serve ? isolatedConfig() : { url: scanPilot ? 'http://127.0.0.1:54321' : 'https://example.invalid',
-      publishableKey: 'fixture', rastroScanWrites: scanPilot };
+    const cloud = !serve && cloudFixture && req.headers.referer?.includes('scan-cloud=1');
+    const config = serve ? isolatedConfig() : cloud
+      ? { url: cloudFixture.url, publishableKey: cloudFixture.publishableKey,
+        rastroScanWrites: true, rastroScanCloud: true, rastroInventoryKeys: true }
+      : { url: scanPilot ? 'http://127.0.0.1:54321' : 'https://example.invalid',
+        publishableKey: 'fixture', rastroScanWrites: scanPilot };
     res.setHeader('Cache-Control', 'no-store');
     if (!config) {
       res.writeHead(503);
@@ -138,6 +143,10 @@ function stubSupabase() {
 }
 
 async function run() {
+  if (process.env.RASTRO_CLOUD_BROWSER_FIXTURE) {
+    cloudFixture = JSON.parse(await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_FIXTURE, 'utf8'));
+    assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(new URL(cloudFixture.url).hostname));
+  }
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'rastro-chrome-'));
   await fs.mkdir(screenshotsDir, { recursive: true });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -603,6 +612,9 @@ async function run() {
     console.log(JSON.stringify({ scannerPilot: 'recarga offline, recibo único y vistas actualizadas' }));
 
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    if (cloudFixture) await require('./rastro-scan-cloud-browser.js')({
+      send, evaluate, go, click, until, fixture: cloudFixture, sdk: await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_SDK, 'utf8'),
+    });
     await go('/');
     await until(() => evaluate("document.querySelector('h1')?.textContent.includes('CLAREMM Scan')"));
     assert.ok(await evaluate("document.getElementById('scanCard') && document.getElementById('inventoryCard')"));

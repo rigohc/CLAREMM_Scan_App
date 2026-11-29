@@ -17,7 +17,7 @@ create table if not exists public.rastro_scan_receipts (
 alter table public.rastro_scan_receipts enable row level security;
 revoke all on public.rastro_scan_receipts from public, anon, authenticated;
 
-create or replace function public.rastro_confirm_scan(p_intent jsonb)
+create or replace function public.rastro_confirm_scan_internal(p_intent jsonb, p_collaborative boolean)
 returns jsonb
 language plpgsql
 security definer
@@ -72,7 +72,7 @@ begin
     perform pg_advisory_xact_lock(hashtextextended('RastroPhoto:' || v_organization::text || ':' || v_fingerprint, 0));
     if exists (select 1 from public.rastro_scan_receipts r
       where r.organization_id = v_organization and r.fingerprint = v_fingerprint
-        and (r.ordinal = v_ordinal or r.actor <> v_actor or r.intent->>'photo' <> p_intent->>'photo'
+        and (r.ordinal = v_ordinal or (not p_collaborative and r.actor <> v_actor) or r.intent->>'photo' <> p_intent->>'photo'
           or r.intent->>'session' <> p_intent->>'session' or r.intent->>'branch' <> p_intent->>'branch')) then
       raise exception 'La fotografía o esa caja ya quedó registrada.' using errcode = '23505';
     end if;
@@ -113,6 +113,12 @@ begin
   return v_receipt;
 end;
 $$;
+revoke all on function public.rastro_confirm_scan_internal(jsonb, boolean) from public, anon, authenticated;
+
+create or replace function public.rastro_confirm_scan(p_intent jsonb)
+returns jsonb language sql security definer set search_path = ''
+as $$ select public.rastro_confirm_scan_internal(p_intent, false) $$;
+
 revoke all on function public.rastro_confirm_scan(jsonb) from public, anon;
 grant execute on function public.rastro_confirm_scan(jsonb) to authenticated;
 

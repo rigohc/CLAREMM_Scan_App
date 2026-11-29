@@ -178,7 +178,8 @@ export async function connect() {
   const isolated = loopback(location.hostname) && loopback(new URL(settings.url).hostname);
   const catalogWrites = settings.rastroCatalogWrites === true && isolated;
   const normalizedKeys = isolated && (catalogWrites || settings.rastroInventoryKeys === true);
-  return { client, catalogWrites, normalizedKeys, scanWrites: isolated && settings.rastroScanWrites === true };
+  return { client, catalogWrites, normalizedKeys, scanWrites: isolated && settings.rastroScanWrites === true,
+    scanCloud: isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true };
 }
 
 export async function loadContext(client, session, signal, organizationId) {

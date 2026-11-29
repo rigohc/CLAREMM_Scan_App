@@ -80,7 +80,7 @@ const delta = movement => {
   return (value > 0 ? '+' : '') + number.format(value);
 };
 
-export function movementDetails(movement) {
+export function movementDetails(movement, trace = false) {
   const product = productOf(movement);
   const drawer = Drawer({ title: product?.estilo || 'Detalle de movimiento',
     content: h('div', { class: 'movement-detail' },
@@ -90,12 +90,15 @@ export function movementDetails(movement) {
         ['Confirmado', movement.created_at ? time.format(new Date(movement.created_at)) : null],
         ['Cantidad anterior', movement.previous_quantity], ['Cantidad nueva', movement.new_quantity], ['Motivo', movement.reason],
       ].map(([key, value]) => h('div', {}, h('dt', {}, key), h('dd', {}, value ?? '—'))))),
-    actions: product?.id ? [Button({ label: 'Abrir ficha', href: productHref(product.id), trailing: 'arrow' })] : [],
+    actions: [
+      product?.id && Button({ label: 'Abrir ficha', href: productHref(product.id), trailing: 'arrow' }),
+      trace && movement.id && Button({ label: 'Consultar evidencia', href: '#/revision/movimiento/' + encodeURIComponent(movement.id) }),
+    ],
   });
-  drawer.querySelector('a')?.addEventListener('click', () => drawer.close());
+  drawer.querySelectorAll('a').forEach(link => link.addEventListener('click', () => drawer.close()));
 }
 
-function movementsTable(recent, { search = false } = {}) {
+function movementsTable(recent, { search = false, trace = false } = {}) {
   const columns = [
     { label: 'Ficha', format: movement => h('span', { class: 'table-product' },
       h('strong', {}, productOf(movement)?.estilo || 'Ficha restringida'),
@@ -107,7 +110,7 @@ function movementsTable(recent, { search = false } = {}) {
   ];
   const results = h('div');
   const show = list => results.replaceChildren(list.length
-    ? DataTable({ label: 'Movimientos de inventario', columns, rows: list, onSelect: movementDetails })
+    ? DataTable({ label: 'Movimientos de inventario', columns, rows: list, onSelect: movement => movementDetails(movement, trace) })
     : EmptyState({ title: 'Sin movimientos que mostrar', description: 'Prueba otro filtro o sucursal.', icon: 'moves' }));
   show(recent);
   if (!search) return results;
@@ -189,7 +192,7 @@ export function Dashboard({ state, context, handlers }) {
           h('section', { class: 'panel recent-panel' },
             sectionTitle('Movimientos recientes', 'Cambios confirmados en la selección',
               Button({ label: 'Ver actividad', href: '#/movimientos', kind: 'quiet', trailing: 'arrow' })),
-            panelContent(data?.recent?.slice(0, 5), state.loading, 'Los movimientos no están disponibles.', values => movementsTable(values))),
+            panelContent(data?.recent?.slice(0, 5), state.loading, 'Los movimientos no están disponibles.', values => movementsTable(values, { trace: state.context.scanCloud }))),
           h('section', { class: 'panel quick-panel' }, sectionTitle('Accesos rápidos'),
             h('div', { class: 'quick-list' },
               quickLink('Escanear etiquetas', 'Cámara o galería', 'scan', '#/escaner'),
@@ -204,7 +207,7 @@ export function Movements({ state, handlers }) {
   return h('section', { class: 'panel bridge-panel' }, sectionTitle('Actividad confirmada', 'Últimos 12 cambios en la sucursal o selección actual',
     Button({ label: 'Actualizar', icon: 'refresh', onClick: handlers.refresh, disabled: !state.online && !state.demo, busy: state.loading })),
     panelContent(state.dashboard?.recent, state.loading, 'Inicia sesión o elige una sucursal con lecturas disponibles.',
-      values => movementsTable(values, { search: true })));
+      values => movementsTable(values, { search: true, trace: state.context.scanCloud })));
 }
 
 export function summaryAbout() {

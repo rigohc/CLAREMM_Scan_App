@@ -6,18 +6,29 @@ const ocr = require('../api/ocr.js');
 const fixture = { labels: [{ style: 'RI-380', color: 'NEGRO', size: '9.5', quantity: 1 }], raw_text: 'RI-380 NEGRO 9.5' };
 const image = 'data:image/png;base64,AA==';
 
-async function request(body) {
+const scope = { organization: '4cba2b7b-b8d1-48ec-8ed3-22dbceef356a', branch: '72d05bcb-ae0f-45ee-bbb0-a71992f0729b' };
+const authorization = 'Bearer fixture.valid.token.example';
+
+async function request(body, headers = {}) {
   const response = { setHeader() {}, status(value) { this.code = value; return this; }, json(data) { this.data = data; } };
-  await ocr({ method: 'POST', body }, response);
+  await ocr({ method: 'POST', body, headers }, response);
   return response;
 }
 
 async function run() {
   process.env.GEMINI_API_KEY = 'gemini-fixture';
   process.env.OPENAI_API_KEY = 'openai-fixture';
+  process.env.SUPABASE_URL = 'http://127.0.0.1:1';
+  process.env.SUPABASE_PUBLISHABLE_KEY = 'publishable-fixture';
   const requests = [];
+  let admit = true;
   let fallback = false;
   global.fetch = async (url, options) => {
+    if (new URL(url).pathname.endsWith('rastro_scan_ocr_admit')) {
+      assert.equal(options.headers.Authorization, authorization);
+      assert.deepEqual(JSON.parse(options.body), { p_org: scope.organization, p_branch: scope.branch });
+      return Response.json(admit);
+    }
     requests.push({ url, body: JSON.parse(options.body) });
     if (fallback && url.includes('googleapis')) return Response.json({ error: { code: 404 } }, { status: 404 });
     return Response.json({ output_text: JSON.stringify(fixture) });
@@ -26,18 +37,28 @@ async function run() {
   const previous = await request({ image });
   assert.equal(previous.data.labels[0].style, 'RI380');
   assert.equal(previous.data.requests, undefined);
-  const literal = await request({ image, preserveTranscription: true });
+  const literal = await request({ image, ...scope, preserveTranscription: true }, { authorization });
   assert.equal(literal.data.labels[0].style, 'RI-380');
   assert.equal(literal.data.labels[0].size, '9.5');
   assert.deepEqual(literal.data.requests, { gemini: 1, openai: 0 });
   assert.match(requests[1].body.input[0].text, /ceros iniciales/);
   fallback = true;
-  const alternative = await request({ image, preserveTranscription: true });
+  const alternative = await request({ image, ...scope, preserveTranscription: true }, { authorization });
   assert.equal(alternative.data.provider, 'openai');
   assert.equal(alternative.data.labels[0].style, 'RI-380');
   assert.deepEqual(alternative.data.requests, { gemini: 1, openai: 1 });
   assert.match(requests[3].body.instructions, /ceros iniciales/);
   assert.equal((await request({ image: 'malformada' })).code, 400);
+  assert.equal((await request({ image, ...scope, preserveTranscription: true })).code, 401);
+  admit = false;
+  assert.equal((await request({ image, ...scope, preserveTranscription: true }, { authorization })).code, 429);
+  assert.equal(requests.length, 4, 'Solicitudes denegadas no deben iniciar proveedores.');
+  process.env.CLAREMM_OCR_REQUIRE_AUTH = '1';
+  assert.equal((await request({ image })).code, 401);
+  admit = true;
+  const legacyAuthenticated = await request({ image, ...scope }, { authorization });
+  assert.equal(legacyAuthenticated.code, 200);
+  assert.equal(legacyAuthenticated.data.labels[0].style, 'RI380');
   console.log('OCR · contratos anterior y literal, Gemini, OpenAI, conteo de intentos y validación, con proveedores simulados.');
 }
 

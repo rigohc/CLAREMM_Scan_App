@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -167,6 +167,15 @@ if (process.env.RASTRO_TEST_SCAN === '1') {
   assert.equal(dashboard.recent.length, 3);
   assert.equal(dashboard.stock.pairs, 5);
   console.log('Escáner HTTP local · dos cajas, reintento, foto repetida, aislamiento, revocación e invalidación de vistas verificados.');
+}
+
+if (process.env.RASTRO_TEST_SCAN_CLOUD === '1') {
+  const { cloudTests } = await import('./rastro-scan-cloud-http.mjs');
+  const fixture = await cloudTests({ service, operator, viewer, outsider, valid, user, org, branch, product, variant });
+  if (process.env.RASTRO_CLOUD_BROWSER_FIXTURE) {
+    await writeFile(process.env.RASTRO_CLOUD_BROWSER_FIXTURE, JSON.stringify({ ...fixture, url: api.href, publishableKey: publicKey }),
+      { mode: 0o600, flag: 'wx' });
+  }
 }
 
 repo.close();

@@ -21,7 +21,10 @@ export function readingKey(reading) {
   const key = identity(reading);
   return key.style && key.color && key.size ? JSON.stringify([key.style, key.color, key.size]) : null;
 }
-export const orderedCaptures = captures => [...captures].sort((a, b) => a.sequence - b.sequence || a.ordinal - b.ordinal);
+export const orderedCaptures = captures => [...captures].sort((a, b) => a.sequence - b.sequence ||
+  (a.photoId && a.photoId === b.photoId ? a.ordinal - b.ordinal :
+    String(a.cloudReceivedAt || a.receivedAt || '').localeCompare(String(b.cloudReceivedAt || b.receivedAt || ''))) ||
+  a.ordinal - b.ordinal || a.id.localeCompare(b.id));
 
 export function coversSize(run, size) {
   if (!run.valid || !size) return false;
@@ -89,7 +92,10 @@ export function stockIntent(capture) {
 }
 
 export function labelQueue(captures) {
-  return orderedCaptures(captures.filter(capture => capture.state === 'confirmed')).map(capture => ({
-    ...capture.intent, receipt: capture.receipt,
-  }));
+  return orderedCaptures(captures.filter(capture => capture.state === 'confirmed' && capture.receipt?.movement_id))
+    .map(capture => {
+      const intent = capture.intent || stockIntent(capture);
+      return { ...intent, serverReceivedAt: capture.cloudReceivedAt, receipt: capture.receipt, stockQuantity: intent.quantity, requestedLabels: null,
+        units: Array.from({ length: intent.quantity }, (_, index) => ({ id: capture.id + '/' + (index + 1), ordinal: index + 1 })) };
+    });
 }

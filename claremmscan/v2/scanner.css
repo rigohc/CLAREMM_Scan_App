@@ -93,3 +93,7 @@
   .scan-side .scan-fields, .scan-detail .scan-fields { grid-template-columns: minmax(0, 1fr); }
   .scan-panel-title { align-items: flex-start; }
 }
+
+.trace-metadata { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-xs); }
+.trace-metadata dt { font-weight: 650; }
+.trace-metadata dd { margin: 0; overflow-wrap: anywhere; }

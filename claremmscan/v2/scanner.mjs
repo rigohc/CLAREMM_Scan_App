@@ -6,9 +6,14 @@ import { canvasBlob, prepareEvidence } from './recognition.mjs';
 
 const locations = [['room', 'Cuarto'], ['zone', 'Zona'], ['shelf', 'Estante']];
 const readingFields = [['style', 'Estilo'], ['color', 'Color'], ['size', 'Talla']];
+const auditNames = { capture: 'Captura', correct: 'Corrección', review: 'Revisión', reject: 'Rechazo',
+  confirm: 'Confirmación', import_confirmed: 'Recibo anterior recuperado' };
 const sessionStates = { active: 'Activa', paused: 'En pausa', closed: 'Cerrada' };
 const dateTime = new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeStyle: 'short' });
-const formatDate = value => value ? dateTime.format(new Date(value)) : '';
+const formatDate = value => {
+  const date = value && new Date(value);
+  return date && Number.isFinite(date.getTime()) ? dateTime.format(date) : '';
+};
 const locationName = location => locations.map(([key, name]) => location[key] && `${name} ${location[key]}`).filter(Boolean).join(' · ');
 const entries = object => Object.entries(object).map(([id, name]) => ({ id, name }));
 const badge = state => StatusBadge({ label: captureStates[state], tone: state === 'confirmed' ? 'success' :
@@ -45,10 +50,15 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
   let photoLimit = 24;
   let reviewLimit = 30;
   let filtersExpanded = false;
+  let traceKey = '';
+  let traceMessage = '';
+  let auditRows = null;
+  let auditVersion;
+  let auditError = '';
   const manualReading = { style: '', color: '', size: '' };
   const filter = { branch: '', session: '', date: '', location: '', incident: '', actor: '', state: '', catalog: '' };
   const branchName = id => context.branches.find(branch => branch.id === id)?.name || 'Sucursal anterior';
-  const current = () => model.sessions.find(session => session.status === 'active');
+  const current = () => model.sessions.find(session => session.status === 'active' && session.actor === context.user.id);
   const viewed = () => model.sessions.find(session => session.id === selectedSession) || current() || model.sessions[0];
   const photographicRows = session => model.photos.filter(photo => photo.sessionId === session?.id).sort((a, b) => a.sequence - b.sequence);
   const cancelCamera = () => {
@@ -131,23 +141,26 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
   function sessionPanel(session) {
     const active = current();
     if (session) {
-      const editing = session.status === 'active' && active?.id === session.id;
+      const own = session.actor === context.user.id;
+      const editing = own && session.status === 'active' && !session.cloudConflict && active?.id === session.id;
       if (editing && draftLocation?.id !== session.id) draftLocation = { ...session.location, id: session.id };
       return h('section', { class: 'panel scan-panel' },
         h('div', { class: 'scan-panel-title' }, h('h2', {}, 'Sesión de inventario'), StatusBadge({ label: sessionStates[session.status], dot: false })),
         h('p', { class: 'scan-context' }, context.organization.name, ' · ', branchName(session.branch)),
         h('p', { class: 'scan-meta' }, formatDate(session.startedAt), ' · ', locationName(session.location) || 'Ubicación sin registrar'),
+        session.cloudError && h('p', { class: 'scan-error' }, session.cloudError),
+        session.cloudConflict && Button({ label: 'Usar sesión del servidor', onClick: () => action(() => workflow.cloud.adopt('sessions', session.id)) }),
         editing && h('form', { class: 'scan-location-form', onsubmit: event => {
           event.preventDefault();
           void action(() => workflow.sessionAction(session.id, 'active', Object.fromEntries(locations.map(([key]) => [key, draftLocation[key]]))), 'Ubicación actualizada.');
         } }, h('div', { class: 'scan-fields' }, locationFields('scan-location', draftLocation)), h('button', { class: 'button button--secondary', type: 'submit', disabled: busy }, 'Guardar ubicación')),
         h('div', { class: 'scan-actions' },
-          session.status === 'active' && Button({ label: 'Pausar', disabled: busy, onClick: () => action(async () => {
+          own && !session.cloudConflict && session.status === 'active' && Button({ label: 'Pausar', disabled: busy, onClick: () => action(async () => {
             await workflow.sessionAction(session.id, 'paused'); cancelCamera();
           }, 'Sesión en pausa.') }),
-          session.status === 'paused' && Button({ label: 'Continuar', kind: 'primary', disabled: busy || Boolean(active), onClick: () =>
+          own && !session.cloudConflict && session.status === 'paused' && Button({ label: 'Continuar', kind: 'primary', disabled: busy || Boolean(active), onClick: () =>
             action(() => workflow.sessionAction(session.id, 'active'), 'Sesión activa.') }),
-          session.status !== 'closed' && Button({ label: 'Cerrar sesión', disabled: busy, onClick: () =>
+          own && !session.cloudConflict && session.status !== 'closed' && Button({ label: 'Cerrar sesión', disabled: busy, onClick: () =>
             ConfirmDialog({ title: 'Cerrar sesión de inventario', description: 'Las lecturas pendientes seguirán disponibles en el Centro de revisión.',
               confirmLabel: 'Cerrar sesión', onConfirm: () => action(async () => { await workflow.sessionAction(session.id, 'closed'); cancelCamera(); }) }) }),
           !active && Button({ label: 'Nueva sesión', onClick: () => {
@@ -220,7 +233,7 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
 
   function cameraPanel(session, photos) {
     const open = Boolean(stream);
-    const available = session?.status === 'active' && workflow.canCapture;
+    const available = session?.status === 'active' && session.actor === context.user.id && !session.cloudConflict && workflow.canCapture;
     const lastPhoto = photos.find(photo => photo.id === selectedPhoto) || photos.at(-1);
     const torch = stream?.getVideoTracks()[0]?.getCapabilities?.().torch;
     return h('section', { class: 'panel scan-panel scan-camera' },
@@ -258,7 +271,8 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
         if (readingFields.every(([key]) => !manualReading[key])) throw Error('Escribe un dato de la etiqueta.');
         const capture = await workflow.manual(session.id, manualReading, photoId);
         selectedCapture = capture.id;
-        edited = { ...capture.reading, candidate: '', quantity: 1, physicalDistinct: false, photo: capture.photoId };
+        edited = { ...capture.reading, candidate: '', quantity: 1, physicalDistinct: false, photo: capture.photoId,
+          expected: { revision: capture.revision, cloudVersion: capture.cloudVersion } };
         filter.session = session.id;
         Object.assign(manualReading, { style: '', color: '', size: '' });
         manualPhoto = '';
@@ -272,21 +286,26 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
 
   function photoHistory(session, photos) {
     const captures = model.captures.filter(row => row.sessionId === session?.id);
+    const ownsSession = session?.actor === context.user.id;
     const available = photos.filter(photo => photo.state === 'queued' || photo.state === 'processing');
     const failures = photos.filter(photo => photo.state === 'error');
     return h('section', { class: 'panel scan-panel scan-history' },
       h('div', { class: 'scan-panel-title' }, h('h2', {}, 'Fotos de la sesión'), StatusBadge({ label: `${countLabel(photos.length, 'foto')} · ${countLabel(captures.filter(row => row.photoId && row.state !== 'rejected').length, 'caja')}`, dot: false })),
       h('div', { class: 'scan-actions' },
-        Button({ label: processing ? 'Procesando…' : 'Procesar fotos', kind: 'primary', disabled: processing || !available.length || !workflow.canCapture, onClick: () => process(session.id) }),
-        failures.length > 0 && Button({ label: 'Reintentar OCR', disabled: processing || !workflow.canCapture, onClick: () => process(session.id, true) }),
+        Button({ label: processing ? 'Procesando…' : 'Procesar fotos', kind: 'primary', disabled: processing || !available.length || !workflow.canCapture || !ownsSession, onClick: () => process(session.id) }),
+        failures.length > 0 && Button({ label: 'Reintentar OCR', disabled: processing || !workflow.canCapture || !ownsSession, onClick: () => process(session.id, true) }),
         Button({ label: 'Revisar lecturas', onClick: () => { filter.session = session?.id || ''; location.hash = '#/revision'; } })),
       !photos.length && h('p', { class: 'scan-meta' }, 'Las fotografías se muestran en el orden de captura.'),
       h('ol', { class: 'scan-list' }, photos.slice(0, photoLimit).map(photo => h('li', { class: 'scan-list-row' },
         h('button', { type: 'button', class: 'scan-row-button', 'aria-pressed': String(photo.id === selectedPhoto),
           onclick: () => { selectedPhoto = photo.id; render(); } }, h('strong', {}, `Foto ${photo.sequence}`),
         h('small', {}, photo.clarificationOf ? 'Aclaración' : photo.name), badge(photo.state)),
+        workflow.cloud && h('small', { class: 'scan-meta' }, photo.cloudBackedAt ? 'Evidencia respaldada' : 'Evidencia local'),
+        photo.similarTo?.length > 0 && h('small', { class: 'scan-meta' }, 'Foto parecida · requiere revisión'),
+        photo.cloudError && h('p', { class: 'scan-error' }, photo.cloudError),
+        photo.cloudConflict && Button({ label: 'Usar foto del servidor', onClick: () => action(() => workflow.cloud.adopt('photos', photo.id)) }),
         photo.error && h('p', { class: 'scan-error' }, photo.error),
-        ['queued', 'error'].includes(photo.state) && workflow.canCapture && Button({ label: 'Leer a mano', disabled: busy || processing,
+        ['queued', 'error'].includes(photo.state) && workflow.canCapture && ownsSession && Button({ label: 'Leer a mano', disabled: busy || processing,
           onClick: () => { showManual = false; manualPhoto = manualPhoto === photo.id ? '' : photo.id; render(); } }),
         manualPhoto === photo.id && manualForm(session, photo.id)))),
       photos.length > photoLimit && Button({ label: 'Ver más fotos', onClick: () => { photoLimit += 24; render(); } }));
@@ -309,7 +328,8 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
     const photos = photographicRows(viewing);
     return [
       PageHeader({ title: 'Escáner', description: 'Captura etiquetas en el orden físico de tu inventario.',
-        actions: [Button({ label: 'Centro de revisión', href: '#/revision' })] }),
+        actions: [workflow.cloud && Button({ label: 'Sincronizar', disabled: busy || !isOnline(), onClick: syncCloud }),
+          Button({ label: 'Centro de revisión', href: '#/revision' })] }),
       notice(),
       context.organizations?.length > 1 && Select({ id: 'scan-organization', label: 'Empresa', values: context.organizations,
         current: context.organization.id, disabled: !isOnline() || busy, onChange: onOrganization }),
@@ -340,9 +360,36 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
       !isOnline() && h('p', { class: 'scan-notice' }, 'Sin conexión. Las capturas se guardan en este dispositivo.'));
   }
 
+  function syncCloud() {
+    return action(async () => {
+      const failure = await workflow.synchronize();
+      if (failure) throw failure;
+      message = 'Respaldo y revisiones actualizados.';
+    });
+  }
+
+  function watchAudit(row) {
+    if (!workflow.cloud || !row.cloudVersion || auditVersion === row.id + ':' + row.cloudVersion) return;
+    auditVersion = row.id + ':' + row.cloudVersion;
+    const version = auditVersion;
+    auditRows = null;
+    auditError = '';
+    workflow.cloud.audit(row.id).then(rows => {
+      if (closed || version !== auditVersion) return;
+      auditRows = rows;
+      render();
+    }).catch(failure => {
+      if (closed || version !== auditVersion) return;
+      auditError = failure.message;
+      render();
+    });
+  }
+
   function choose(row) {
     selectedCapture = row.id;
-    edited = { ...row.reading, candidate: row.candidate, quantity: row.quantity, physicalDistinct: row.physicalDistinct, photo: row.photoId };
+    edited = { ...row.reading, candidate: row.candidate, quantity: row.quantity, physicalDistinct: row.physicalDistinct, photo: row.photoId || row.clarification?.[0], reviewReason: row.reviewReason,
+      expected: { revision: row.revision, cloudVersion: row.cloudVersion } };
+    watchAudit(row);
     render();
   }
 
@@ -363,7 +410,8 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
       Input({ id: 'scan-filter-location', label: 'Ubicación', value: filter.location, placeholder: 'Cuarto, zona o estante',
         onInput: value => { filter.location = value; render(); } }),
       pick('incident', 'Incidencia', entries(incidents)), pick('state', 'Estado', entries(captureStates)),
-      pick('actor', 'Usuario', [{ id: context.user.id, name: context.user.email || context.user.id }]),
+      pick('actor', 'Usuario', [...new Set([context.user.id, ...model.captures.map(row => row.actor)])]
+        .map(id => ({ id, name: id === context.user.id ? context.user.email || id : id }))),
       pick('catalog', 'Revisión de catálogo', [{ id: 'escalated', name: 'Escaladas' }])));
   }
 
@@ -377,23 +425,54 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
 
   function reviewDetail(row) {
     if (!row || !edited) return h('section', { class: 'panel scan-panel' }, EmptyState({
-      title: 'Selecciona una lectura', description: 'Aquí puedes comparar la etiqueta con la ficha y resolver la lectura.', icon: 'scan',
+      title: traceMessage || 'Selecciona una lectura', description: 'Aquí puedes comparar la etiqueta con la ficha y resolver la lectura.', icon: 'scan',
     }));
     const session = model.sessions.find(item => item.id === row.sessionId);
-    const available = workflow.canCapture && !['confirmed', 'rejected', 'pending'].includes(row.state) && !row.intent;
+    const available = workflow.canCapture && !row.cloudConflict && !['confirmed', 'rejected', 'pending'].includes(row.state) && !row.intent;
     const photo = model.photos.find(item => item.id === row.photoId);
     const evidence = [row.photoId, ...row.clarification].filter(Boolean);
-    const candidate = row.candidates.find(item => item.id === row.candidate);
+    const candidate = (row.candidates || []).find(item => item.id === row.candidate);
     return h('section', { class: 'panel scan-panel scan-detail', id: 'scan-reading-detail', tabindex: '-1' },
       h('div', { class: 'scan-panel-title' }, h('h2', {}, `Foto ${row.photoId ? row.sequence : 'manual'} · Caja ${row.ordinal}`), badge(row.state)),
       h('p', { class: 'scan-meta' }, branchName(row.branch), ' · ', locationName(row.location), ' · ', formatDate(row.capturedAt)),
-      imagePreview(edited.photo, 'Lectura sin fotografía.'),
+      workflow.cloud && h('p', { class: 'scan-meta' }, workflow.cloud.captureStatus(row)),
+      workflow.cloud && h('dl', { class: 'scan-meta trace-metadata' },
+        [['Sesión', row.sessionId], ['Origen', row.source], ['Capturó', row.actor], ['Recibida por Supabase', formatDate(row.cloudReceivedAt)],
+          ['Confirmó', row.confirmedBy], ['Movimiento', row.movementId]].filter(([, value]) => value)
+          .map(([key, value]) => h('div', {}, h('dt', {}, key), h('dd', {}, value)))),
+      row.cloudError && h('p', { class: 'scan-error' }, row.cloudError),
+      row.cloudConflict && h('div', { class: 'scan-actions' },
+        h('p', { class: 'scan-meta' }, 'Versión del servidor · ', [row.cloudConflict.body.reading.style, row.cloudConflict.body.reading.color,
+          row.cloudConflict.body.reading.size].filter(Boolean).join(' · ')),
+        Button({ label: 'Usar versión del servidor', onClick: () => action(async () => {
+          await workflow.cloud.adopt('captures', row.id);
+          const next = (await workflow.overview()).captures.find(item => item.id === row.id);
+          if (next) choose(next);
+        }) }),
+        !row.cloudConflict.receipt && row.cloudConflict.body.state !== 'rejected' &&
+          Button({ label: 'Revisar con mis cambios', onClick: () => action(async () => {
+            const proposed = { ...edited };
+            await workflow.cloud.adopt('captures', row.id);
+            const next = (await workflow.overview()).captures.find(item => item.id === row.id);
+            if (next) { choose(next); edited = { ...proposed, expected: edited.expected }; }
+          }) })),
+      available && edited.expected?.cloudVersion !== row.cloudVersion && Button({
+        label: 'Cargar lectura actual', onClick: () => choose(row),
+      }),
+      imagePreview(edited.photo, 'Sin fotografía registrada para esta lectura.'),
       evidence.length > 1 && Select({ id: 'scan-select-evidence', label: 'Evidencia', current: edited.photo,
         values: evidence.map((id, index) => ({ id, name: index ? `Aclaración ${index}` : 'Fotografía de captura' })),
         onChange: id => { edited.photo = id; render(); } }),
-      photo?.raw && h('details', { class: 'scan-transcription' }, h('summary', {}, 'Lectura original · ' + (photo.provider || 'OCR')),
+      (photo?.raw || workflow.cloud) && h('details', { class: 'scan-transcription' }, h('summary', {}, 'Lectura original · ' + (photo.provider || 'OCR')),
         h('p', {}, [row.original.style, row.original.color, row.original.size].filter(Boolean).join(' · ')),
-        h('pre', {}, photo.raw.text)),
+        photo?.raw?.text && h('pre', {}, photo.raw.text)),
+      workflow.cloud && row.cloudVersion && h('details', { class: 'scan-transcription' }, h('summary', {}, 'Historial de correcciones'),
+        auditError && h('p', { class: 'scan-error' }, auditError),
+        h('ol', {}, (auditRows || []).map(item => h('li', {}, formatDate(item.recorded_at), ' · ', auditNames[item.action] || item.action,
+          ' · ', item.actor, h('p', {}, [item.after_data?.reading?.style, item.after_data?.reading?.color,
+            item.after_data?.reading?.size, item.after_data?.reviewReason].filter(Boolean).join(' · ')),
+          item.after_data?.offlineEdits?.length && h('ul', {}, item.after_data.offlineEdits.map(edit => h('li', {},
+            [formatDate(edit.deviceAt), edit.reading?.style, edit.reading?.color, edit.reading?.size, edit.reason].filter(Boolean).join(' · ')))))))),
       h('div', { class: 'scan-panel-title' }, h('h3', {}, 'Lectura y ficha'), StatusBadge({ label: incidents[row.incident], tone: row.incident === 'exact' ? 'success' : 'warning' })),
       row.escalated && h('p', { class: 'scan-notice' }, 'En revisión de catálogo. Abre la ficha para cualquier cambio maestro.'),
       row.error && h('p', { class: 'scan-error' }, row.error),
@@ -401,7 +480,7 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
         event.preventDefault();
         void action(async () => {
           const updated = await workflow.review(row.id, { reading: edited, candidate: edited.candidate, quantity: edited.quantity,
-            physicalDistinct: edited.physicalDistinct, escalated: false });
+            physicalDistinct: edited.physicalDistinct, reviewReason: edited.reviewReason, expected: edited.expected, escalated: false });
           choose(updated);
         }, 'Lectura cotejada con el catálogo.');
       } },
@@ -421,16 +500,22 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
         type: 'checkbox', checked: edited.physicalDistinct, disabled: !available,
         onchange: event => { edited.physicalDistinct = event.target.checked; },
       }), 'Es otra caja física'),
+      photo?.similarTo?.length > 0 && h('div', { class: 'scan-notice' }, 'Esta foto se parece a una anterior. Registra la decisión después de comparar ambas cajas.',
+        h('div', { class: 'scan-actions' }, [row.photoId, ...photo.similarTo].map((id, index) => Button({
+          label: index ? 'Foto parecida ' + index : 'Foto de captura', onClick: () => { edited.photo = id; render(); },
+        })))),
+      (photo?.similarTo?.length > 0 || edited.reviewReason) && Input({ id: 'scan-review-reason', label: 'Motivo de la decisión',
+        value: edited.reviewReason || '', disabled: !available, onInput: value => { edited.reviewReason = value; } }),
       available && h('button', { class: 'button button--secondary', type: 'submit', disabled: busy }, 'Validar lectura')),
       h('div', { class: 'scan-actions' },
         candidate && Button({ label: 'Abrir ficha', href: productHref(candidate.id) }),
         available && session && fileButton('Adjuntar aclaración', files => importPhotos(session, files, 'file', row.id), { disabled: busy }),
         available && Button({ label: 'Revisión de catálogo', disabled: busy || row.escalated, onClick: () => action(() => workflow.resolve(row.id, 'catalog')) }),
-        available && Button({ label: 'Marcar duplicada', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'duplicate')) }),
-        available && Button({ label: 'Rechazar', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'rejected')) }),
-        row.state === 'ready' && Button({ label: 'Confirmar pares', kind: 'primary', disabled: busy || !workflow.canConfirm, onClick: () => {
+        available && Button({ label: 'Marcar duplicada', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'duplicate', edited.reviewReason)) }),
+        available && Button({ label: 'Rechazar', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'rejected', edited.reviewReason)) }),
+        row.state === 'ready' && !row.cloudConflict && Button({ label: 'Confirmar pares', kind: 'primary', disabled: busy || !workflow.canConfirm, onClick: () => {
           const readingChanged = readingFields.some(([key]) => row.reading[key] !== edited[key]) || Number(edited.quantity) !== row.quantity
-            || edited.candidate !== row.candidate || edited.physicalDistinct !== row.physicalDistinct;
+            || edited.candidate !== row.candidate || edited.physicalDistinct !== row.physicalDistinct || (edited.reviewReason || '') !== (row.reviewReason || '');
           if (readingChanged) { error = 'Valida primero los cambios de la lectura.'; render(); return; }
           ConfirmDialog({ title: 'Confirmar existencia física',
             description: `${row.quantity} par(es) de ${row.reading.style} · ${row.reading.color} · ${row.reading.size} en ${branchName(row.branch)}.`,
@@ -442,10 +527,12 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
 
   function review() {
     const results = model.captures.filter(matches).sort((a, b) => b.capturedAt.localeCompare(a.capturedAt) || a.ordinal - b.ordinal);
-    const row = results.find(item => item.id === selectedCapture);
+    const row = model.captures.find(item => item.id === selectedCapture && (traceKey || matches(item)));
+    if (row) watchAudit(row);
     return [
-      PageHeader({ title: 'Centro de revisión', description: 'Coteja las lecturas de este dispositivo con el catálogo y la evidencia.',
-        actions: [Button({ label: 'Volver al escáner', href: '#/escaner' })] }),
+      PageHeader({ title: 'Centro de revisión', description: workflow.cloud ? 'Coteja las lecturas de la empresa con el catálogo y la evidencia.' : 'Coteja las lecturas de este dispositivo con el catálogo y la evidencia.',
+        actions: [workflow.cloud && Button({ label: 'Sincronizar', disabled: busy || !isOnline(), onClick: syncCloud }),
+          Button({ label: 'Volver al escáner', href: '#/escaner' })] }),
       notice(), reviewFilters(),
       h('div', { class: 'scan-grid scan-review-grid' },
         h('section', { class: 'panel scan-panel scan-review-list' },
@@ -476,16 +563,39 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
     if (stream && video.isConnected) void video.play().catch(() => {});
     restore();
   }
+  async function followTrace(next) {
+    const key = next.route.captureId || next.route.movementId || '';
+    if (key === traceKey) return;
+    traceKey = key;
+    traceMessage = '';
+    if (!key) return;
+    selectedCapture = null;
+    if (next.route.movementId && !workflow.cloud) {
+      traceMessage = 'Sin evidencia registrada para este movimiento.';
+      return;
+    }
+    try {
+      const id = next.route.movementId ? await workflow.cloud.findMovement(key) : key;
+      if (id && workflow.cloud && isOnline() && !next.route.movementId) await workflow.cloud.sync();
+      await refresh();
+      if (closed || traceKey !== key) return;
+      const row = model.captures.find(item => item.id === id);
+      if (row) choose(row);
+      else { traceMessage = 'Sin evidencia registrada para esta consulta.'; render(); }
+    } catch (failure) {
+      if (!closed && traceKey === key) { traceMessage = failure.message; render(); }
+    }
+  }
   const changed = () => {
     if (refreshTimer) return;
     refreshTimer = setTimeout(() => { refreshTimer = null; void refresh(); }, 90);
   };
   workflow.changes.addEventListener('change', changed);
   return {
-    mount(next) { view = next; render(); return element; },
+    mount(next) { view = next; void followTrace(next); render(); return element; },
     refresh,
     async reconnect() {
-      try { await workflow.sync(true); }
+      try { await workflow.synchronize(); }
       catch (failure) { if (!closed) Toast({ message: failure.message, tone: 'error' }); }
     },
     leave() { cancelCamera(); clearPreview(); },

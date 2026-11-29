@@ -281,7 +281,7 @@ export function catalogIntent(command, detail) {
   };
 }
 
-export function createInventoryRepository({ source, context, isOnline, writer, onChange = () => {}, now = Date.now }) {
+export function createInventoryRepository({ source, traceSource, context, isOnline, writer, onChange = () => {}, now = Date.now }) {
   const cache = new Map();
   const reads = new Map();
   const writes = new Map();
@@ -355,6 +355,13 @@ export function createInventoryRepository({ source, context, isOnline, writer, o
 
   return {
     editable,
+    hasTrace: Boolean(traceSource),
+    trace(ids, branch, signal) {
+      if (!traceSource) return Promise.resolve([]);
+      const selected = safeBranch(branch);
+      if (!selected) return deniedBranch();
+      return get(JSON.stringify(['trace', ids, selected]), abort => traceSource.trace(ids, selected, abort), signal);
+    },
     invalidate,
     close() { closed = true; invalidate(true); writes.clear(); },
     list(options, signal) {

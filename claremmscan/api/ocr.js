@@ -222,6 +222,25 @@ async function analyzeWithOpenAI(image, signal, preserveTranscription, requests)
   return preserveTranscription ? result : normalizeResult(result);
 }
 
+async function authorizeVision(req, body) {
+  const token = req.headers?.authorization;
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  if (typeof token !== 'string' || !/^Bearer [A-Za-z0-9_.-]{20,4096}$/.test(token)) return 401;
+  if (!uuid.test(body.organization) || !uuid.test(body.branch)) return 400;
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
+  if (!url || !key) return 503;
+  try {
+    const response = await fetch(new URL('/rest/v1/rpc/rastro_scan_ocr_admit', url), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: token, apikey: key },
+      body: JSON.stringify({ p_org: body.organization, p_branch: body.branch }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return response.status === 401 || response.status === 403 ? response.status : 503;
+    return (await response.json()) === true ? 200 : 429;
+  } catch { return 503; }
+}
+
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
@@ -247,6 +266,13 @@ module.exports = async function handler(req, res) {
     });
   }
 
+  if (body.preserveTranscription === true || process.env.CLAREMM_OCR_REQUIRE_AUTH === '1') {
+    const authorized = await authorizeVision(req, body);
+    if (authorized !== 200) return send(res, authorized, {
+      error: 'vision_admission_denied',
+      message: authorized === 429 ? 'No hay cupo de OCR para esta cuenta o sucursal.' : 'No se pudo autorizar el reconocimiento en la nube.',
+    });
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 55_000);
   const preserveTranscription = body.preserveTranscription === true;

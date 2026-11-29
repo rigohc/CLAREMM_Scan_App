@@ -213,11 +213,34 @@ export function ProductHistory({ repository, presentation, branches, selectedBra
       { label: 'Talla', format: row => row.product_variants?.size || '—' },
       { label: 'Saldo', format: row => row.previous_quantity + ' → ' + row.new_quantity },
       { key: 'reason', label: 'Motivo' },
+      ...(repository.hasTrace ? [{ label: 'Evidencia', format: row => Button({ label: 'Ver evidencia',
+        href: '#/revision/movimiento/' + encodeURIComponent(row.id), kind: 'quiet' }) }] : []),
     ];
     content.replaceWith(rows.length ? DataTable({ label: 'Historial de inventario', columns, rows }) :
       EmptyState({ title: 'Sin movimientos en esta selección', description: 'El historial incluye movimientos confirmados.', icon: 'moves' }));
   }).catch(error => {
     if (!signal.aborted) content.replaceChildren(ErrorState({ title: 'No se pudo consultar el historial', description: error.message, retry: load }));
+  });
+  load();
+  return panel;
+}
+
+function ProductTrace({ repository, presentation, branch, signal }) {
+  const ids = (presentation.sources.length ? presentation.sources : presentation.products).map(product => product.id);
+  const panel = h('section', { class: 'product-tab-content' }, h('h2', {}, 'Capturas y evidencia'));
+  const content = h('div', { role: 'status' }, 'Consultando trazabilidad…');
+  panel.append(content);
+  const load = () => void repository.trace(ids, branch, signal).then(rows => {
+    if (signal.aborted) return;
+    content.replaceChildren(rows.length ? DataTable({ label: 'Trazabilidad de la ficha', rows, columns: [
+      { label: 'Recibida', format: row => row.cloudReceivedAt ? time.format(new Date(row.cloudReceivedAt)) : '—' },
+      { label: 'Talla', format: row => row.reading.size || '—' },
+      { label: 'Evidencia', format: row => row.photoId || row.clarification.length ? 'Fotografía registrada' : 'Sin fotografía registrada' },
+      { label: 'Estado', format: row => row.receipt ? 'Confirmada' : 'En revisión' },
+      { label: 'Detalle', format: row => Button({ label: 'Ver evidencia', href: '#/revision/' + encodeURIComponent(row.id), kind: 'quiet' }) },
+    ] }) : h('p', { class: 'product-help' }, 'Sin evidencia registrada para esta selección.'));
+  }).catch(error => {
+    if (!signal.aborted) content.replaceChildren(ErrorState({ title: 'No se pudo consultar la evidencia', description: error.message, retry: load }));
   });
   load();
   return panel;
@@ -286,6 +309,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
           ['Suela', product.suela], ['Tacón', product.tacon], ['Catálogo', product.catalogo]])),
       variants: () => variantList(detail),
       photos: () => ProductImageManager({ presentation, repository, signal: paintSignal, edit: canEdit ? edit('image') : null }),
+      trace: () => ProductTrace({ repository, presentation, branch: selectedBranch, signal: paintSignal }),
       history: () => ProductHistory({ repository, presentation, branches: context.branches,
         selectedBranch, signal: paintSignal }),
       integrations: () => h('section', { class: 'product-tab-content' }, h('h2', {}, 'SAZ'),
@@ -316,7 +340,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
       canEdit && h('div', { class: 'product-edit-actions' },
         Button({ label: 'Actualizar precio', disabled: !sources.length, onClick: edit('price') }),
         Button({ label: 'Corregir estilo', onClick: edit('style') })),
-      h('div', { class: 'product-tabs' }, Tabs({ id: unique, label: 'Información de la ficha', values: tabs, current: tab,
+      h('div', { class: 'product-tabs' }, Tabs({ id: unique, label: 'Información de la ficha', values: repository.hasTrace ? [...tabs, { id: 'trace', name: 'Trazabilidad' }] : tabs, current: tab,
         onChange: value => { tab = value; paint(); } })),
       h('section', { id: unique, role: 'tabpanel', 'aria-labelledby': unique + '-' + tab, tabindex: '0', class: 'product-tab-panel' }, panels[tab]()),
     );

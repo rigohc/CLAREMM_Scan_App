@@ -1,5 +1,5 @@
 import { classify, labelQueue } from '../v2/scan-domain.mjs';
-import { localLabels, prepareEvidence, recognitionService } from '../v2/recognition.mjs';
+import { localLabels, prepareEvidence, recognitionService, similarFingerprint } from '../v2/recognition.mjs';
 import { openScanStore } from '../v2/scan-store.mjs';
 import { scanWorkflow } from '../v2/scan-workflow.mjs';
 
@@ -142,6 +142,11 @@ export async function scannerScenarios() {
   const image = await new Promise(resolve => img.toBlob(resolve, 'image/png'));
   const [a, b] = await Promise.all([prepareEvidence(image), prepareEvidence(image)]);
   assert(a.fingerprint === b.fingerprint && a.blob.type === 'image/jpeg');
+  const encoded = await new Promise(resolve => img.toBlob(resolve, 'image/jpeg', .62));
+  const recompressed = await prepareEvidence(encoded);
+  assert(recompressed.fingerprint !== a.fingerprint);
+  assert(similarFingerprint(recompressed.perceptual, a.perceptual));
+  assert(!similarFingerprint('aaaaaaaaaaaaaaaa', '5555555555555555'));
   return { classifies: cases.length + 3, responsesLost: 1, receipts: receipts.size, recognitionAttempts: requests,
     recovered: true, isolatedByActorAndOrganization: true };
 }

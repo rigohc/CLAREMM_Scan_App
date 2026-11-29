@@ -1,11 +1,11 @@
-const CACHE = 'rastro-v2-shell-4';
+const CACHE = 'rastro-v2-shell-4.1';
 const BASE = self.registration.scope;
 const entry = new URL('./', BASE).href;
 const assets = [
   './', './index.html', './tokens.css', './app.css', './components.mjs', './data.mjs', './demo.mjs', './dashboard.mjs', './app.mjs',
   './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png', './fonts/inter.woff2', './fonts/manrope.woff2',
   './inventory.css', './inventory.mjs', './inventory-domain.mjs', './inventory-repository.mjs', './inventory-demo.mjs', './product.mjs',
-  './scanner.css', './scanner.mjs', './scan-domain.mjs', './scan-store.mjs', './scan-workflow.mjs', './recognition.mjs',
+  './scanner.css', './scanner.mjs', './scan-domain.mjs', './scan-store.mjs', './scan-workflow.mjs', './scan-cloud.mjs', './recognition.mjs',
   '../inventory-search.js?v=54', '../saz-prep-excel.js?v=54',
   '../lib/corridas-core.js?v=53',
 ].map(path => new URL(path, BASE).href);

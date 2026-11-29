@@ -1866,7 +1866,16 @@
     return { completed: true, productsCreated, scannerProducts: classified.scanner.length, preloadedProducts: classified.preloaded.length, stockRowsRaised: stockResult.appliedRows, pairsAdded: stockResult.appliedPairs, protectedRows: stockResult.protectedRows, blockedRows: parsed.blockedRows || [] };
   }
 
-  window.claremmCloud = { recordCaptures, syncAll, listRelationalStock, captureBranches: () => branchStockContext?.branches || inventoryContext?.branches || [], loadBranchStockContext, searchBranchCatalog, searchRelationalInventory, peekRelationalInventory, cancelRelationalInventorySearch, hydrateRelationalImages, hydrateRelationalRuns, uploadRelationalProductImage, updateRelationalStylePrice, updateRelationalProductField, duplicateRelationalProduct, getRelationalStylePrice, listAllProductImages, validateBranchStockRows, applyBranchStock, listRecentBranchStock, listCatalogReview, reviewCatalogProduct, listSazPrepGaps, previewSazReconciliation, applySazReconciliation };
+  async function visionScope() {
+    const context = branchStockContext || inventoryContext;
+    const branch = context?.branches?.find(item => item.code === 'JUAREZ') || context?.branches?.[0];
+    if (!client || !context?.organization?.id || !branch?.id) return null;
+    const { data } = await client.auth.getSession();
+    const token = data?.session?.access_token;
+    return token ? { token, organization: context.organization.id, branch: branch.id } : null;
+  }
+
+  window.claremmCloud = { visionScope, recordCaptures, syncAll, listRelationalStock, captureBranches: () => branchStockContext?.branches || inventoryContext?.branches || [], loadBranchStockContext, searchBranchCatalog, searchRelationalInventory, peekRelationalInventory, cancelRelationalInventorySearch, hydrateRelationalImages, hydrateRelationalRuns, uploadRelationalProductImage, updateRelationalStylePrice, updateRelationalProductField, duplicateRelationalProduct, getRelationalStylePrice, listAllProductImages, validateBranchStockRows, applyBranchStock, listRecentBranchStock, listCatalogReview, reviewCatalogProduct, listSazPrepGaps, previewSazReconciliation, applySazReconciliation };
   window.addEventListener('online', () => syncAll().then(() => store.refreshSazPrepCatalog?.()).catch(error => setCloudStatus(cloudErrorMessage(error), 'warn')));
 
   byId('cloudLogin').onclick = async () => {

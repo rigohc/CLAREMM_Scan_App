@@ -1,5 +1,6 @@
 import { classify, createCapture, identity, orderedCaptures, readingFromLabel, readingKey, stockIntent, text, timestamp } from './scan-domain.mjs';
 import { PHOTO_LIMIT } from './scan-store.mjs';
+import { similarFingerprint } from './recognition.mjs';
 
 const pendingStates = new Set(['pending', 'confirmed', 'rejected']);
 const leaseTime = 150_000;
@@ -21,15 +22,18 @@ function peers(tx, reading) {
 }
 const recordLease = () => ({ token: crypto.randomUUID(), until: Date.now() + leaseTime });
 
-export function scanWorkflow({ store, context, lookup, recognition, writer, allowConfirmation = Boolean(writer), isOnline, onReceipt = () => {} }) {
+export function scanWorkflow({ store, context, lookup, recognition, writer, cloud, allowConfirmation = Boolean(writer), isOnline, onReceipt = () => {} }) {
   const actor = context.user.id;
   const organization = context.organization.id;
   const cancel = new AbortController();
   const signal = cancel.signal;
+  const sharedAudit = Boolean(cloud || context.offlineScanCloud);
   const canCapture = context.demo || context.canOperate;
   let processing;
   let syncing;
   let retryTimer;
+
+  const cloudOnly = record => !sharedAudit && Boolean(record.cloudVersion || record.cloudManaged);
 
   function allowed() {
     signal.throwIfAborted();
@@ -40,13 +44,13 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
   }
   async function active(tx, id) {
     const session = await tx.get('sessions', id);
-    if (session?.status !== 'active') throw Error('Continúa una sesión antes de capturar.');
+    if (session?.status !== 'active' || session.actor !== actor || session.cloudConflict) throw Error('Continúa una sesión antes de capturar.');
     branchAllowed(session.branch);
     return session;
   }
   async function editable(tx, id) {
     const capture = await tx.get('captures', id);
-    if (!capture || capture.intent || pendingStates.has(capture.state)) throw Error('La lectura ya no admite cambios.');
+    if (!capture || cloudOnly(capture) || capture.cloudConflict || capture.intent || pendingStates.has(capture.state)) throw Error('La lectura ya no admite cambios.');
     return capture;
   }
   async function evaluate(reading, lookupSignal = signal) {
@@ -74,7 +78,17 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
     return { ...row, reading, readingKey: readingKey(reading), incident, candidates: result.candidates, candidate,
       physicalDistinct, duplicate, state: ready ? 'ready' : 'review', error: '',
       escalated: patch.escalated ?? row.escalated ?? false,
-      quantity: patch.quantity ?? row.quantity, revision: (row.revision || 0) + 1 };
+      reviewReason: text(patch.reviewReason ?? row.reviewReason, 240), quantity: patch.quantity ?? row.quantity, revision: (row.revision || 0) + 1 };
+  }
+
+  function withPendingEdit(row) {
+    if (!sharedAudit) return row;
+    const previous = row.pendingEdits || [];
+    if (previous.length >= 40) throw Error('Sincroniza las correcciones pendientes antes de continuar.');
+    const id = crypto.randomUUID();
+    const entry = { id, deviceAt: timestamp(), state: row.state, reading: row.reading,
+      candidate: row.candidate, quantity: row.quantity, reason: row.reviewReason };
+    return { ...row, lastEdit: id, pendingEdits: [...previous, entry] };
   }
 
   const workflow = {
@@ -84,19 +98,31 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
     async overview() {
       signal.throwIfAborted();
       return store.read(['sessions', 'photos', 'captures'], async tx => {
-        const [sessions, photos, captures] = await Promise.all([tx.all('sessions'), tx.all('photos'), tx.all('captures')]);
+        const localScope = rows => rows.filter(row => !cloudOnly(row) && (canCapture || row.actor === actor && !row.cloudVersion));
+        const [sessions, photos, captures] = (await Promise.all([tx.all('sessions'), tx.all('photos'), tx.all('captures')])).map(localScope);
         return { sessions: sessions.sort((a, b) => b.startedAt.localeCompare(a.startedAt)), photos,
           captures: orderedCaptures(captures), bytes: photos.reduce((sum, photo) => sum + photo.bytes, 0) };
       });
     },
-    evidence(id) {
-      return store.read(['evidence'], async tx => (await tx.get('evidence', id))?.blob);
+    async evidence(id) {
+      const blob = await store.read(['evidence', 'photos'], async tx => {
+        const row = await tx.get('photos', id);
+        if (!row || cloudOnly(row) || (!canCapture && (row.actor !== actor || row.cloudVersion))) return null;
+        return (await tx.get('evidence', id))?.blob;
+      });
+      return blob || cloud?.evidence(id);
+    },
+    cloud,
+    async synchronize() {
+      const error = await cloud?.sync();
+      await workflow.sync(true);
+      return error;
     },
     async createSession(branch, location) {
       allowed();
       branchAllowed(branch);
       return store.write(['sessions'], async tx => {
-        if ((await tx.all('sessions')).some(session => session.status === 'active')) throw Error('Pausa o cierra la sesión activa.');
+        if ((await tx.all('sessions')).some(session => session.status === 'active' && session.actor === actor)) throw Error('Pausa o cierra la sesión activa.');
         const session = { id: crypto.randomUUID(), organization, actor, branch, location, sequence: 0,
           startedAt: timestamp(), updatedAt: timestamp(), status: 'active' };
         await tx.put('sessions', session);
@@ -108,10 +134,10 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
       return store.write(['sessions'], async tx => {
         const sessions = await tx.all('sessions');
         const session = sessions.find(item => item.id === id);
-        if (!session || session.status === 'closed') throw Error('La sesión está cerrada.');
+        if (!session || session.actor !== actor || session.status === 'closed' || session.cloudConflict) throw Error('La sesión está cerrada.');
         if (status === 'active') {
           branchAllowed(session.branch);
-          if (sessions.some(item => item.id !== id && item.status === 'active')) throw Error('Pausa o cierra la otra sesión activa.');
+          if (sessions.some(item => item.id !== id && item.status === 'active' && item.actor === actor)) throw Error('Pausa o cierra la otra sesión activa.');
         }
         if (location && session.status !== 'active') throw Error('Continúa la sesión antes de cambiar de ubicación.');
         const updated = { ...session, status, location: location || session.location, updatedAt: timestamp() };
@@ -149,14 +175,17 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
         if (usage.count >= maxPhotos || usage.bytes + evidence.blob.size > PHOTO_LIMIT) {
           throw Error('Alcanzaste el límite de evidencia local. Libera fotos resueltas antes de continuar.');
         }
-        const photo = { id: crypto.randomUUID(), sessionId, branch: session.branch, location: capture?.location || location || session.location,
-          fingerprint: evidence.fingerprint, name: text(name), bytes: evidence.blob.size, sequence: session.sequence + 1,
+        const related = capture ? [] : (await tx.all('photos', sessionId)).filter(item => !item.clarificationOf)
+          .sort((a, b) => b.sequence - a.sequence).slice(0, 64)
+          .filter(item => similarFingerprint(item.perceptual, evidence.perceptual)).slice(0, 3).map(item => item.id);
+        const photo = { id: crypto.randomUUID(), sessionId, actor, organization, branch: session.branch, location: capture?.location || location || session.location,
+          fingerprint: evidence.fingerprint, evidenceHash: evidence.evidenceHash, perceptual: evidence.perceptual, similarTo: related, name: text(name), bytes: evidence.blob.size, sequence: session.actor === actor ? session.sequence + 1 : (capture?.sequence || session.sequence),
           capturedAt, receivedAt: timestamp(), source, state: capture ? 'captured' : 'queued', clarificationOf: capture?.id || null,
           attempts: 0 };
         await tx.put('photos', photo);
         await tx.put('evidence', { id: photo.id, blob: evidence.blob });
         await tx.put('usage', { ...usage, count: usage.count + 1, bytes: usage.bytes + photo.bytes });
-        await tx.put('sessions', { ...session, sequence: photo.sequence, updatedAt: timestamp() });
+        if (session.actor === actor) await tx.put('sessions', { ...session, sequence: photo.sequence, updatedAt: timestamp() });
         if (capture) await tx.put('captures', { ...capture, clarification: [...capture.clarification, photo.id], revision: (capture.revision || 0) + 1 });
         return { photo };
       });
@@ -165,7 +194,7 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
       allowed();
       return store.write(['sessions', 'photos', 'captures'], async tx => {
         const session = photoId ? await tx.get('sessions', sessionId) : await active(tx, sessionId);
-        if (!session) throw Error('La sesión ya no está disponible.');
+        if (!session || session.actor !== actor) throw Error('La sesión ya no está disponible.');
         branchAllowed(session.branch);
         const photo = photoId ? await tx.get('photos', photoId) : null;
         if (photoId && (!photo || photo.sessionId !== sessionId || photo.clarificationOf || !['queued', 'error'].includes(photo.state) || photo.lease?.until > Date.now())) {
@@ -191,12 +220,13 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
             (includeFailures && photo.state === 'error'))).sort((a, b) => a.sequence - b.sequence).map(photo => photo.id));
         for (const id of ids) {
           if (signal.aborted) break;
+          const restored = cloud ? await workflow.evidence(id).catch(() => null) : null;
           const item = await store.write(['photos', 'evidence', 'sessions'], async tx => {
             const photo = await tx.get('photos', id);
             if (!photo || photo.lease?.until > Date.now() || photo.state === 'review' || photo.clarificationOf) return null;
             const session = await tx.get('sessions', photo.sessionId);
-            if (!session) return null;
-            const blob = (await tx.get('evidence', id))?.blob;
+            if (!session || session.actor !== actor) return null;
+            const blob = restored || (await tx.get('evidence', id))?.blob;
             if (!blob) return null;
             const started = { ...photo, state: 'processing', attempts: photo.attempts + 1, error: '', lease: recordLease() };
             await tx.put('photos', started);
@@ -209,7 +239,7 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
           try {
             read = item.photo.recognition;
             if (!read) {
-              read = await recognition.read(item.blob, signal);
+              read = await recognition.read(item.blob, signal, { organization, branch: item.photo.branch });
               signal.throwIfAborted();
               const saved = await store.write(['photos'], async tx => {
                 const current = await tx.get('photos', id);
@@ -251,6 +281,9 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
     async review(id, patch = {}) {
       allowed();
       const capture = await store.read(['captures'], tx => editable(tx, id));
+      if (patch.expected && (patch.expected.revision !== capture.revision || patch.expected.cloudVersion !== capture.cloudVersion)) {
+        throw Error('La lectura cambió en otro dispositivo. Carga la versión actual antes de guardar.');
+      }
       const quantity = Number(patch.quantity ?? capture.quantity);
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100 || (capture.photoId && quantity !== 1)) {
         throw Error('Confirma una caja por lectura de foto. La captura manual admite de 1 a 100 pares.');
@@ -258,34 +291,40 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
       const result = await evaluate({ ...capture.reading, ...patch.reading });
       return store.write(['captures'], async tx => {
         const current = await editable(tx, id);
-        if (capture.revision !== current.revision) throw Error('La lectura cambió. Abre su versión actual.');
-        const updated = applyReview(current, { ...patch, quantity }, result, await peers(tx, { ...current.reading, ...patch.reading }));
+        if (capture.revision !== current.revision || capture.cloudVersion !== current.cloudVersion) throw Error('La lectura cambió. Abre su versión actual.');
+        const updated = withPendingEdit(applyReview(current, { ...patch, quantity }, result,
+          await peers(tx, { ...current.reading, ...patch.reading })));
         await tx.put('captures', updated);
         return updated;
       });
     },
-    async resolve(id, resolution) {
+    async resolve(id, resolution, reviewReason) {
       allowed();
       return store.write(['captures'], async tx => {
         const row = await editable(tx, id);
         const updated = resolution === 'catalog'
           ? { ...row, state: 'review', escalated: true }
           : { ...row, state: 'rejected', readingKey: null, resolution, resolvedAt: timestamp() };
-        await tx.put('captures', { ...updated, revision: (row.revision || 0) + 1 });
+        const reason = text(reviewReason, 240) || (resolution === 'duplicate' ? 'Duplicado identificado por revisión física'
+          : resolution === 'rejected' ? 'Lectura descartada por revisión' : 'Se requiere revisión de catálogo');
+        await tx.put('captures', withPendingEdit({ ...updated, reviewReason: reason, revision: (row.revision || 0) + 1 }));
       });
     },
     async confirm(id) {
       allowed();
       if (!allowConfirmation) throw Error('La confirmación oficial está habilitada en el entorno de pruebas.');
-      await store.write(['captures'], async tx => {
+      await store.write(['captures', 'photos'], async tx => {
         const row = await editable(tx, id);
         branchAllowed(row.branch);
+        const photo = row.photoId && await tx.get('photos', row.photoId);
+        if (photo?.cloudDuplicateOf) throw Error('La misma foto ya está registrada en otro respaldo.');
+        if (photo?.similarTo?.length && !row.reviewReason) throw Error('Registra por qué la foto similar corresponde a otra caja física.');
         if (row.state !== 'ready' || !row.candidate) throw Error('Valida la lectura y confirma que corresponde a una caja física.');
         if (!row.physicalDistinct && (await peers(tx, row.reading)).some(peer => peer.id !== id && peer.state !== 'rejected'
           && matchIdentity(identity(peer.reading), identity(row.reading)))) {
           throw Error('Hay otra lectura de esta talla. Verifica si es otra caja y valida la lectura.');
         }
-        await tx.put('captures', { ...row, state: 'pending', intent: stockIntent(row), queuedAt: timestamp() });
+        await tx.put('captures', { ...row, state: 'pending', intent: stockIntent(row), cloudManaged: sharedAudit, queuedAt: timestamp() });
       });
       return workflow.sync();
     },
@@ -308,7 +347,7 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
           if (signal.aborted || !isOnline()) break;
           const current = await store.write(['captures'], async tx => {
             const row = await tx.get('captures', id);
-            if (!row || !['pending', 'error'].includes(row.state) || !row.intent) return null;
+            if (!row || cloudOnly(row) || !['pending', 'error'].includes(row.state) || !row.intent) return null;
             if (row.lease?.until > Date.now()) {
               nextLease = Math.min(nextLease, row.lease.until);
               return null;
@@ -359,7 +398,7 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
         let removed = 0;
         let removedBytes = 0;
         for (const photo of photos) {
-          if (!photo.bytes || !closed.has(photo.sessionId) || !['review', 'captured'].includes(photo.state)
+          if (!photo.bytes || (sharedAudit && !photo.cloudBackedAt) || !closed.has(photo.sessionId) || !['review', 'captured'].includes(photo.state)
             || unresolved.has(photo.id) || new Date(photo.receivedAt).getTime() >= cutoff) continue;
           await tx.remove('evidence', photo.id);
           await tx.put('photos', { ...photo, bytes: 0, evidencePurged: true });
@@ -370,7 +409,7 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, allo
         return removed;
       });
     },
-    close() { cancel.abort(); clearTimeout(retryTimer); recognition.close?.(); store.close(); },
+    close() { cancel.abort(); clearTimeout(retryTimer); cloud?.close(); recognition.close?.(); store.close(); },
   };
   return workflow;
 }

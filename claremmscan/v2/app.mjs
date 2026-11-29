@@ -9,6 +9,7 @@ import { createInventoryView } from './inventory.mjs';
 import { openScanStore } from './scan-store.mjs';
 import { recognitionService } from './recognition.mjs';
 import { rpcScanWriter, scanWorkflow } from './scan-workflow.mjs';
+import { createScanCloud, scanCloudSource } from './scan-cloud.mjs';
 import { createScannerView } from './scanner.mjs';
 
 const routes = [
@@ -24,6 +25,9 @@ const routes = [
 ];
 const emptyContext = { user: null, organization: null, role: null, branches: [], canOperate: false };
 function routeFromHash() {
+  const revision = location.hash.match(/^#\/revision\/(?:(movimiento)\/)?([a-z0-9-]{1,80})$/i);
+  if (revision) return { ...routes.find(route => route.key === 'revision'),
+    ...(revision[1] ? { movementId: revision[2] } : { captureId: revision[2] }) };
   const match = location.hash.match(/^#\/inventario\/([A-Za-z0-9-]{1,80})$/);
   if (match) return { ...routes.find(route => route.key === 'inventario'), productId: match[1] };
   return routes.find(route => '#/' + route.key === location.hash) || routes[0];
@@ -43,6 +47,7 @@ let client;
 let catalogWrites = false;
 let normalizedKeys = false;
 let scanWrites = false;
+let scanCloud = false;
 let requestedOrganization;
 let activeSession;
 let sessionRequest;
@@ -91,7 +96,9 @@ function repositoryFor(view) {
     inventoryContext = view.context;
     const online = () => state.get().online && !view.context.offline;
     const source = view.demo ? demoInventorySource() : supabaseInventorySource(client, view.context, { normalizedKeys });
-    inventoryRepository = createInventoryRepository({ source, context: view.context, isOnline: online,
+    const traceSource = scanCloud && client && view.context.canOperate && !view.context.offline && !view.demo
+      ? scanCloudSource(client, view.context) : null;
+    inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
       writer: !view.demo && !view.context.offline && catalogWrites ? rpcCatalogWriter(client) : null,
       onChange: () => {
         catalogChannel?.postMessage({ organization: view.context.organization.id });
@@ -109,16 +116,24 @@ function startScanner(view) {
     scanLoading = openScanStore(context.organization.id, context.user.id).then(store => {
       if (context !== state.get().context) { store.close(); return; }
       const isOnline = () => state.get().online && !context.offline;
-      const workflow = scanWorkflow({ store, context, isOnline, lookup: repository.captureLookup,
-        recognition: recognitionService({ remote: !view.demo && !context.offline, isOnline }),
+      const invalidateStock = () => {
+        repository.invalidate();
+        inventoryView?.refresh();
+        catalogChannel?.postMessage({ organization: context.organization.id });
+        invalidateDashboard();
+      };
+      const enabled = scanWrites && !context.offline && !view.demo && context.canOperate;
+      const cloud = enabled && scanCloud ? createScanCloud({
+        store, source: scanCloudSource(client, context), context, isOnline, onReceipt: invalidateStock,
+      }) : null;
+      const workflow = scanWorkflow({ store, context, isOnline, cloud, lookup: repository.captureLookup,
+        recognition: recognitionService({ remote: !view.demo && !context.offline, isOnline,
+          authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token }),
         allowConfirmation: !view.demo && context.canOperate && (scanWrites || context.offlineScanWrites === true),
-        writer: scanWrites && !context.offline && !view.demo && context.canOperate ? rpcScanWriter(client) : null,
-        onReceipt() {
-          repository.invalidate();
-          inventoryView?.refresh();
-          catalogChannel?.postMessage({ organization: context.organization.id });
-          invalidateDashboard();
-        } });
+        writer: cloud?.commit || (enabled ? rpcScanWriter(client) : null),
+        onReceipt: invalidateStock,
+      });
+      cloud?.start();
       scanView = createScannerView({ workflow, context, isOnline, onOrganization: id => {
         if (!activeSession || !isOnline() || id === context.organization.id) return;
         requestedOrganization = id;
@@ -322,7 +337,8 @@ render(state.get());
 window.addEventListener('hashchange', () => {
   const route = routeFromHash();
   const previous = state.get().route;
-  if (route.key === previous.key && route.productId === previous.productId) return;
+  if (route.key === previous.key && route.productId === previous.productId &&
+    route.captureId === previous.captureId && route.movementId === previous.movementId) return;
   if (route.key !== 'inventario') inventoryView?.leave();
   if (route.key !== previous.key) scanView?.leave();
   state.set({ route });
@@ -373,7 +389,7 @@ function cacheVerifiedScope(context) {
       const { user, organization, branches, role, canOperate } = context;
       localStorage.setItem(verifiedScopeKey, JSON.stringify({ checkedAt: Date.now(),
         context: { user: { id: user.id, email: user.email }, organization, branches, role, canOperate, offline: true,
-          offlineScanWrites: scanWrites && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) } }));
+          offlineScanCloud: scanCloud, offlineScanWrites: scanWrites && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) } }));
     }
   } catch { /* The app can continue without a reload fallback. */ }
 }
@@ -411,7 +427,8 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
   const request = new AbortController();
   sessionRequest = request;
   try {
-    const context = await loadContext(client, session, request.signal, requestedOrganization);
+    const verified = await loadContext(client, session, request.signal, requestedOrganization);
+    const context = { ...verified, scanCloud: scanCloud && verified.canOperate };
     if (request.signal.aborted) return;
     requestedOrganization = context.organization.id;
     cacheVerifiedScope(context);
@@ -449,7 +466,7 @@ async function initialize() {
   }
   initializing = true;
   try {
-    ({ client, catalogWrites, normalizedKeys, scanWrites } = await connect());
+    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud } = await connect());
     client.auth.onAuthStateChange((event, session) => {
       const version = ++authEventVersion;
       if (!session) { void useSession(session); return; }
