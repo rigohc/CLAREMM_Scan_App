@@ -1,0 +1,279 @@
+import { h, Icon, AppShell, BranchSelector, PageHeader, Button, StatusBadge, Drawer, Dialog, ConfirmDialog,
+  Select, SyncIndicator, MenuLinks, Toast } from './components.mjs';
+import { connect, createStore, loadContext, loadDashboard, pendingCaptures, rememberedBranch, rememberBranch, ALL_BRANCHES } from './data.mjs';
+import { demoContext, loadDemo } from './demo.mjs';
+import { Dashboard, Movements, summaryAbout, formatReadAt } from './dashboard.mjs';
+
+const routes = [
+  { key: 'inicio', label: 'Inicio', icon: 'home', group: 'Operación' },
+  { key: 'escaner', label: 'Escanear', icon: 'scan', group: 'Operación', description: 'Lee etiquetas con cámara o abre una captura manual.' },
+  { key: 'inventario', label: 'Inventario', icon: 'box', group: 'Operación', description: 'Consulta fichas, tallas y existencias por corrida y sucursal.' },
+  { key: 'revision', label: 'Centro de revisión', mobile: 'Revisión', icon: 'review', group: 'Operación', description: 'Corrige lecturas y valida fichas pendientes de precio o material.' },
+  { key: 'movimientos', label: 'Movimientos', icon: 'moves', group: 'Gestión', description: 'Consulta cambios confirmados de inventario y abre la carga por sucursal.' },
+  { key: 'etiquetas', label: 'Etiquetas', icon: 'tag', group: 'Gestión', description: 'Preparación de etiquetas y control de lotes de impresión.' },
+  { key: 'integraciones', label: 'Integraciones', icon: 'plug', group: 'Gestión', description: 'Accede a la conciliación de existencias y exportaciones para SAZ.' },
+  { key: 'reportes', label: 'Reportes', icon: 'report', group: 'Gestión', description: 'Exporta existencias, fichas por preparar e imágenes.' },
+  { key: 'configuracion', label: 'Configuración', icon: 'settings', group: 'Sistema', description: 'Consulta la cuenta, la sincronización y las fuentes de los indicadores.' },
+];
+const emptyContext = { user: null, organization: null, role: null, branches: [], canOperate: false };
+const routeFromHash = () => routes.find(route => '#/' + route.key === location.hash) || routes[0];
+const settings = new URL(location.href);
+const demo = settings.searchParams.get('demo') === '1';
+const readSidebar = () => { try { return localStorage.getItem('rastro-v2-sidebar') === 'compact'; } catch { return false; } };
+const root = document.getElementById('app');
+const state = createStore({
+  route: routeFromHash(), context: demo ? demoContext : emptyContext, demo, branch: ALL_BRANCHES, days: 7,
+  distribution: 'brands', online: navigator.onLine, collapsed: readSidebar(),
+  pending: null, loading: !demo, dashboard: demo ? loadDemo(ALL_BRANCHES, 7) : null, error: '',
+});
+const cache = new Map();
+const maxCacheAge = 30_000;
+let client;
+let activeSession;
+let sessionRequest;
+let dashboardRequest;
+
+function conditions() {
+  const view = state.get();
+  return view.route.key === 'inicio' || view.route.key === 'movimientos';
+}
+
+async function refreshDashboard({ force = false, notify = false } = {}) {
+  const view = state.get();
+  if (!conditions() || !view.context.organization) return;
+  if (view.demo) {
+    state.set({ dashboard: loadDemo(view.branch, view.days), loading: false, error: '' });
+    if (notify) Toast({ message: 'Ejemplo actualizado.' });
+    return;
+  }
+  const key = JSON.stringify([view.context.user.id, view.context.organization.id, view.branch, view.days]);
+  const existing = cache.get(key);
+  if (!view.online || !client) {
+    state.set({ dashboard: existing?.data || view.dashboard, loading: false });
+    return;
+  }
+  if (!force && existing && Date.now() - existing.at < maxCacheAge) {
+    state.set({ dashboard: existing.data, loading: false, error: '' });
+    return;
+  }
+  dashboardRequest?.abort();
+  const request = new AbortController();
+  dashboardRequest = request;
+  state.set({ loading: true, error: '' });
+  try {
+    const dashboard = await loadDashboard(client, view.context, view.branch, view.days, request.signal);
+    if (request.signal.aborted) return;
+    if (!dashboard.errors.length) {
+      cache.set(key, { at: Date.now(), data: dashboard });
+      if (cache.size > 12) cache.delete(cache.keys().next().value);
+    }
+    state.set({ dashboard, loading: false, pending: pendingCaptures(view.context.user.id) });
+    if (notify && !dashboard.errors.length) Toast({ message: 'Lectura actualizada.' });
+  } catch {
+    if (request.signal.aborted) return;
+    state.set({ loading: false, error: 'Comprueba la conexión y vuelve a consultar.' });
+  }
+}
+
+function setBranch(branch) {
+  const { context, branch: current } = state.get();
+  if (current === branch || branch !== ALL_BRANCHES && !context.branches.some(item => item.id === branch)) return;
+  dashboardRequest?.abort();
+  rememberBranch(context, branch);
+  state.set({ branch, dashboard: null, loading: false, error: '' });
+  void refreshDashboard();
+}
+
+function setDays(days) {
+  if (state.get().days === days || ![7, 14].includes(days)) return;
+  dashboardRequest?.abort();
+  state.set({ days, dashboard: null, loading: false });
+  void refreshDashboard();
+}
+
+function switchDemo(enabled) {
+  const url = new URL(location.href);
+  if (enabled) url.searchParams.set('demo', '1');
+  else url.searchParams.delete('demo');
+  location.assign(url);
+}
+
+function toggleSidebar() {
+  const collapsed = !state.get().collapsed;
+  try { localStorage.setItem('rastro-v2-sidebar', collapsed ? 'compact' : 'expanded'); } catch {}
+  state.set({ collapsed });
+}
+
+function filters() {
+  const view = state.get();
+  const drawer = Drawer({ title: 'Filtros del inventario',
+    content: h('div', { class: 'filter-fields' },
+      BranchSelector({ branches: view.context.branches, current: view.branch, compact: false,
+        id: 'drawer-branch', onChange: branch => { drawer.close(); setBranch(branch); } }),
+      Select({ id: 'drawer-range', label: 'Período de captura', current: String(view.days),
+        values: [{ id: '7', name: 'Últimos 7 días' }, { id: '14', name: 'Últimos 14 días' }],
+        onChange: value => { drawer.close(); setDays(Number(value)); } })),
+  });
+}
+
+function more() {
+  const drawer = Drawer({ title: 'Módulos',
+    content: MenuLinks({ routes, current: state.get().route.key, onNavigate: () => drawer.close() }) });
+}
+
+function account() {
+  const view = state.get();
+  Dialog({ title: 'Cuenta y sincronización',
+    content: h('div', { class: 'account-details' },
+      view.context.user && h('p', {}, view.context.user.email || 'Usuario autenticado'),
+      view.context.organization && h('p', {}, view.context.organization.name),
+      SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo })),
+    actions: view.demo ? [Button({ label: 'Salir de demo', onClick: handlers.exitDemo })]
+      : [Button({ label: 'Abrir sesión', href: '../#cloudCard', trailing: 'arrow' })],
+  });
+}
+
+const handlers = {
+  branch: setBranch, days: setDays, toggleSidebar, more, account, filters,
+  refresh: () => { void refreshDashboard({ force: true, notify: true }); },
+  distribution: value => state.set({ distribution: value }),
+  enterDemo: () => switchDemo(true),
+  exitDemo: () => ConfirmDialog({ title: 'Salir de la demostración', description: 'Volverás a la vista de tu cuenta.',
+    confirmLabel: 'Salir de demo', onConfirm: () => switchDemo(false) }),
+};
+
+const bridges = {
+  escaner: { title: 'Captura de etiquetas', description: 'La cámara, la lectura asistida y la revisión de capturas están en la vista vigente.',
+    links: [['Abrir escáner', '../#scanCard'], ['Captura manual', '../#manualCard']], write: true },
+  inventario: { title: 'Catálogo y existencias', description: 'La vista vigente contiene el buscador, la ficha editable, las corridas y los saldos por talla.',
+    links: [['Abrir inventario', '../#inventoryCard']] },
+  revision: { title: 'Revisión pendiente', description: 'Abre el control Revisión pendiente en la vista vigente para validar las fichas oficiales. Las lecturas en borrador están en el escáner.',
+    links: [['Abrir revisión', '../#catalogReviewOpen'], ['Abrir escáner', '../#scanCard']] },
+  movimientos: { title: 'Carga por sucursal', description: 'El registro de nuevas entradas y la carga masiva siguen disponibles en la vista vigente.',
+    links: [['Abrir carga', '../#branchStockOpen']], write: true },
+  etiquetas: { title: 'Impresión en lote', description: 'La preparación e impresión de etiquetas en Rastro está en preparación. El reporte de existencias puede consultarse en la vista vigente.',
+    links: [['Ver exportaciones', '../#inventoryCard']], pending: true },
+  integraciones: { title: 'SAZ', description: 'En la vista vigente puedes elegir un Excel, comparar existencias y revisar las diferencias del corte.',
+    links: [['Abrir conciliación', '../#sazReconcileOpen']], write: true },
+  reportes: { title: 'Exportar datos', description: 'La vista vigente ofrece Excel, CSV y JSON de existencias, fichas por preparar y ZIP de imágenes.',
+    links: [['Ver exportaciones', '../#inventoryCard']] },
+};
+
+function moduleBridge(route, context) {
+  const bridge = bridges[route.key];
+  const readOnly = bridge.write && context.user && !context.demo && !context.canOperate;
+  return h('section', { class: 'panel bridge-panel' },
+    StatusBadge({ label: bridge.pending ? 'En preparación' : 'Vista vigente', tone: bridge.pending ? 'neutral' : 'info', dot: false }),
+    h('div', { class: 'bridge-description' }, h('div', { class: 'bridge-icon' }, Icon(route.icon, 25)),
+      h('div', {}, h('h2', {}, bridge.title), h('p', {}, bridge.description))),
+    readOnly ? h('p', { class: 'panel-unavailable' }, 'Tu cuenta tiene permisos de consulta.') :
+      h('div', { class: 'bridge-actions' }, bridge.links.map(([label, href], index) =>
+        Button({ label, href, trailing: index === 0 ? 'arrow' : null, kind: index === 0 ? 'primary' : 'secondary' }))));
+}
+
+function configuration(view) {
+  return h('div', { class: 'settings-grid' },
+    h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Cuenta'),
+      view.context.user ? h('p', {}, view.context.user.email) : h('p', {}, 'Sesión pendiente.'),
+      view.context.role && !view.demo && h('p', {}, `Permiso de la empresa · ${({ admin: 'Administración', editor: 'Edición', operator: 'Operación', viewer: 'Consulta' })[view.context.role] || 'Consulta'}`),
+      Button({ label: 'Cuenta en CLAREMM Scan', href: '../#cloudCard', trailing: 'arrow' })),
+    h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Datos y conexión'),
+      SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo }),
+      view.dashboard?.readAt && h('p', {}, 'Última consulta · ' + formatReadAt(view.dashboard.readAt)),
+      Button({ label: 'Fuentes de indicadores', icon: 'help', onClick: () => Dialog({ title: 'Fuentes de indicadores', content: summaryAbout() }) }),
+      view.demo ? Button({ label: 'Salir de demo', onClick: handlers.exitDemo }) : Button({ label: 'Ver demostración', onClick: handlers.enterDemo })));
+}
+
+function screen(view) {
+  if (view.route.key === 'inicio') return Dashboard({ state: view, context: view.context, handlers });
+  const body = view.route.key === 'configuracion' ? configuration(view)
+    : view.route.key === 'movimientos' ? [Movements({ state: view, handlers }), moduleBridge(view.route, view.context)]
+      : moduleBridge(view.route, view.context);
+  return h('div', { class: 'module-page' }, PageHeader({ title: view.route.label, description: view.route.description }), body);
+}
+
+function render(view) {
+  const active = document.activeElement;
+  const id = active?.id;
+  const activeHref = active?.closest('.nav-link,.mobile-link')?.getAttribute('href');
+  root.replaceChildren(AppShell({ routes, route: view.route, context: view.context, state: view, handlers, content: screen(view) }));
+  if (id) document.getElementById(id)?.focus({ preventScroll: true });
+  else if (activeHref) [...root.querySelectorAll('a[href]')].find(item => item.getAttribute('href') === activeHref && item.offsetParent)?.focus({ preventScroll: true });
+  document.title = `Rastro · ${view.route.label}`;
+}
+state.subscribe(render);
+render(state.get());
+
+window.addEventListener('hashchange', () => {
+  const route = routeFromHash();
+  if (route.key === state.get().route.key) return;
+  state.set({ route });
+  window.scrollTo({ top: 0 });
+  document.getElementById('rastro-main')?.focus({ preventScroll: true });
+  void refreshDashboard();
+});
+document.querySelector('.skip-link').addEventListener('click', event => {
+  event.preventDefault();
+  document.getElementById('rastro-main')?.focus();
+});
+window.addEventListener('online', () => {
+  state.set({ online: true });
+  if (!client && !state.get().demo) void initialize();
+  else if (activeSession && !state.get().context.organization) void useSession(activeSession, { retry: true });
+  else void refreshDashboard({ force: true });
+});
+window.addEventListener('offline', () => {
+  dashboardRequest?.abort();
+  state.set({ online: false, loading: false });
+});
+window.addEventListener('storage', () => {
+  const { context, demo: inDemo } = state.get();
+  if (!inDemo && context.user) state.set({ pending: pendingCaptures(context.user.id) });
+});
+
+async function useSession(session, { retry = false } = {}) {
+  const userId = session?.user?.id || null;
+  const previousUserId = activeSession?.user?.id || null;
+  activeSession = session;
+  if (previousUserId === userId && !retry) {
+    if (!userId && state.get().loading) state.set({ loading: false });
+    return;
+  }
+  sessionRequest?.abort();
+  dashboardRequest?.abort();
+  cache.clear();
+  document.getElementById('overlay-root').replaceChildren();
+  document.getElementById('toast-root').replaceChildren();
+  state.set({ context: emptyContext, dashboard: null, branch: ALL_BRANCHES, pending: null, loading: Boolean(userId), error: '' });
+  if (!userId) return;
+  const request = new AbortController();
+  sessionRequest = request;
+  try {
+    const context = await loadContext(client, session, request.signal);
+    if (request.signal.aborted) return;
+    state.set({ context, branch: rememberedBranch(context), pending: pendingCaptures(userId), loading: false });
+    await refreshDashboard();
+  } catch {
+    if (!request.signal.aborted) state.set({ loading: false, error: 'No se pudo validar una empresa para esta cuenta.' });
+  }
+}
+
+async function initialize() {
+  if (demo) return;
+  if (!navigator.onLine) {
+    state.set({ loading: false, error: 'El espacio de trabajo está disponible sin conexión. Conéctate para consultar tus datos.' });
+    return;
+  }
+  try {
+    client = await connect();
+    client.auth.onAuthStateChange((_event, session) => { void useSession(session); });
+    const { data, error } = await client.auth.getSession();
+    if (error) throw error;
+    await useSession(data.session);
+  } catch (error) {
+    state.set({ loading: false, error: error.message || 'No se pudo verificar la sesión.' });
+  }
+}
+
+void initialize();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

@@ -4,6 +4,22 @@ Reglas, workflow y arquitectura (hexágono, eventos, POS): [AGENTS.md](../AGENTS
 
 Aplicación PWA para Vercel. Configura **Root Directory** en Vercel para que apunte a `claremmscan`. No requiere build; la función `api/ocr.js` procesa el reconocimiento por visión sin exponer la clave en el navegador.
 
+## Rastro V2
+
+Rastro es la nueva interfaz de inventario. En un entorno con CLAREMM Scan, abre `/v2/` para entrar con la sesión de la PWA del mismo dominio. La raíz `/` conserva los flujos de operación vigentes.
+
+Para iniciar la vista previa local con datos de demostración, ejecuta este comando desde la raíz del repositorio.
+
+```sh
+node claremmscan/tests/rastro-v2.js --serve
+```
+
+Abre [Rastro en modo demostración](http://127.0.0.1:8765/v2/?demo=1). La consulta real requiere `/api/supabase-config` y una sesión con acceso a la empresa. El dashboard consulta Supabase en modo de solo lectura, tiene un selector de sucursal y explica sus fuentes en **Configuración → Fuentes de indicadores**. Los conteos de estilos y variantes se basan en existencia positiva. Las capturas cuentan movimientos confirmados y la revisión cuenta fichas persistidas en la cola de catálogo. Los pendientes SAZ reflejan los estados de conciliación de Juárez.
+
+La PWA de Rastro tiene un service worker de alcance `/v2/`. Después de la primera visita, el App Shell abre sin conexión. La última consulta sigue visible durante una desconexión en la misma pestaña. Los datos de inventario se mantienen en memoria y las capturas por enviar se consultan en la cola local del escáner vigente.
+
+Verifica navegación, sesión, separación de la demostración, recarga sin conexión y resoluciones con `node claremmscan/tests/rastro-v2.js`. Requiere Node.js 22 o posterior y Chrome instalado. Si Chrome está en otra ruta, configura `RASTRO_CHROME`. Las capturas se generan en `entregables/rastro-v2-preview/`.
+
 ## Funciones
 - Cámara en vivo (HTTPS o localhost) y captura de múltiples fotografías.
 - Carga de imágenes desde el dispositivo.

@@ -1,0 +1,167 @@
+const search = () => globalThis.ClaremmInventorySearch;
+const runsCore = () => globalThis.ClaremmCorridas;
+const saz = () => globalThis.ClaremmSazPrepExcel;
+
+export const styleKey = value => search().compactEstilo(value);
+export const colorKey = value => saz().colorKey(value);
+export const sizeKey = value => {
+  const size = runsCore().halfSize(value);
+  return size == null ? '' : size.toFixed(1);
+};
+export const lookup = product => JSON.stringify([styleKey(product.estilo), colorKey(product.color)]);
+export const runStyleKey = value => styleKey(value).replace(/-/g, '');
+export const runKey = value => search().normalize(value).replace(/[–—]/g, '-').replace(/\s+/g, '').replace(/(\d+)\.0(?!\d)/g, '$1');
+export const legacyRunKey = product => runKey(product.corrida);
+export const MAX_RESULTS = 40;
+export const PAGE_SIZE = 20;
+export const PENDING_SAZ = ['PENDIENTE EN SAZ', 'PENDIENTE DE SAZ', 'PRECARGADO SIN STOCK'];
+export const LOADED_SAZ = ['YA PRECARGADO EN SAZ'];
+export const EDIT_FIELDS = {
+  marca: 'Marca', proveedor: 'Proveedor', temporada: 'Temporada', sublinea: 'Sublínea',
+  departamento: 'Departamento', clasificacion: 'Clasificación', acabado: 'Acabado',
+};
+export const ORDER_OPTIONS = [
+  { id: 'estilo:asc', name: 'Estilo A–Z' }, { id: 'estilo:desc', name: 'Estilo Z–A' },
+  { id: 'marca:asc', name: 'Marca A–Z' }, { id: 'precio:desc', name: 'Mayor precio' },
+  { id: 'precio:asc', name: 'Menor precio' },
+];
+export const defaultFilters = { query: '', marca: '', color: '', linea: '', sublinea: '', size: '', saz: 'all', order: 'estilo:asc' };
+
+export function fieldsForQuery(value) {
+  const limit = search().LIMITS.MAX_PRODUCTS || MAX_RESULTS;
+  const query = String(value || '').trim().slice(0, 100);
+  const planned = search().plan(query, { browse: true });
+  if (planned.wait) return planned;
+  const rawTerms = query.split(/\s+/).filter(Boolean);
+  const first = planned.terms[0] || '';
+  const globalSize = /^\d+[.,][05]$/.test(first) ? sizeKey(first) : '';
+  const piKey = /^\d{2,}$/.test(styleKey(first)) ? 'PI' + styleKey(first) : '';
+  const keys = [...new Set([...planned.keys, piKey].filter(Boolean))];
+  return { ...planned, keys, rawTerms, globalSize, cap: planned.mode === 'browse' ? Infinity : limit };
+}
+
+export function normalizeFilters(value = {}) {
+  const filters = { ...defaultFilters, ...value };
+  for (const field of ['query', 'marca', 'color', 'linea', 'sublinea', 'size']) filters[field] = String(filters[field] ?? '').trim().slice(0, 100);
+  if (filters.color) filters.color = colorKey(filters.color);
+  if (!['all', 'pending', 'loaded'].includes(filters.saz)) filters.saz = 'all';
+  if (!ORDER_OPTIONS.some(option => filters.order === option.id)) filters.order = defaultFilters.order;
+  return filters;
+}
+
+export function integrationStatus(product) {
+  const state = search().normalize(product.estado);
+  if (state === 'PRECARGADO SIN STOCK') return { key: 'pending', label: 'Precargado sin stock', tone: 'warning' };
+  if (PENDING_SAZ.includes(state)) return { key: 'pending', label: 'Pendiente en SAZ', tone: 'warning' };
+  if (product.registry?.length) return { key: 'loaded', label: 'Registrado en SAZ', tone: 'success' };
+  if (product.source_system === 'saz_precargado' || state.includes('PRECARGADO EN SAZ')) {
+    return { key: 'loaded', label: 'Precargado en SAZ', tone: 'success' };
+  }
+  return { key: 'pending', label: 'Pendiente en SAZ', tone: 'warning' };
+}
+
+export function listItem(product, branches) {
+  const allowed = new Set(branches.map(branch => branch.id));
+  let pairs = 0;
+  const sizes = new Set();
+  for (const variant of product.variants || []) {
+    for (const level of variant.levels) {
+      if (!allowed.has(level.branch_id) || level.quantity <= 0) continue;
+      pairs += Number(level.quantity);
+      const normalized = sizeKey(variant.size);
+      if (normalized) sizes.add(normalized);
+    }
+  }
+  return { ...product, pairs, sizeCount: sizes.size, integration: integrationStatus(product) };
+}
+
+function rowRun(product, allRuns) {
+  const parsed = runsCore().parseCorridaText(product.corrida, product.linea);
+  if (!parsed.valid) return null;
+  const matches = allRuns.filter(run => Number(run.inicial) === parsed.inicial && Number(run.final) === parsed.final);
+  const line = runsCore().normalizeLine(product.linea);
+  return matches.find(run => run.linea === line) || (matches.length === 1 ? matches[0] : null);
+}
+
+export function presentRuns(detail, products) {
+  const canonical = detail.runs.map(row => ({
+    id: row.id, linea: runsCore().normalizeLine(row.linea), inicial: Number(row.talla_inicial),
+    final: Number(row.talla_final), incremento: Number(row.incremento), canonical: true,
+  })).filter(run => runsCore().validateCorrida(run).valid);
+  if (canonical.length) return canonical;
+  const legacy = new Map();
+  for (const product of products) {
+    const parsed = runsCore().parseCorridaText(product.corrida, product.linea);
+    if (!parsed.valid) continue;
+    const id = ['legacy', parsed.linea, parsed.inicial, parsed.final, parsed.incremento].join(':');
+    legacy.set(id, { ...parsed, id, canonical: false });
+  }
+  return [...legacy.values()].sort((a, b) => a.inicial - b.inicial || a.final - b.final);
+}
+
+export function productColors(detail) {
+  return [...new Map(detail.products.map(product => [colorKey(product.color), product.color])).entries()]
+    .map(([id, name]) => ({ id, name }));
+}
+
+export function productPresentation(detail, color, runId) {
+  const products = detail.products.filter(product => colorKey(product.color) === color);
+  const runs = presentRuns(detail, products);
+  const preferred = products.find(product => product.id === detail.id) || products[0];
+  const run = runs.find(run => run.id === runId) || rowRun(preferred || {}, runs) || runs[0] || null;
+  const sources = run ? products.filter(product => rowRun(product, runs)?.id === run.id) : products;
+  const product = sources.find(entry => entry.id === preferred?.id) || sources[0] || preferred;
+  const prices = new Set(sources.map(entry => Number(entry.precio)));
+  return { products, product, run, runs, sources, price: prices.size === 1 ? [...prices][0] : null, priceConflict: prices.size > 1 };
+}
+
+export function buildSizeMatrix(presentation, branches) {
+  const { products, runs, run } = presentation;
+  const branchIds = new Set(branches.map(branch => branch.id));
+  const observed = new Map();
+  for (const product of products) {
+    const exact = rowRun(product, runs);
+    for (const variant of product.variants || []) {
+      const size = sizeKey(variant.size) || String(variant.size);
+      if (!observed.has(size)) observed.set(size, { size, quantities: new Map(), origins: new Set(), records: 0 });
+      const entry = observed.get(size);
+      entry.records++;
+      if (exact && runsCore().corridaContainsSize(exact, size)) entry.origins.add(exact.id);
+      for (const level of variant.levels) {
+        if (!branchIds.has(level.branch_id)) continue;
+        entry.quantities.set(level.branch_id, (entry.quantities.get(level.branch_id) || 0) + Number(level.quantity));
+      }
+    }
+  }
+  const empty = size => ({ size, quantities: new Map(), records: 0 });
+  const materialize = entry => {
+    const quantities = branches.map(branch => entry.quantities.get(branch.id) || 0);
+    return { size: entry.size, quantities, total: quantities.reduce((sum, value) => sum + value, 0), records: entry.records, note: entry.note || '' };
+  };
+  const discrepancy = [];
+  const bySize = new Map();
+  for (const entry of observed.values()) {
+    const eligible = runs.filter(candidate => runsCore().corridaContainsSize(candidate, entry.size));
+    const owner = eligible.find(candidate => entry.origins.has(candidate.id)) || eligible[0];
+    if (!owner) discrepancy.push({ ...entry, note: runs.length ? 'Fuera de las corridas' : 'Sin corrida asignada' });
+    else {
+      if (entry.origins.size > 1) discrepancy.push({ ...entry, note: 'Talla compartida en más de una ficha de corrida' });
+      if (owner.id === run?.id) bySize.set(entry.size, entry);
+    }
+  }
+  const rows = [];
+  if (run) {
+    for (let doubled = run.inicial * 2; doubled <= run.final * 2; doubled += run.incremento * 2) {
+      const size = (doubled / 2).toFixed(1);
+      const picked = bySize.get(size);
+      const eligible = runs.filter(candidate => runsCore().corridaContainsSize(candidate, size));
+      const entry = observed.get(size);
+      const owner = eligible.find(candidate => entry?.origins.has(candidate.id)) || eligible[0];
+      rows.push(materialize(picked || {
+        ...empty(size), note: entry && owner?.id !== run.id ? 'Saldo en la otra corrida' : '',
+      }));
+    }
+  }
+  const totals = branches.map((_, index) => rows.reduce((sum, row) => sum + row.quantities[index], 0));
+  return { rows, discrepancy: discrepancy.map(materialize), totals, total: totals.reduce((sum, value) => sum + value, 0) };
+}
