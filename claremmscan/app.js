@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id),fields=['estilo','marca','sucursal','color','linea','talla','material','cantidad','precio','notas'];
 const BRANCH_KEY='claremmscan-active-branch-v1',DEFAULT_BRANCH='CLAREMM ZAPATERIA JUAREZ',CARD_STATE_KEY='claremmscan-card-state-v1',SAZ_PREP_SNAPSHOT_KEY='claremmscan-saz-prep-supabase-v1',IMAGE_DB='claremmscan-images-v1',IMAGE_STORE='images',MAX_IMAGE_BYTES=100*1024,INVENTORY_PAGE_SIZE=10;
-let pending=[],photos=[],stream=null,busy=false,productImageFile=null,productPreviewUrl='',capturePreviewUrl='',imageDbPromise,inventoryQuery='',inventoryScope='all',inventorySazFilter='prep',inventoryPage=1,cachedImageNames=new Set(),sazPrepCatalog={rows:[],skipKeys:[],loaded:false,at:0,loading:null,error:'',source:''};
+let pending=[],photos=[],stream=null,busy=false,productImageFile=null,productPreviewUrl='',capturePreviewUrl='',imageDbPromise,inventoryQuery='',inventoryScope='all',inventorySazFilter='all',inventoryPage=1,cachedImageNames=new Set(),sazPrepCatalog={rows:[],skipKeys:[],loaded:false,at:0,loading:null,error:'',source:''};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function loadCardState(){try{const state=JSON.parse(localStorage.getItem(CARD_STATE_KEY)||'{}');return state&&typeof state==='object'&&!Array.isArray(state)?state:{}}catch{return {}}}
 function saveCardState(state){try{localStorage.setItem(CARD_STATE_KEY,JSON.stringify(state))}catch{}}
@@ -79,7 +79,15 @@ function render(){
   if(prepView)renderPrepFichaCards(rows.slice(start,start+INVENTORY_PAGE_SIZE).map(row=>row.ficha));
   else window.ClaremmFichaCards?.clearPrep?.();
 }
-let inventoryRenderTimer=null;const queueInventoryRender=e=>{inventoryQuery=e.target.value;inventoryPage=1;clearTimeout(inventoryRenderTimer);if(inventorySazFilter==='prep'){render();if(!sazPrepCatalog.loading&&Date.now()-sazPrepCatalog.at>=60000)ensureSazPrepCatalog().then(()=>render()).catch(()=>render());return}inventoryRenderTimer=setTimeout(render,120)};$('inventorySearch').addEventListener('input',queueInventoryRender);$('inventorySearch').addEventListener('search',queueInventoryRender);
+function queueInventoryRender(event){
+  inventoryQuery=event.target.value;
+  inventoryPage=1;
+  if(inventorySazFilter!=='prep')return;
+  render();
+  if(!sazPrepCatalog.loading&&Date.now()-sazPrepCatalog.at>=60000)ensureSazPrepCatalog().then(()=>render()).catch(()=>render());
+}
+$('inventorySearch').addEventListener('input',queueInventoryRender);
+$('inventorySearch').addEventListener('search',queueInventoryRender);
 $('inventorySearchScope').addEventListener('change',e=>{inventoryScope=e.target.value;inventoryPage=1;render()});
 $('inventorySazFilter').addEventListener('change',e=>{inventorySazFilter=e.target.value;inventoryPage=1;render();if(inventorySazFilter==='prep')ensureSazPrepCatalog(true).then(()=>render()).catch(()=>render())});
 $('inventoryPagination').addEventListener('click',e=>{const button=e.target.closest('button');if(!button)return;if(button.id==='pagePrev')inventoryPage--;else if(button.id==='pageNext')inventoryPage++;else if(button.dataset.page)inventoryPage=Number(button.dataset.page);render();$('inventoryResultInfo').scrollIntoView({behavior:'smooth',block:'nearest'})});
@@ -251,7 +259,7 @@ window.ClaremmStore={
   readWithVision,parseVisiblePrice,
   patchSazPrepFicha(patch,options){patchSazPrepFicha(patch);if(!options?.silent&&inventorySazFilter==='prep')render()},
   refreshSazPrepCatalog:()=>{renderBranchOptions();return ensureSazPrepCatalog(true).finally(render)},
-  renderPrepFichaCards,
+  renderPrepFichaCards, renderBranchOptions,
 };
-$('sucursal').value=activeBranch();localStorage.setItem(BRANCH_KEY,activeBranch());$('inventorySazFilter').value=inventorySazFilter;setupCardToggles();render();resetProductImage();ensureSazPrepCatalog().then(()=>{if(inventorySazFilter==='prep')render()}).catch(()=>{if(inventorySazFilter==='prep')render()});$('imagePreviewClose')?.addEventListener('click',closeImagePreview);$('imagePreviewDialog')?.addEventListener('click',e=>{if(e.target===$('imagePreviewDialog')||e.target===$('imagePreviewFull'))closeImagePreview()});$('preview')?.addEventListener('click',()=>{const src=$('preview').getAttribute('src');if(src)openImagePreview(src,'Fotografía capturada')});$('productImagePreview')?.addEventListener('click',()=>{const img=$('productImagePreview');if(!img.hidden&&img.getAttribute('src'))openImagePreview(img.src,'Foto del producto')});
-if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js?v=49-busqueda-supabase',{updateViaCache:'none'}).catch(()=>{});
+$('sucursal').value=activeBranch();localStorage.setItem(BRANCH_KEY,activeBranch());$('inventorySazFilter').value=inventorySazFilter;setupCardToggles();render();resetProductImage();$('imagePreviewClose')?.addEventListener('click',closeImagePreview);$('imagePreviewDialog')?.addEventListener('click',e=>{if(e.target===$('imagePreviewDialog')||e.target===$('imagePreviewFull'))closeImagePreview()});$('preview')?.addEventListener('click',()=>{const src=$('preview').getAttribute('src');if(src)openImagePreview(src,'Fotografía capturada')});$('productImagePreview')?.addEventListener('click',()=>{const img=$('productImagePreview');if(!img.hidden&&img.getAttribute('src'))openImagePreview(img.src,'Foto del producto')});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js?v=54',{updateViaCache:'none'}).catch(()=>{});

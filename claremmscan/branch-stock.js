@@ -43,6 +43,7 @@
   let searchSequence = 0;
   let inventorySearchTimer = null;
   let inventorySearchSequence = 0;
+  let inventorySignedIn = false;
   let prepHydrateSequence = 0;
   let relationalInventoryResults = [];
   let relationalInventoryQuery = '';
@@ -213,7 +214,7 @@
       <small class="relationalEditHint" data-relational-notice="${esc(productId)}">${esc(preloadedNotice)}</small>
       <div class="relationalProductActions"><button type="button" class="secondary" data-relational-duplicate="${esc(productId)}">Duplicar ficha</button></div>
       <div class="relationalSizes">${sizeStockMarkup(branchStocks)}</div>
-      <div class="relationalImage"><div class="relationalImagePreview">${result.imageUrl ? `<button type="button" class="imageThumb" data-image-preview="${esc(result.imageUrl)}" aria-label="Ver foto grande de ${esc(product.estilo)} ${esc(product.color)}"><img src="${esc(result.imageUrl)}" alt="Producto ${esc(product.estilo)} ${esc(product.color)}"></button>` : '<span>Sin imagen</span>'}</div><div class="relationalImageControls"><button type="button" data-relational-image="camera" data-product-id="${esc(productId)}">Tomar foto</button><button type="button" class="secondary" data-relational-image="gallery" data-product-id="${esc(productId)}">Elegir imagen</button><small data-relational-image-status="${esc(productId)}">${esc(result.imageMessage || (result.imageUrl ? 'Imagen compartida entre ambos inventarios.' : 'PNG máximo 100 KB · aplica por estilo y color.'))}</small></div></div>
+      <div class="relationalImage"><div class="relationalImagePreview">${result.imageUrl ? `<button type="button" class="imageThumb" data-image-preview="${esc(result.imageUrl)}" aria-label="Ver foto grande de ${esc(product.estilo)} ${esc(product.color)}"><img loading="lazy" src="${esc(result.imageUrl)}" alt="Producto ${esc(product.estilo)} ${esc(product.color)}"></button>` : '<span>Sin imagen</span>'}</div><div class="relationalImageControls"><button type="button" data-relational-image="camera" data-product-id="${esc(productId)}">Tomar foto</button><button type="button" class="secondary" data-relational-image="gallery" data-product-id="${esc(productId)}">Elegir imagen</button><small data-relational-image-status="${esc(productId)}">${esc(result.imageMessage || (result.imageUrl ? 'Imagen compartida entre ambos inventarios.' : 'PNG máximo 100 KB · aplica por estilo y color.'))}</small></div></div>
     </article>`;
   }
 
@@ -856,7 +857,8 @@
   function visibleStockInfo() {
     const pairs = relationalInventoryResults.reduce((sum, result) => sum
       + cardStocks(result).reduce((branchSum, stock) => branchSum + Number(stock.totalQuantity || 0), 0), 0);
-    return `${relationalInventoryResults.length} ficha(s) · ${pairs} par(es) en las corridas mostradas. Toca un dato para corregirlo.`;
+    const count = `${relationalInventoryResults.length} ficha(s) · ${pairs} par(es) en las corridas mostradas.`;
+    return relationalInventoryQuery ? count : `Vista inicial · ${count} Escribe para buscar en todo el catálogo.`;
   }
 
   function updateVisibleStockInfo() {
@@ -883,12 +885,12 @@
 
   function applyHydratedImages(results, hydrated) {
     for (const next of hydrated || []) {
-      const current = (results || []).find(item => item.product.id === next.product.id && item.branch.id === next.branch.id);
+      const current = (results || []).find(item => item.product.id === next.product.id && item.branch?.id === next.branch?.id);
       if (!current || !next.imageUrl || current.imageUrl === next.imageUrl) continue;
       current.imageUrl = next.imageUrl;
       current.imageMessage = current.imageMessage || 'Imagen compartida entre ambos inventarios.';
-      const preview = document.querySelector(`[data-relational-product-id="${CSS.escape(current.product.id)}"][data-relational-branch-id="${CSS.escape(current.branch.id)}"] .relationalImagePreview`);
-      if (preview) preview.innerHTML = `<img src="${esc(next.imageUrl)}" alt="Producto ${esc(current.product.estilo)} ${esc(current.product.color)}">`;
+      const preview = document.querySelector(`[data-relational-product-id="${CSS.escape(current.product.id)}"][data-relational-branch-id="${CSS.escape(current.branch?.id || '')}"] .relationalImagePreview`);
+      if (preview) preview.innerHTML = `<img loading="lazy" src="${esc(next.imageUrl)}" alt="Producto ${esc(current.product.estilo)} ${esc(current.product.color)}">`;
     }
   }
 
@@ -1089,75 +1091,80 @@
     }
   }
 
-  async function searchRelationalInventory(options = {}) {
-    const input = byId('inventorySearch'), panel = byId('relationalSearchPanel'), query = input.value.trim();
-    const planned = window.ClaremmInventorySearch?.plan?.(query);
-    if (!query || planned?.wait || planned?.mode === 'idle') {
-      if (isPrepFilter()) {
-        setRelationalPreview(false);
-        window.ClaremmStore?.renderPrepFichaCards?.();
-        return;
-      }
+  function inventorySearchRequest() {
+    const query = byId('inventorySearch').value.trim();
+    const scope = byId('inventorySearchScope').value;
+    const filter = byId('inventorySazFilter').value;
+    const browse = inventorySignedIn && scope === 'all' && filter === 'all';
+    const planned = window.ClaremmInventorySearch.plan(query, { browse });
+    return { query, scope, filter, planned };
+  }
+
+  async function searchRelationalInventory({ sequence = ++inventorySearchSequence, request = inventorySearchRequest(), cached = null } = {}) {
+    const panel = byId('relationalSearchPanel');
+    const { query, scope, filter, planned } = request;
+    if (isPrepFilter()) {
+      setRelationalPreview(false);
+      return;
+    }
+    if (!planned.ready) {
       clearPrepCards();
       panel.hidden = !query;
       setRelationalPreview(Boolean(query));
+      relationalInventoryResults = [];
       relationalEdit = null;
       stylePriceReview = null;
       productDuplicate = null;
       renderStylePriceReview();
       renderProductDuplicate();
       byId('relationalSearchResults').innerHTML = '';
-      byId('relationalSearchInfo').textContent = planned?.message || '';
+      byId('relationalSearchInfo').textContent = planned.message;
       return;
     }
-    const sequence = options.sequence || ++inventorySearchSequence;
-    if (isPrepFilter()) {
-      setRelationalPreview(false);
-      window.ClaremmStore?.renderPrepFichaCards?.(undefined, { force: true });
-      return;
-    }
-    const scope = byId('inventorySearchScope').value, sazFilter = byId('inventorySazFilter').value;
-    const catalogFilter = sazFilter === 'prep' ? 'all' : sazFilter;
     panel.hidden = false;
     setRelationalPreview(true);
-    byId('relationalSearchInfo').textContent = 'Buscando en catálogo y existencias por sucursal…';
+    if (!cached) {
+      byId('relationalSearchInfo').textContent = 'Consultando inventario…';
+      byId('relationalSearchResults').innerHTML = '';
+    }
     try {
       if (!cloud()?.searchRelationalInventory) throw new Error('Actualiza la página para activar la búsqueda relacional.');
-      const results = await cloud().searchRelationalInventory(query, scope, catalogFilter, { includeEmpty: true });
+      const results = cached || await cloud().searchRelationalInventory(query, scope, filter, { includeEmpty: true });
       if (sequence !== inventorySearchSequence) return;
       relationalEdit = null;
       if (stylePriceReview) stylePriceReview.corrida = resolveReviewCorrida(stylePriceReview, results);
-      if (sazFilter === 'prep' && !results.length) {
-        window.ClaremmStore?.renderPrepFichaCards?.(undefined, { force: true });
-        return;
-      }
-      renderRelationalInventory(results, query);
+      renderRelationalInventory(results, query, planned.mode === 'browse' ? {
+        emptyInfo: 'Todavía no hay fichas activas en el catálogo.',
+        emptyHtml: '<p class="muted">Las fichas del catálogo aparecerán aquí.</p>',
+      } : {});
       if (!cloud()?.hydrateRelationalImages) return;
-      const hydrated = await cloud().hydrateRelationalImages(results);
+      const hydrated = await cloud().hydrateRelationalImages(results).catch(() => []);
       if (sequence !== inventorySearchSequence) return;
       applyHydratedImages(relationalInventoryResults, hydrated);
     } catch (error) {
       if (sequence !== inventorySearchSequence || error?.name === 'AbortError' || error?.aborted) return;
-      if (isPrepFilter()) {
-        window.ClaremmStore?.renderPrepFichaCards?.(undefined, { force: true });
-        byId('relationalSearchInfo').textContent = error.message;
-        return;
-      }
-      setRelationalPreview(false);
-      byId('relationalSearchInfo').textContent = error.message;
-      byId('relationalSearchResults').innerHTML = '<p class="muted">Inicia sesión y pulsa Sincronizar ahora para consultar Supabase.</p>';
+      byId('relationalSearchInfo').textContent = error.message || 'No se pudo consultar el inventario.';
+      byId('relationalSearchResults').innerHTML = '';
     }
   }
 
   function queueRelationalInventorySearch() {
     clearTimeout(inventorySearchTimer);
     const sequence = ++inventorySearchSequence;
-    inventorySearchTimer = setTimeout(() => searchRelationalInventory({ sequence }), window.ClaremmInventorySearch?.LIMITS?.DEBOUNCE_MS || 280);
+    cloud()?.cancelRelationalInventorySearch?.();
+    if (isPrepFilter()) return;
+    const request = inventorySearchRequest();
+    const { query, scope, filter, planned } = request;
+    const cached = cloud()?.peekRelationalInventory?.(query, scope, filter);
+    const search = () => searchRelationalInventory({ sequence, request, cached });
+    if (cached || !planned.ready || planned.mode === 'browse') void search();
+    else inventorySearchTimer = setTimeout(search, window.ClaremmInventorySearch.LIMITS.DEBOUNCE_MS);
   }
 
   async function searchInventoryByPhoto(file) {
     if (!file || inventoryPhotoBusy) return;
     clearTimeout(inventorySearchTimer);
+    cloud()?.cancelRelationalInventorySearch?.();
     const sequence = ++inventorySearchSequence;
     const panel = byId('relationalSearchPanel');
     panel.hidden = false;
@@ -1378,14 +1385,27 @@
     }, 0);
   });
   document.addEventListener('claremm-cloud-session', event => {
-    if (!event.detail?.signedIn && byId('branchStockDialog').open) loadContext(false);
-    if (event.detail?.signedIn) {
-      cloud()?.loadBranchStockContext?.().catch(() => {});
-      if (byId('inventorySearch').value.trim()) queueRelationalInventorySearch();
-      else if (isPrepFilter()) window.ClaremmStore?.renderPrepFichaCards?.();
+    const signedIn = Boolean(event.detail?.signedIn);
+    if (signedIn === inventorySignedIn) return;
+    inventorySignedIn = signedIn;
+    if (!signedIn) {
+      clearTimeout(inventorySearchTimer);
+      ++inventorySearchSequence;
+      cloud()?.cancelRelationalInventorySearch?.();
+      relationalInventoryResults = [];
+      localImagePreview.clear();
+      byId('relationalSearchResults').innerHTML = '';
+      byId('relationalSearchPanel').hidden = true;
+      setRelationalPreview(false);
+      if (byId('branchStockDialog').open) loadContext(false);
     }
+    if (isPrepFilter()) window.ClaremmStore?.renderPrepFichaCards?.();
+    else if (signedIn) queueRelationalInventorySearch();
   });
+  document.addEventListener('claremm-inventory-refresh', queueRelationalInventorySearch);
   window.ClaremmFichaCards = { showFichas, clearPrep: clearPrepCards };
+  inventorySignedIn = Boolean(byId('cloudUser')?.textContent.trim());
   if (isPrepFilter()) window.ClaremmStore?.renderPrepFichaCards?.();
+  else if (inventorySignedIn) queueRelationalInventorySearch();
   renderBulkState();
 })();

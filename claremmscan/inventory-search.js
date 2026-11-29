@@ -10,7 +10,8 @@
     MAX_PRODUCTS: 40,
     MAX_CARDS: 40,
     VARIANT_CHUNK: 200,
-    DEBOUNCE_MS: 280,
+    DEBOUNCE_MS: 65,
+    BROWSE_PRODUCTS: 12,
   });
 
   function text(value) {
@@ -60,12 +61,14 @@
     return estiloKeys(right).some(key => a.has(key));
   }
 
-  function plan(query) {
+  function plan(query, { browse = false } = {}) {
     const raw = normalize(query);
     const terms = raw.split(' ').filter(Boolean);
     const first = terms[0] || '';
     const idle = { ready: false, wait: false, mode: 'idle', keys: [], terms, allowPrefix: false, limit: LIMITS.MAX_PRODUCTS, cardLimit: LIMITS.MAX_CARDS, message: '' };
-    if (!first) return idle;
+    if (!first) return browse
+      ? { ...idle, ready: true, mode: 'browse', limit: LIMITS.BROWSE_PRODUCTS, cardLimit: LIMITS.BROWSE_PRODUCTS }
+      : idle;
     if (/^0+$/.test(first)) {
       return { ...idle, wait: true, mode: 'wait', limit: 0, cardLimit: 0, message: 'Sigue escribiendo el estilo…' };
     }
@@ -114,12 +117,15 @@
   function matchesPlannedProduct(product, planned) {
     if (!planned?.ready || !product) return false;
     const compactProduct = compactEstilo(product.estilo);
-    return (planned.terms || []).every(term => {
-      const compactTerm = compactEstilo(term);
-      if (compactTerm && compactProduct === compactTerm) return true;
+    const haystack = normalize([product.estilo, compactProduct, product.color, product.marca, product.linea].join(' '));
+    return (planned.terms || []).every((term, index) => {
+      const compactTerm = compactEstilo(term).replace(/-/g, '');
+      if (compactTerm && compactProduct.replace(/-/g, '') === compactTerm) return true;
+      if (index === 0 && planned.mode === 'exact-estilo') {
+        return /^\d{2,}$/.test(compactTerm) && compactProduct === `PI${compactTerm}`;
+      }
       if (isNumericToken(term)) return false;
-      const haystack = normalize([product.estilo, compactProduct, product.color, product.marca, product.linea].join(' '));
-      return haystack.includes(normalize(term));
+      return haystack.includes(term);
     });
   }
 

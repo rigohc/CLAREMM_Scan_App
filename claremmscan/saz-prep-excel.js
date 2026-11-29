@@ -379,18 +379,27 @@
 
     function rebuild(rows) {
       snapshot = Array.isArray(rows) ? rows : [];
-      entries = snapshot.map((row, index) => ({
-        row,
-        index,
-        estilo: normalize(row.estilo),
-        compact: compactEstilo(row.estilo),
-        haystack: normalize([row.estilo, row.color, row.marca, row.linea, row.corrida, row.proveedor].join(' ')),
-      }));
       byCompact = new Map();
-      for (const entry of entries) {
-        if (!byCompact.has(entry.compact)) byCompact.set(entry.compact, []);
-        byCompact.get(entry.compact).push(entry);
-      }
+      const normalizedValues = new Map();
+      const normalizedField = value => {
+        if (value == null || value === '') return '';
+        const previous = normalizedValues.get(value);
+        if (previous !== undefined) return previous;
+        const normalized = normalize(value);
+        normalizedValues.set(value, normalized);
+        return normalized;
+      };
+      entries = snapshot.map(row => {
+        const raw = String(row.estilo ?? '');
+        const estilo = /^[A-Z0-9-]+$/.test(raw) ? raw : normalize(raw);
+        const compact = estilo[0] === '0' || estilo.includes(' ') ? estilo.replace(/\s+/g, '').replace(/^0+(?=\d)/, '') : estilo;
+        const haystack = `${estilo} ${normalizedField(row.color)} ${normalizedField(row.marca)} ${normalizedField(row.linea)} ${normalizedField(row.corrida)} ${normalizedField(row.proveedor)}`;
+        const entry = { row, estilo, compact, haystack };
+        const bucket = byCompact.get(compact);
+        if (Array.isArray(bucket)) bucket.push(entry);
+        else byCompact.set(compact, bucket ? [bucket, entry] : entry);
+        return entry;
+      });
       return snapshot.length;
     }
 

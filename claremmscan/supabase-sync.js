@@ -12,19 +12,32 @@
   let flushPromise = null;
   let branchStockContext = null;
   let branchStockContextPromise = null;
+  let inventoryContext = null;
+  const inventorySearchCache = new Map();
+  const SEARCH_CACHE_MS = 15000;
+  const SEARCH_CACHE_LIMIT = 24;
+  let searchCacheVersion = 0;
   const relationalImageUrls = new Map();
   const PRODUCT_EDIT_FIELDS = ['precio', 'marca', 'proveedor', 'temporada', 'sublinea', 'departamento', 'clasificacion', 'linea', 'corrida', 'acabado'];
   const PRODUCT_CATALOG_SELECT = 'id,estilo,color,marca,proveedor,temporada,sublinea,departamento,clasificacion,linea,corrida,acabado,precio,source_system,estado,imagen,activo,observaciones,forro,catalogo,status,costo';
   const inventorySearch = () => window.ClaremmInventorySearch;
   let catalogSearchAbort = null;
+  const cancelRelationalInventorySearch = () => catalogSearchAbort?.abort();
+  const invalidateRelationalInventory = () => {
+    searchCacheVersion++;
+    inventorySearchCache.clear();
+  };
   const beginCatalogSearch = () => {
-    catalogSearchAbort?.abort();
+    cancelRelationalInventorySearch();
     catalogSearchAbort = typeof AbortController === 'function' ? new AbortController() : null;
     return catalogSearchAbort?.signal || null;
   };
   const withSignal = (queryBuilder, signal) => (signal && typeof queryBuilder.abortSignal === 'function' ? queryBuilder.abortSignal(signal) : queryBuilder);
   const isAbortError = error => error?.name === 'AbortError' || /aborted|AbortError/i.test(String(error?.message || error || ''));
-  const plannedSearch = query => inventorySearch()?.plan?.(query) || null;
+  const checkSearchCancellation = signal => {
+    if (signal?.aborted) throw signal.reason || Object.assign(new Error('Consulta cancelada.'), { name: 'AbortError' });
+  };
+  const plannedSearch = (query, options) => inventorySearch()?.plan?.(query, options) || null;
 
   const byId = id => document.getElementById(id);
   const captureKeys = owner => Object.keys(localStorage).filter(key => key.startsWith(`${QUEUE_KEY}${owner}:`));
@@ -171,12 +184,18 @@
       context.variantsByProduct.set(variant.product_id, list);
     }
   };
-  async function queryProductsByEstilo(context, estilo, limit, signal, fresh = false) {
+  const inventoryProductQuery = context => client.from('products')
+    .select(`${PRODUCT_CATALOG_SELECT},product_variants(size,inventory_levels(branch_id,quantity)),saz_product_registry(lookup_key)`)
+    .eq('organization_id', context.organization.id).eq('activo', true).gt('product_variants.inventory_levels.quantity', 0);
+
+  async function queryProductsByEstilo(context, estilo, limit, signal, fresh = false, includeInventory = false) {
     const planned = plannedSearch(estilo);
     if (planned && !planned.ready) return [];
     const values = planned?.keys?.length ? planned.keys : estiloSearchValues(estilo);
     const cap = Math.min(Number(limit) || planned?.limit || 40, planned?.limit || 40, 40);
     if (!values.length) return [];
+    const products = () => includeInventory ? inventoryProductQuery(context) : client.from('products')
+      .select(PRODUCT_CATALOG_SELECT).eq('organization_id', context.organization.id).eq('activo', true);
     if (!context.queriedEstilos) context.queriedEstilos = new Set();
     if (!context.productsByEstilo) context.productsByEstilo = new Map();
     const compact = compactEstilo(estilo);
@@ -190,18 +209,14 @@
         return true;
       }).slice(0, cap);
     }
-    const exact = await withSignal(client.from('products').select(PRODUCT_CATALOG_SELECT)
-      .eq('organization_id', context.organization.id)
-      .eq('activo', true)
+    const exact = await withSignal(products()
       .in('estilo', values)
       .limit(cap), signal);
     if (exact.error) throw exact.error;
     let rows = exact.data || [];
     if (!rows.length && /^\d+$/.test(compact) && compact.length >= 2) {
       const padded = compact.padStart(Math.max(6, compact.length), '0');
-      const prefixed = await withSignal(client.from('products').select(PRODUCT_CATALOG_SELECT)
-        .eq('organization_id', context.organization.id)
-        .eq('activo', true)
+      const prefixed = await withSignal(products()
         .or(`estilo.eq.PI${compact},estilo.eq."${padded}"`)
         .limit(cap), signal);
       if (prefixed.error) throw prefixed.error;
@@ -209,19 +224,19 @@
     }
     if (!rows.length && planned?.allowPrefix && !/^\d+[eE]\d+$/.test(catalogText(estilo))) {
       const prefix = catalogText(estilo);
-      const loose = await withSignal(client.from('products').select(PRODUCT_CATALOG_SELECT)
-        .eq('organization_id', context.organization.id)
-        .eq('activo', true)
+      const loose = await withSignal(products()
         .ilike('estilo', `${prefix}%`)
         .limit(cap), signal);
       if (loose.error) throw loose.error;
       rows = loose.data || [];
     }
-    rememberProducts(context, rows);
-    if (compact) context.queriedEstilos.add(compact);
-    for (const product of rows) {
-      const key = compactEstilo(product.estilo);
-      if (key) context.queriedEstilos.add(key);
+    if (context.products) {
+      rememberProducts(context, rows);
+      if (compact) context.queriedEstilos.add(compact);
+      for (const product of rows) {
+        const key = compactEstilo(product.estilo);
+        if (key) context.queriedEstilos.add(key);
+      }
     }
     return rows.slice(0, cap);
   }
@@ -353,25 +368,33 @@
     }
   }
 
-  async function loadBranchStockContextNow() {
-    const { data: memberships, error: membershipError } = await client.from('organization_members').select('organization_id,is_default').eq('user_id', user.id);
+  async function readInventoryContext(userId) {
+    const { data: memberships, error: membershipError } = await client.from('organization_members')
+      .select('is_default,organizations(id,name)').eq('user_id', userId);
     if (membershipError) throw membershipError;
-    const organizationIds = (memberships || []).map(row => row.organization_id);
-    if (!organizationIds.length) throw new Error('Tu cuenta no pertenece a la organización CLAREMM.');
-    const { data: organizations, error: organizationError } = await client.from('organizations').select('id,name').in('id', organizationIds);
-    if (organizationError) throw organizationError;
-    const preferredId = memberships.find(row => row.is_default)?.organization_id;
-    const organization = (organizations || []).find(row => catalogText(row.name) === 'CLAREMM')
-      || (organizations || []).find(row => row.id === preferredId)
-      || organizations?.[0];
-    if (!organization) throw new Error('No se encontró la organización CLAREMM.');
-    const [{ data: branches, error: branchError }, registry] = await Promise.all([
-      client.from('branches').select('id,code,name,active').eq('organization_id', organization.id).eq('active', true).order('name'),
-      pagedQuery(() => client.from('saz_product_registry').select('id,product_id,lookup_key,estilo,color,source_files,last_registered_at').eq('organization_id', organization.id)),
-    ]);
+    const available = (memberships || []).filter(row => row.organizations);
+    const organization = (available.find(row => catalogText(row.organizations.name) === 'CLAREMM')
+      || available.find(row => row.is_default) || available[0])?.organizations;
+    if (!organization) throw new Error('Tu cuenta no pertenece a la organización CLAREMM.');
+    const { data: branches, error: branchError } = await client.from('branches').select('id,code,name,active')
+      .eq('organization_id', organization.id).eq('active', true).order('name');
     if (branchError) throw branchError;
-    const nextBranches = await ensureNuevoLeonBranch(organization, branches || []);
-    const previous = branchStockContext?.userId === user.id ? branchStockContext : null;
+    return { userId, organization, branches: branches || [] };
+  }
+
+  function loadInventoryContext(force = false) {
+    if (!client || !user) return Promise.reject(new Error('Inicia sesión para consultar el catálogo por sucursal.'));
+    const userId = user.id;
+    if (!force && inventoryContext?.userId === userId) return inventoryContext.promise;
+    const entry = { userId, promise: readInventoryContext(userId) };
+    inventoryContext = entry;
+    entry.promise.then(context => {
+      if (inventoryContext === entry) entry.branches = context.branches;
+    }, () => { if (inventoryContext === entry) inventoryContext = null; });
+    return entry.promise;
+  }
+
+  function indexRegistry(registry) {
     const registryByKey = new Map(), registryRowsByKey = new Map();
     for (const row of registry) {
       const exact = catalogText(row.lookup_key);
@@ -382,6 +405,20 @@
       if (!registryByKey.has(compact)) registryByKey.set(compact, row.product_id);
       if (!registryRowsByKey.has(compact)) registryRowsByKey.set(compact, row);
     }
+    return { registryByKey, registryRowsByKey };
+  }
+
+  async function loadBranchStockContextNow(force) {
+    const base = await loadInventoryContext(force);
+    const { userId, organization, branches } = base;
+    const [nextBranches, registry] = await Promise.all([
+      ensureNuevoLeonBranch(organization, branches),
+      pagedQuery(() => client.from('saz_product_registry').select('id,product_id,lookup_key,estilo,color,source_files,last_registered_at').eq('organization_id', organization.id)),
+    ]);
+    if (user?.id !== userId) throw new Error('La sesión cambió durante la consulta.');
+    base.branches = nextBranches;
+    if (inventoryContext?.userId === userId) inventoryContext.branches = nextBranches;
+    const previous = branchStockContext?.userId === userId ? branchStockContext : null;
     const productsByEstilo = previous?.productsByEstilo || new Map();
     if (!previous?.productsByEstilo && previous?.products?.length) {
       for (const product of previous.products) {
@@ -392,10 +429,10 @@
       }
     }
     branchStockContext = {
-      userId: user.id, organization, branches: nextBranches, products: previous?.products || [],
+      userId, organization, branches: nextBranches, products: previous?.products || [],
       productsById: previous?.productsById || new Map(), productsByKey: previous?.productsByKey || new Map(),
       productsByEstilo, queriedEstilos: previous?.queriedEstilos || new Set(),
-      registryByKey, registryRowsByKey, variantsByProduct: previous?.variantsByProduct || new Map(),
+      ...indexRegistry(registry), variantsByProduct: previous?.variantsByProduct || new Map(),
       variantsLoaded: previous?.variantsLoaded || new Set(),
     };
     return branchStockContext;
@@ -404,15 +441,19 @@
   async function loadBranchStockContext(force = false) {
     if (!client || !user) throw new Error('Inicia sesión para consultar el catálogo por sucursal.');
     if (!force && branchStockContext?.userId === user.id) return branchStockContext;
-    if (branchStockContextPromise) {
-      const pending = await branchStockContextPromise;
-      if (!force && pending?.userId === user.id) return pending;
+    const userId = user.id;
+    const previous = branchStockContextPromise;
+    if (previous?.userId === userId) {
+      if (!force) return previous.promise;
+      await previous.promise;
+      if (user?.id !== userId) throw new Error('La sesión cambió durante la consulta.');
     }
-    branchStockContextPromise = loadBranchStockContextNow();
+    const entry = { userId, promise: loadBranchStockContextNow(force) };
+    branchStockContextPromise = entry;
     try {
-      return await branchStockContextPromise;
+      return await entry.promise;
     } finally {
-      branchStockContextPromise = null;
+      if (branchStockContextPromise === entry) branchStockContextPromise = null;
     }
   }
 
@@ -569,88 +610,164 @@
 
   async function hydrateRelationalRuns(results) {
     if (!results?.length) return [];
-    const context = await loadBranchStockContext();
+    const context = await loadInventoryContext();
     const byStyle = await loadStyleRuns(context, results.map(result => result.product));
     return results.map(result => ({ ...result, corridas: byStyle.get(corridaStyleKey(result.product.estilo)) || [] }));
   }
 
+  const relationalPlan = (query, scope, sazFilter) => plannedSearch(query, { browse: scope === 'all' && sazFilter === 'all' });
+  const searchCacheKey = (planned, scope, sazFilter, options) =>
+    JSON.stringify([user?.id, planned.mode, planned.terms, planned.mode === 'text' ? scope : '', sazFilter, options.includeEmpty !== false]);
+
+  function peekRelationalInventory(query, scope = 'all', sazFilter = 'all', options = {}) {
+    const planned = relationalPlan(query, scope, sazFilter);
+    if (!user || !planned?.ready) return null;
+    const key = searchCacheKey(planned, scope, sazFilter, options);
+    const entry = inventorySearchCache.get(key);
+    if (!entry) return null;
+    inventorySearchCache.delete(key);
+    if (Date.now() - entry.at >= SEARCH_CACHE_MS) return null;
+    inventorySearchCache.set(key, entry);
+    return JSON.parse(entry.results);
+  }
+
+  async function browseInventorySeed(context, limit, signal) {
+    const branch = context.branches.find(item => catalogText(item.code) === 'JUAREZ') || context.branches[0];
+    if (!branch) return [];
+    const rows = await catalogRows(client.from('inventory_levels')
+      .select('product_variants!inner(products!inner(id,estilo))')
+      .eq('branch_id', branch.id).gt('quantity', 0)
+      .eq('product_variants.products.organization_id', context.organization.id)
+      .eq('product_variants.products.activo', true).order('variant_id').limit(limit * 4), signal);
+    const products = rows.map(level => level.product_variants?.products).filter(Boolean);
+    return [...new Map(products.map(product => [product.id, product])).values()].slice(0, limit);
+  }
+
+  async function findInventoryProducts(context, planned, scope, seed, signal) {
+    if (planned.mode === 'browse') {
+      const query = inventoryProductQuery(context);
+      const ordered = seed.length ? query.in('id', seed.map(product => product.id)) : query.order('estilo').order('color');
+      return catalogRows(ordered.limit(planned.limit), signal);
+    }
+    if (planned.mode !== 'text' || scope === 'style') {
+      const products = await queryProductsByEstilo(context, planned.terms[0], planned.limit, signal, true, true);
+      return products.filter(product => inventorySearch().matchesPlannedProduct(product, planned));
+    }
+    const quote = value => JSON.stringify(value);
+    const pattern = (value, atStart) => quote((atStart ? '' : '%') + String(value).replace(/[%_*]/g, '\\$&') + '%');
+    const groups = planned.terms.map((term, index) => {
+      const color = sazResolve('color', term);
+      const line = sazResolve('linea', term);
+      const like = value => pattern(value, index === 0);
+      const tests = [`estilo.eq.${quote(term)}`, `color.ilike.${like(term)}`, `marca.ilike.${like(term)}`, `linea.ilike.${like(term)}`];
+      if (color && color !== term) tests.push(`color.ilike.${like(color)}`);
+      if (line && line !== term) tests.push(`linea.ilike.${like(line)}`);
+      return tests.join(',');
+    });
+    const filter = groups.length === 1 ? groups[0] : `and(${groups.map(group => `or(${group})`).join(',')})`;
+    return catalogRows(inventoryProductQuery(context).or(filter).limit(planned.limit), signal);
+  }
+
+  async function catalogRows(query, signal) {
+    const { data, error } = await withSignal(query, signal);
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function inventoryProductsAndRuns(context, planned, scope, signal) {
+    const seed = planned.mode === 'browse' ? await browseInventorySeed(context, planned.limit, signal) : [];
+    const first = planned.terms[0];
+    const prescan = planned.mode === 'exact-estilo' || planned.mode === 'prefix-estilo';
+    const keys = prescan ? [...planned.keys] : seed.map(product => product.estilo);
+    const compact = compactEstilo(first);
+    if (prescan && /^\d{2,}$/.test(compact)) keys.push(`PI${compact}`);
+    const known = new Set(keys.map(corridaStyleKey));
+    const [products, runs] = await Promise.all([
+      findInventoryProducts(context, planned, scope, seed, signal),
+      loadStyleRuns(context, keys.map(estilo => ({ estilo })), signal),
+    ]);
+    const missing = products.filter(product => !known.has(corridaStyleKey(product.estilo)));
+    for (const [key, value] of await loadStyleRuns(context, missing, signal)) runs.set(key, value);
+    return { products, runs };
+  }
+
   async function searchRelationalInventory(query, scope = 'all', sazFilter = 'all', options = {}) {
-    const planned = plannedSearch(query);
-    if (planned && !planned.ready) return [];
+    const planned = relationalPlan(query, scope, sazFilter);
+    if (!planned?.ready) return [];
+    const cached = peekRelationalInventory(query, scope, sazFilter, options);
+    if (cached) return cached;
+    const key = searchCacheKey(planned, scope, sazFilter, options);
+    const version = searchCacheVersion;
     const signal = beginCatalogSearch();
     try {
-    const context = await loadBranchStockContext();
-    const includeEmpty = options.includeEmpty !== false;
-    const products = await findCatalogProducts(context, query, scope, planned?.limit || 40, signal, true);
-    const [, runsByStyle] = await Promise.all([
-      loadVariantsFor(context, products.map(product => product.id), { refresh: true }),
-      loadStyleRuns(context, products, signal),
-    ]);
-    const variantIds = products.flatMap(product => (context.variantsByProduct.get(product.id) || []).map(variant => variant.id));
-    const levels = [];
-    for (const group of chunks(variantIds, 200)) {
-      if (!group.length) continue;
-      const { data, error } = await client.from('inventory_levels').select('branch_id,variant_id,quantity').in('variant_id', group).gt('quantity', 0);
-      if (error) throw error;
-      levels.push(...(data || []));
-    }
-    const productByVariant = new Map(), variantById = new Map();
-    for (const product of products) for (const variant of context.variantsByProduct.get(product.id) || []) {
-      productByVariant.set(variant.id, product);
-      variantById.set(variant.id, variant);
-    }
-    const branchById = new Map(context.branches.map(branch => [branch.id, branch]));
-    const grouped = new Map(products.map(product => [product.id, { product, stocks: new Map(), totalQuantity: 0 }]));
-    for (const level of levels) {
-      const product = productByVariant.get(level.variant_id), variant = variantById.get(level.variant_id), branch = branchById.get(level.branch_id);
-      if (!product || !variant || !branch) continue;
-      const result = grouped.get(product.id);
-      if (!result) continue;
-      if (!result.stocks.has(branch.id)) result.stocks.set(branch.id, { branch, sizes: [], totalQuantity: 0 });
-      const stock = result.stocks.get(branch.id), quantity = Number(level.quantity || 0);
-      stock.sizes.push({ size: variant.size, quantity });
-      stock.totalQuantity += quantity;
-      result.totalQuantity += quantity;
-    }
-    const juarez = context.branches.find(branch => catalogText(branch.code) === 'JUAREZ') || context.branches[0];
-    const mapped = [...grouped.values()]
-      .filter(result => includeEmpty || result.totalQuantity > 0)
-      .map(result => {
-        const branchStocks = context.branches.map(branch => {
-          const stock = result.stocks.get(branch.id);
+      const context = await loadInventoryContext();
+      checkSearchCancellation(signal);
+      const includeEmpty = options.includeEmpty !== false;
+      const { products, runs: runsByStyle } = await inventoryProductsAndRuns(context, planned, scope, signal);
+      checkSearchCancellation(signal);
+      const branchById = new Map(context.branches.map(branch => [branch.id, branch]));
+      const grouped = products.map(({ product_variants, saz_product_registry, ...product }) => {
+        const registry = indexRegistry((saz_product_registry || []).map(row => ({ ...row, product_id: product.id })));
+        const stocks = new Map();
+        let totalQuantity = 0;
+        for (const variant of product_variants || []) {
+          for (const level of variant.inventory_levels || []) {
+            const branch = branchById.get(level.branch_id);
+            const quantity = Number(level.quantity) || 0;
+            if (!branch || quantity <= 0) continue;
+            if (!stocks.has(branch.id)) stocks.set(branch.id, { branch, sizes: [], totalQuantity: 0 });
+            const stock = stocks.get(branch.id);
+            stock.sizes.push({ size: variant.size, quantity });
+            stock.totalQuantity += quantity;
+            totalQuantity += quantity;
+          }
+        }
+        return { product, stocks, totalQuantity, flags: catalogSazFlags(registry, product, totalQuantity) };
+      });
+      const juarez = context.branches.find(branch => catalogText(branch.code) === 'JUAREZ') || context.branches[0];
+      const mapped = grouped
+        .filter(result => includeEmpty || result.totalQuantity > 0)
+        .map(result => {
+          const branchStocks = context.branches.map(branch => {
+            const stock = result.stocks.get(branch.id);
+            return {
+              branch,
+              sizes: [...(stock?.sizes || [])].sort((a, b) => Number(a.size) - Number(b.size)),
+              totalQuantity: stock?.totalQuantity || 0,
+            };
+          });
+          const juarezStock = branchStocks.find(item => catalogText(item.branch.code) === 'JUAREZ');
+          const branch = sazFilter === 'prep'
+            ? (juarez || juarezStock?.branch || context.branches[0])
+            : (branchStocks.find(item => item.totalQuantity > 0)?.branch || juarez || context.branches[0]);
+          const sizes = sazFilter === 'prep'
+            ? (juarezStock?.sizes || []).map(size => ({ ...size, branch: juarez?.name || 'JUAREZ', branchCode: 'JUAREZ' }))
+            : branchStocks.flatMap(item => item.sizes.map(size => ({ ...size, branch: item.branch.name, branchCode: item.branch.code })));
           return {
+            product: result.product,
+            corridas: runsByStyle.get(corridaStyleKey(result.product.estilo)) || [],
             branch,
-            sizes: [...(stock?.sizes || [])].sort((a, b) => Number(a.size) - Number(b.size)),
-            totalQuantity: stock?.totalQuantity || 0,
+            branchStocks: sazFilter === 'prep' ? branchStocks.filter(item => catalogText(item.branch.code) === 'JUAREZ') : branchStocks,
+            sizes,
+            totalQuantity: sazFilter === 'prep' ? (juarezStock?.totalQuantity || 0) : result.totalQuantity,
+            ...result.flags,
+            imageUrl: result.product.imagen ? relationalImageUrls.get(result.product.imagen) || '' : '',
           };
         });
-        const juarezStock = branchStocks.find(item => catalogText(item.branch.code) === 'JUAREZ');
-        const branch = sazFilter === 'prep'
-          ? (juarez || juarezStock?.branch || context.branches[0])
-          : (branchStocks.find(item => item.totalQuantity > 0)?.branch || juarez || context.branches[0]);
-        const sizes = sazFilter === 'prep'
-          ? (juarezStock?.sizes || []).map(size => ({ ...size, branch: juarez?.name || 'JUAREZ', branchCode: 'JUAREZ' }))
-          : branchStocks.flatMap(item => item.sizes.map(size => ({ ...size, branch: item.branch.name, branchCode: item.branch.code })));
-        return {
-          product: result.product,
-          corridas: runsByStyle.get(corridaStyleKey(result.product.estilo)) || [],
-          branch,
-          branchStocks: sazFilter === 'prep' ? branchStocks.filter(item => catalogText(item.branch.code) === 'JUAREZ') : branchStocks,
-          sizes,
-          totalQuantity: sazFilter === 'prep' ? (juarezStock?.totalQuantity || 0) : result.totalQuantity,
-          ...catalogSazFlags(context, result.product, result.totalQuantity),
-          imageUrl: result.product.imagen ? relationalImageUrls.get(result.product.imagen) || '' : '',
-        };
-      });
-    return mergeDuplicateSearchResults(mapped)
-      .filter(result => {
-        const loaded = !result.sazStockAuditPending && (result.sazRegistered || result.sazPreloaded);
-        if (sazFilter === 'loaded') return loaded;
-        if (sazFilter === 'pending') return !loaded;
-        if (sazFilter === 'prep') return !loaded && (!result.product.imagen || !(Number(result.product.precio) > 0));
-        return true;
-      })
-      .sort((a, b) => catalogText(`${a.product.estilo}|${a.product.color}`).localeCompare(catalogText(`${b.product.estilo}|${b.product.color}`)));
+      const results = mergeDuplicateSearchResults(mapped)
+        .filter(result => {
+          const loaded = !result.sazStockAuditPending && (result.sazRegistered || result.sazPreloaded);
+          if (sazFilter === 'loaded') return loaded;
+          if (sazFilter === 'pending') return !loaded;
+          if (sazFilter === 'prep') return !loaded && (!result.product.imagen || !(Number(result.product.precio) > 0));
+          return true;
+        })
+        .sort((a, b) => catalogText(`${a.product.estilo}|${a.product.color}`).localeCompare(catalogText(`${b.product.estilo}|${b.product.color}`)));
+      if (version === searchCacheVersion) {
+        if (inventorySearchCache.size >= SEARCH_CACHE_LIMIT) inventorySearchCache.delete(inventorySearchCache.keys().next().value);
+        inventorySearchCache.set(key, { at: Date.now(), results: JSON.stringify(results) });
+      }
+      return results;
     } catch (error) {
       if (isAbortError(error)) {
         error.aborted = true;
@@ -689,6 +806,7 @@
       p_quantity: qty, p_reason: reason, p_event_key: eventKey,
     }).single();
     if (error) throw error;
+    invalidateRelationalInventory();
     return { added: qty, size: data.size, quantity: data.quantity, variantId: data.variant_id };
   }
 
@@ -713,6 +831,7 @@
         const { error } = await client.from('products').update({ imagen: path }).eq('organization_id', context.organization.id).in('id', group).eq('imagen', '');
         if (error) throw error;
       }
+      invalidateRelationalInventory();
       return { path: '' };
     }
     if (uploadError) throw uploadError;
@@ -722,6 +841,7 @@
       const { error: productError } = await query;
       if (productError) throw productError;
     }
+    invalidateRelationalInventory();
     for (const item of matchingProducts) item.imagen = path;
     await store.putImageFromCloud(fileName, png).catch(() => {});
     relationalImageUrls.delete(path);
@@ -748,6 +868,7 @@
       const { error } = await client.from('products').update({ precio: value }).eq('organization_id', context.organization.id).in('id', group);
       if (error) throw error;
     }
+    invalidateRelationalInventory();
     for (const product of matchingProducts) product.precio = value;
     return { updated: matchingProducts.length, precio: value, estilo, corrida: matchingProducts[0]?.corrida || corrida || '' };
   }
@@ -762,6 +883,7 @@
     const next = sazCatalog()?.resolve?.(field, value) || String(value ?? '').trim();
     const { error } = await client.from('products').update({ [field]: next }).eq('id', productId).eq('organization_id', context.organization.id);
     if (error) throw error;
+    invalidateRelationalInventory();
     product[field] = next;
     return { updated: 1, field, value: next, estilo: product.estilo };
   }
@@ -1017,6 +1139,7 @@
   }
 
   async function applyBranchStock({ branchId, rows, mode = 'set', allowCreate = false, sourceName = 'captura individual' }) {
+    invalidateRelationalInventory();
     if (!client || !user) throw new Error('Inicia sesión antes de guardar existencias.');
     let context = await loadBranchStockContext();
     const branch = context.branches.find(item => item.id === branchId);
@@ -1096,6 +1219,7 @@
       const { error } = await client.from('inventory_movements_relational').insert(group);
       if (error) throw error;
     }
+    invalidateRelationalInventory();
     const remainingUnknown = (await validateBranchStockRows(rows)).unknown;
     return {
       branch,
@@ -1251,9 +1375,19 @@
   }
 
   async function handleSession(session) {
-    user = session?.user || null;
-    branchStockContext = null;
+    const nextUser = session?.user || null;
+    const changed = user?.id !== nextUser?.id;
+    user = nextUser;
+    if (changed) {
+      branchStockContext = null;
+      branchStockContextPromise = null;
+      inventoryContext = null;
+      cancelRelationalInventorySearch();
+      invalidateRelationalInventory();
+      relationalImageUrls.clear();
+    }
     updateAuthUi();
+    if (!changed && user) return;
     if (user) {
       const previousOwner = localStorage.getItem(OWNER_KEY);
       if (previousOwner && previousOwner !== user.id) {
@@ -1262,10 +1396,10 @@
       }
       localStorage.setItem(OWNER_KEY, user.id);
       setCloudStatus(`Sesión iniciada como ${user.email}.`);
-      loadBranchStockContext().catch(() => {});
+      loadInventoryContext().then(() => store.renderBranchOptions?.()).catch(() => {});
       try { await syncAll(); }
       catch (error) { setCloudStatus(`No se pudo sincronizar: ${cloudErrorMessage(error)}`, 'warn'); }
-      store.refreshSazPrepCatalog?.().catch(() => {});
+      if (byId('inventorySazFilter')?.value === 'prep') store.refreshSazPrepCatalog?.().catch(() => {});
     } else {
       store.clearSazPrepCatalog?.();
       setCloudStatus(client ? 'Inicia sesión para respaldar y sincronizar el inventario.' : 'Supabase no está configurado; los datos siguen guardándose localmente.', 'muted');
@@ -1368,6 +1502,7 @@
     patch.descripcion = writeReviewMeta(current.descripcion, review);
     const { data, error } = await client.from('products').update(patch).eq('id', productId).select('id,estilo,color,marca,linea,acabado,precio,estado,descripcion,created_at,imagen').single();
     if (error) throw error;
+    invalidateRelationalInventory();
     rememberProducts(context, [data]);
     return data;
   }
@@ -1634,6 +1769,7 @@
   }
 
   async function applySazReconciliation(parsed, onProgress) {
+    invalidateRelationalInventory();
     let prepared = await prepareSazReconciliation(parsed, onProgress);
     const productsCreated = prepared.classified.missing.length;
     if (prepared.classified.missing.length) {
@@ -1717,6 +1853,7 @@
       validation_notes: { sha256: parsed.sha256, source_rows: parsed.sourceRows, blocked_rows: parsed.blockedRows?.length || 0, preloaded_stock_only_if_zero: true }, imported_by: user.id,
     }, { onConflict: 'organization_id,branch_id,source_file' });
     if (batchError) throw batchError;
+    invalidateRelationalInventory();
     const { error: runError } = await client.from('inventory_migration_runs').insert({
       organization_id: context.organization.id, branch_id: juarez.id,
       source_summary: { file: parsed.fileName, sha256: parsed.sha256, mode: 'existencia_saz_reconciliation', domain_event: ['StockIncreased'], juarez_decreases: 0, status: 'REGISTRADO EN SAZ', preloaded_status: 'YA PRECARGADO EN SAZ', blocked_rows: parsed.blockedRows || [] },
@@ -1729,7 +1866,7 @@
     return { completed: true, productsCreated, scannerProducts: classified.scanner.length, preloadedProducts: classified.preloaded.length, stockRowsRaised: stockResult.appliedRows, pairsAdded: stockResult.appliedPairs, protectedRows: stockResult.protectedRows, blockedRows: parsed.blockedRows || [] };
   }
 
-  window.claremmCloud = { recordCaptures, syncAll, listRelationalStock, captureBranches: () => branchStockContext?.branches || [], loadBranchStockContext, searchBranchCatalog, searchRelationalInventory, hydrateRelationalImages, hydrateRelationalRuns, uploadRelationalProductImage, updateRelationalStylePrice, updateRelationalProductField, duplicateRelationalProduct, getRelationalStylePrice, listAllProductImages, validateBranchStockRows, applyBranchStock, listRecentBranchStock, listCatalogReview, reviewCatalogProduct, listSazPrepGaps, previewSazReconciliation, applySazReconciliation };
+  window.claremmCloud = { recordCaptures, syncAll, listRelationalStock, captureBranches: () => branchStockContext?.branches || inventoryContext?.branches || [], loadBranchStockContext, searchBranchCatalog, searchRelationalInventory, peekRelationalInventory, cancelRelationalInventorySearch, hydrateRelationalImages, hydrateRelationalRuns, uploadRelationalProductImage, updateRelationalStylePrice, updateRelationalProductField, duplicateRelationalProduct, getRelationalStylePrice, listAllProductImages, validateBranchStockRows, applyBranchStock, listRecentBranchStock, listCatalogReview, reviewCatalogProduct, listSazPrepGaps, previewSazReconciliation, applySazReconciliation };
   window.addEventListener('online', () => syncAll().then(() => store.refreshSazPrepCatalog?.()).catch(error => setCloudStatus(cloudErrorMessage(error), 'warn')));
 
   byId('cloudLogin').onclick = async () => {
@@ -1781,7 +1918,11 @@
   };
 
   byId('cloudLogout').onclick = async () => { if (client) await client.auth.signOut(); };
-  byId('cloudSync').onclick = () => syncAll().catch(error => setCloudStatus(`No se pudo sincronizar: ${cloudErrorMessage(error)}`, 'warn'));
+  byId('cloudSync').onclick = () => syncAll().then(() => {
+    invalidateRelationalInventory();
+    document.dispatchEvent(new CustomEvent('claremm-inventory-refresh'));
+    if (byId('inventorySazFilter')?.value === 'prep') return store.refreshSazPrepCatalog?.();
+  }).catch(error => setCloudStatus(`No se pudo sincronizar: ${cloudErrorMessage(error)}`, 'warn'));
 
   (async () => {
     try {

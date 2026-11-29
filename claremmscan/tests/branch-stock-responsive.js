@@ -61,6 +61,26 @@ async function run() {
           applyBranchStock:async({rows})=>{for(const row of rows.filter(item=>item.estilo==='ROD410')){const current=(window.__recentStock||[]).find(item=>item.estilo===row.estilo&&item.color===row.color);if(current){if(!current.sizes.includes(row.talla))current.sizes.push(row.talla)}else window.__recentStock=[{estilo:row.estilo,color:row.color,sizes:[String(row.talla||'')] }].concat(window.__recentStock||[])}return{branch:{name:'CLAREMM CENTRO'},appliedRows:rows.filter(row=>row.estilo==='ROD410').length,appliedPairs:rows.filter(row=>row.estilo==='ROD410').reduce((sum,row)=>sum+Number(row.cantidad),0),createdProducts:0,unknown:rows.filter(row=>row.estilo!=='ROD410')}},
           listRecentBranchStock:async()=>window.__recentStock||[{id:'recent-with-photo',estilo:'PI5504',color:'BLANCO AZUL',sizes:['24.0','26.0'],precio:899,imagen:'x'},{id:'recent-no-photo',estilo:'PI6037',color:'NEGRO AMBAR',sizes:['24.0']}]
         };
+        const browseInput=document.getElementById('inventorySearch');
+        const previousSearch=window.claremmCloud.searchRelationalInventory;
+        let browseCalls=0;
+        window.claremmCloud.searchRelationalInventory=async(query,...args)=>{
+          browseCalls++;
+          return previousSearch(query||'COM011',...args);
+        };
+        document.dispatchEvent(new CustomEvent('claremm-cloud-session',{detail:{signedIn:true}}));
+        for(let i=0;i<60&&!document.querySelector('.relationalResultCard');i++)await new Promise(resolve=>setTimeout(resolve,20));
+        if(!/Vista inicial/.test(document.getElementById('relationalSearchInfo').textContent)||browseInput.value||browseCalls!==1)throw new Error('Todos debe mostrar una primera vista sin escribir');
+        browseInput.value='00';browseInput.dispatchEvent(new Event('input',{bubbles:true}));
+        if(!/Sigue escribiendo/.test(document.getElementById('relationalSearchInfo').textContent)||browseCalls!==1)throw new Error('00 debe esperar sin volver a consultar');
+        const cachedCards=await previousSearch('COM011');
+        window.claremmCloud.peekRelationalInventory=query=>query==='COM011'?cachedCards:null;
+        browseInput.value='COM011';browseInput.dispatchEvent(new Event('input',{bubbles:true}));
+        if(!document.querySelector('.relationalResultCard')||browseCalls!==1)throw new Error('Una búsqueda en memoria debe aparecer sin temporizador ni consulta');
+        delete window.claremmCloud.peekRelationalInventory;
+        window.claremmCloud.searchRelationalInventory=previousSearch;
+        browseInput.value='';
+        document.dispatchEvent(new CustomEvent('claremm-cloud-session',{detail:{signedIn:false}}));
         const testPriceStyle='PRECIO'+innerWidth+'-'+Date.now();const saveLocal=async(color,price)=>{document.getElementById('estilo').value=testPriceStyle;document.getElementById('color').value=color;document.getElementById('talla').value=color==='ROJO'?'25.0':'25.5';document.getElementById('cantidad').value='1';document.getElementById('precio').value=String(price);document.getElementById('save').click();for(let i=0;i<100&&!/Registro guardado/.test(document.getElementById('status').textContent);i++)await new Promise(resolve=>setTimeout(resolve,20));document.getElementById('status').textContent=''};
         await saveLocal('ROJO',100);await saveLocal('AZUL',200);const relationalCapturesKept=window.__capturedCards.filter(card=>card.product.estilo===testPriceStyle).length===2;
         for(let i=0;i<150&&!new RegExp(testPriceStyle).test(document.getElementById('relationalSearchPanel')?.textContent||'');i++)await new Promise(resolve=>setTimeout(resolve,20));

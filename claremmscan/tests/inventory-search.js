@@ -3,6 +3,10 @@
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 const search = require('../inventory-search.js');
 
+assert(!search.plan('').ready, 'la búsqueda normal espera texto');
+assert(search.plan('', { browse: true }).mode === 'browse', 'Todos permite ver una muestra sin escribir');
+assert(search.plan('', { browse: true }).limit === 12, 'la vista inicial tiene un límite de 12');
+assert(search.plan('00', { browse: true }).wait, '00 sigue esperando en Todos');
 const zeros = search.plan('00');
 assert(!zeros.ready && zeros.wait, '00 no busca en red');
 assert(zeros.allowPrefix === false, '00 nunca usa prefijo');
@@ -45,11 +49,15 @@ million.push({ estilo: '034', color: 'ROJO', saz_cargado: false });
 const index = search.createLocalIndex();
 const t0 = Date.now();
 index.rebuild(million);
+const exactStart = performance.now();
 const hits = index.lookup('000034');
+const exactMs = performance.now() - exactStart;
 const elapsed = Date.now() - t0;
 assert(hits.length === 1 && hits[0].item.estilo === '034', 'índice local encuentra 034 entre 50k');
 assert(elapsed < 200, `rebuild+lookup 50k debe ser <200ms, fue ${elapsed}ms`);
 assert(index.lookup('00').length === 0, '00 no recorre el índice');
+assert(search.matchesPlannedProduct({ estilo: '034', color: 'ROJO' }, search.plan('000034 rojo')), 'Todos combina el estilo numérico y el color');
+assert(!search.matchesPlannedProduct({ estilo: '100034' }, full), 'un estilo numérico similar no es coincidencia parcial');
 million.push({ estilo: '4E0', color: 'NEGRO', saz_cargado: false });
 index.rebuild(million);
 const sciHits = index.lookup('4e0');
@@ -82,6 +90,7 @@ assert(brandIndex.lookup('RIK', 'all', { scope: 'style' }).length === 0, 'RIK en
 console.log(JSON.stringify({
   ok: true,
   elapsed_50k_ms: elapsed,
+  exact_ms: exactMs,
   keys_000034: full.keys,
   mode_00: zeros.mode,
   mode_pi40: prefix.mode,

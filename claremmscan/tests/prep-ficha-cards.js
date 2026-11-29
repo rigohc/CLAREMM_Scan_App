@@ -78,6 +78,9 @@ async function run() {
         };
         const legacy=JSON.stringify([{estilo:'FALSOLOCAL',color:'ROJO',sucursal:'CLAREMM ZAPATERIA JUAREZ',talla:'23',cantidad:'9'}]);
         localStorage.setItem('claremmscan-v1',legacy);
+        const filter=document.getElementById('inventorySazFilter');
+        filter.value='prep';
+        filter.dispatchEvent(new Event('change',{bubbles:true}));
         await window.ClaremmStore.refreshSazPrepCatalog();
         for(let i=0;i<80&&!document.querySelector('.relationalResultCard [data-edit-field="precio"]');i++)await new Promise(resolve=>setTimeout(resolve,25));
         const card=document.querySelector('.relationalResultCard');
@@ -107,7 +110,6 @@ async function run() {
           ? [{product:{id:'scanner',estilo:'MI4425',color:'NEGRO'},branch,sazStockAuditPending:true},
              {product:{id:'preloaded',estilo:'MI4425',color:'ROJO'},branch,sazStockAuditPending:true,sazPreloadedWithoutStock:true}]
           : [];
-        const filter=document.getElementById('inventorySazFilter');
         filter.value='pending';
         filter.dispatchEvent(new Event('change',{bubbles:true}));
         const search=document.getElementById('inventorySearch');

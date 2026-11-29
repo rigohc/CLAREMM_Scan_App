@@ -360,7 +360,7 @@
         <div class="inventoryPrimaryActions"><button id="importInventory" type="button">Cargar por sucursal</button><button id="sazReconcileOpen" type="button" class="secondary">Conciliar existencias SAZ</button><button id="exportImages" type="button" class="secondary">Exportar imágenes</button><small id="imageExportInfo">Exporta existencia actual o prepara fichas para SAZ. La conciliación usa un reporte de SAZ como referencia.</small><input id="sazReconcileFile" type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden></div>
         <div class="inventoryFilters">
           <div class="inventorySearchRow">
-            <label for="inventorySearch">Buscar inventario<input id="inventorySearch" type="search" autocomplete="off" enterkeyhint="search" placeholder="Estilo, sucursal, marca, color, talla…"></label>
+            <label for="inventorySearch">Buscar inventario<input id="inventorySearch" type="search" autocomplete="off" enterkeyhint="search" placeholder="Estilo, color, marca o línea…"></label>
             <div class="inventorySearchByPhoto">
               <button type="button" id="inventorySearchCamera">Buscar por cámara</button>
               <button type="button" class="secondary" id="inventorySearchGallery">Buscar por foto</button>
@@ -369,7 +369,7 @@
             <input id="inventorySearchGalleryFile" type="file" accept="image/*" class="fileCapture">
           </div>
           <label for="inventorySearchScope">Buscar en<select id="inventorySearchScope"><option value="all">Todos los campos</option><option value="style">Solo estilo</option></select></label>
-          <label for="inventorySazFilter">Estado SAZ<select id="inventorySazFilter"><option value="prep" selected>Fichas por preparar</option><option value="all">Todos</option><option value="pending">Pendientes</option><option value="loaded">Cargados</option></select></label>
+          <label for="inventorySazFilter">Estado SAZ<select id="inventorySazFilter"><option value="all" selected>Todos</option><option value="prep">Fichas por preparar</option><option value="pending">Pendientes</option><option value="loaded">Cargados</option></select></label>
         </div>
         <p id="inventoryResultInfo" class="inventoryResultInfo" aria-live="polite">Mostrando todos los registros.</p>
         <section id="relationalSearchPanel" class="relationalResults" hidden aria-labelledby="relationalSearchTitle"><div class="relationalResultsHead"><div><h3 id="relationalSearchTitle">Inventario relacional</h3><p id="relationalSearchInfo">Buscando en catálogo y existencias por sucursal…</p></div><small>Supabase</small></div><div id="stylePriceReview" class="stylePriceReview" hidden><strong>Precio leído de la foto</strong><p id="stylePriceReviewInfo">Revisa el precio antes de aplicarlo a los colores del mismo estilo y la misma corrida.</p><label for="stylePriceProposal">Precio para estilo y corrida<input id="stylePriceProposal" inputmode="decimal" autocomplete="off"></label><div class="stylePriceReviewActions"><button type="button" id="stylePriceConfirm">Confirmar y aplicar</button><button type="button" class="secondary" id="stylePriceCancel">Descartar</button></div></div><div id="productDuplicate" class="productDuplicate" hidden><strong>Duplicar ficha</strong><p id="productDuplicateInfo">Mismo estilo, otro color. Ajusta corrida, precio, talla y foto.</p><div class="productDuplicateForm"><label for="productDuplicateEstilo">Estilo<input id="productDuplicateEstilo" readonly></label><label for="productDuplicateColor">Color nuevo<input id="productDuplicateColor" list="sazColorOptions" autocomplete="off"></label><label for="productDuplicateCorrida">Corrida<input id="productDuplicateCorrida" list="sazCorridaOptions" autocomplete="off"></label><label for="productDuplicatePrecio">Precio<input id="productDuplicatePrecio" inputmode="decimal" autocomplete="off"></label><label for="productDuplicateTalla">Talla<input id="productDuplicateTalla" inputmode="decimal" autocomplete="off"></label><label for="productDuplicateCantidad">Cantidad<input id="productDuplicateCantidad" inputmode="numeric" value="1" autocomplete="off"></label><div class="productDuplicatePhoto"><button type="button" id="productDuplicateCamera">Tomar foto</button><button type="button" class="secondary" id="productDuplicateGallery">Elegir imagen</button><small id="productDuplicatePhotoInfo">Sin foto. La imagen es de este color, no se copia.</small><input id="productDuplicateCameraFile" type="file" accept="image/*" capture="environment" class="fileCapture"><input id="productDuplicateGalleryFile" type="file" accept="image/*" hidden></div><div class="productDuplicateActions"><button type="button" id="productDuplicateSave">Guardar ficha</button><button type="button" class="secondary" id="productDuplicateCancel">Cancelar</button></div></div></div><div id="relationalSearchResults" class="relationalResultGrid"></div><input id="relationalProductImageCamera" type="file" accept="image/*" capture="environment" class="fileCapture"><input id="relationalProductImageGallery" type="file" accept="image/*" class="fileCapture"></section>
@@ -480,13 +480,13 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script src="saz-catalog.js?v=49-busqueda-supabase"></script>
-  <script src="inventory-search.js?v=49-busqueda-supabase"></script>
-  <script src="saz-prep-excel.js?v=51-relacional"></script>
+  <script src="inventory-search.js?v=54"></script>
+  <script src="saz-prep-excel.js?v=54"></script>
   <script src="saz-reconcile.js?v=50-estados-saz"></script>
-  <script src="app.js?v=51-relacional"></script>
-  <script src="supabase-sync.js?v=52-corridas-estilo"></script>
+  <script src="app.js?v=54"></script>
+  <script src="supabase-sync.js?v=54"></script>
   <script src="lib/corridas-core.js?v=53"></script>
-  <script src="branch-stock.js?v=53"></script>
+  <script src="branch-stock.js?v=54"></script>
   <script src="review-queue.js?v=49-busqueda-supabase"></script>
   <script src="saz-reconcile-ui.js?v=51-relacional"></script>
 </body>
