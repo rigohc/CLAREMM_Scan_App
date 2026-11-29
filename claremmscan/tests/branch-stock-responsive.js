@@ -54,7 +54,7 @@ async function run() {
           hydrateRelationalImages:async results=>results,
           updateRelationalProductField:async({field,value})=>{if(field!=='precio')return {updated:1,field,value};const precio=Number(String(value).replace(',','.'));window.__relationalPriceUpdated=precio===999.5;return {updated:2,precio}},
           uploadRelationalProductImage:async({productId,blob})=>{window.__recentImageUploaded=productId==='recent-no-photo';window.__relationalImageUploaded=productId==='rel-product-1'&&blob.size===3;return {path:productId==='recent-no-photo'?'org/products/PI6037-NEGRO-AMBAR.png':'org/products/COM011-NEGRO.png',fileName:productId==='recent-no-photo'?'PI6037-NEGRO-AMBAR.png':'COM011-NEGRO.png',imageUrl:'data:image/png;base64,iVBORw0KGgo=',size:blob.size}},
-          updateRelationalStylePrice:async(estilo,precio,corrida)=>{const value=Number(String(precio).replace(',','.'));const run=String(corrida||'18-21');window.__relationalPriceUpdated=estilo==='COM011'&&run==='18-21'&&(value===999.5||value===659);window.__stylePriceConfirmed=estilo==='COM011'&&run==='18-21'&&value===659;return {updated:2,precio:value,corrida:run}},
+          updateRelationalStylePrice:async(estilo,precio,corrida)=>{const value=Number(String(precio).replace(',','.'));const run=String(corrida||'18.00-21.50');window.__relationalPriceUpdated=estilo==='COM011'&&run==='18.00-21.50'&&(value===999.5||value===659);window.__stylePriceConfirmed=estilo==='COM011'&&run==='18.00-21.50'&&value===659;return {updated:2,precio:value,corrida:run}},
           duplicateRelationalProduct:async({color,precio,corrida,size,quantity,blob})=>{window.__duplicatedProduct=String(color).toUpperCase()==='ORO'&&/^(?:22-26|22\.00-26\.00)$/.test(String(corrida))&&Number(precio)===880&&String(size)==='23.0'&&Number(quantity)===1&&blob&&blob.size===3;return {product:{id:'rel-dup-1',estilo:'COM011',color:'ORO',marca:'RODRI SAN',linea:'ZAPATO',corrida:corrida,precio:Number(precio),imagen:'org/products/COM011-ORO.png'},branch:{id:'base',name:'CLAREMM ZAPATERIA JUAREZ'},sizes:[{size,quantity:Number(quantity)||1}],totalQuantity:Number(quantity)||1,sazRegistered:false,fileName:'COM011-ORO.png',imageUrl:'data:image/png;base64,iVBORw0KGgo=',imageMessage:'Imagen COM011-ORO.png · 0.0 KB',notice:'Ficha duplicada en corrida 22-26.'}},
           recordCaptures:async ([item])=>{window.__syncedCapture=item;const card={product:{id:'cap-'+item.color,estilo:item.estilo,color:item.color,marca:item.marca||'',linea:item.linea||'ZAPATO',corrida:'',precio:Number(item.precio)||0,imagen:''},branch:{id:'base',name:'CLAREMM ZAPATERIA JUAREZ'},sizes:item.talla?[{size:item.talla,quantity:Number(item.cantidad)||1}]:[],totalQuantity:Number(item.cantidad)||0,sazRegistered:false,imageUrl:'',notice:'Captura lista'};window.__capturedCards=(window.__capturedCards||[]).filter(entry=>entry.product.color!==item.color||entry.product.estilo!==item.estilo).concat(card);return {pending:0}},
           validateBranchStockRows:async rows=>({known:rows.filter(row=>row.estilo==='ROD410'),unknown:rows.filter(row=>row.estilo!=='ROD410').map(row=>({...row,reason:'No existe',canCreate:true}))}),
@@ -92,11 +92,31 @@ async function run() {
         input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
         for(let i=0;i<100&&document.getElementById('branchStockRows').textContent==='0';i++)await new Promise(resolve=>setTimeout(resolve,20));
         const originalSearch=window.claremmCloud.searchRelationalInventory;
-        window.claremmCloud.searchRelationalInventory=async (...args)=>(await originalSearch(...args)).map(result=>result.product.id==='rel-product-1'?{...result,corridas:[{linea:'NIÑAS',talla_inicial:12,talla_final:17.5},{linea:'NIÑAS',talla_inicial:18,talla_final:21.5},{linea:'NIÑAS',talla_inicial:21.5,talla_final:27}]}:result);
+        window.claremmCloud.searchRelationalInventory=async (...args)=>(await originalSearch(...args)).map(result=>{
+          if(result.product.id!=='rel-product-1')return result;
+          const corridas=[[12,17.5],[18,21.5],[21.5,27]].map(([talla_inicial,talla_final])=>({linea:'NIÑAS',talla_inicial,talla_final,incremento:0.5}));
+          const sizes=[...result.sizes,{size:'17.5',quantity:1},{size:'21.5',quantity:3},{size:'22.0',quantity:4}];
+          const branchStocks=[
+            {branch:{...result.branch,code:'JUAREZ'},sizes,totalQuantity:13},
+            {branch:{id:'nl',code:'NUEVO_LEON',name:'Nuevo León'},sizes:[{size:'21.5',quantity:1},{size:'22.0',quantity:2}],totalQuantity:3},
+          ];
+          return {...result,product:{...result.product,linea:'NIÑAS',corrida:'18.00-21.50'},corridas,branchStocks,totalQuantity:16};
+        });
         const inventorySearch=document.getElementById('inventorySearch');inventorySearch.value='COM011';inventorySearch.dispatchEvent(new Event('input',{bubbles:true}));
         for(let i=0;i<150&&!/COM011 · NEGRO/.test(document.getElementById('relationalSearchPanel')?.textContent||'');i++)await new Promise(resolve=>setTimeout(resolve,20));
-        const runLabels=[...document.querySelectorAll('[data-relational-product-id="rel-product-1"] [aria-label="Corridas del estilo"] span')].map(node=>node.textContent);
+        const runCard=document.querySelector('[data-relational-product-id="rel-product-1"]');
+        const runButtons=[...runCard.querySelectorAll('[data-relational-corrida]')];
+        const runLabels=runButtons.map(node=>node.textContent);
         if(runLabels.join('|')!=='NIÑAS 12.0–17.5|NIÑAS 18.0–21.5|NIÑAS 21.5–27.0')throw new Error('Las tres corridas del estilo deben aparecer en una sola tarjeta');
+        const runStock=()=>[...runCard.querySelectorAll('.relationalBranchStock strong')].map(node=>node.textContent).join('|');
+        const shownSizes=()=>[...runCard.querySelectorAll('.relationalSize')].map(node=>node.textContent.split(' × ')[0]);
+        if(runButtons[1].getAttribute('aria-pressed')!=='true'||runStock()!=='8 par(es)|1 par(es)'||shownSizes().join('|')!=='18.0|19.0|21.0|21.5|21.5')throw new Error('La ficha debe empezar con el stock de su corrida y calcular el total de cada sucursal');
+        runButtons[2].click();
+        if(runButtons[2].getAttribute('aria-pressed')!=='true'||runStock()!=='4 par(es)|2 par(es)'||shownSizes().join('|')!=='22.0|22.0')throw new Error('Cambiar de corrida debe excluir la frontera ya asignada y actualizar ambas sucursales');
+        if(!document.getElementById('relationalSearchInfo').textContent.includes('7 par(es)'))throw new Error('El resumen debe contar los pares de las corridas visibles');
+        runButtons[0].click();
+        if(runStock()!=='1 par(es)|0 par(es)'||shownSizes().join('|')!=='17.5')throw new Error('Debe contar el límite superior y mostrar cero en la otra sucursal');
+        runButtons[1].click();
         window.ClaremmStore.compressProductImage=async()=>new Blob(['png'],{type:'image/png'});window.ClaremmStore.putImageFromCloud=async name=>{window.__putImageName=name};window.ClaremmStore.applyStylePriceFromCloud=()=>3;
         document.querySelector('[data-relational-price]')?.click();
         for(let i=0;i<50&&!document.querySelector('[data-edit-input="precio"]');i++)await new Promise(resolve=>setTimeout(resolve,20));

@@ -34,6 +34,7 @@
   const validQuantity = (value, mode = 'set') => Number.isInteger(Number(value)) && Number(value) >= (mode === 'add' ? 1 : 0);
   const esc = value => text(value).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
   const cloud = () => window.claremmCloud;
+  const corridas = window.ClaremmCorridas;
   let context = null;
   let selectedProduct = null;
   let bulkState = null;
@@ -129,13 +130,54 @@
   }
 
   function lineageMarkup(result) {
-    const runs = result.corridas || [];
-    const lineage = runs.length ? runs.map(run => {
-      const range = `${Number(run.talla_inicial).toFixed(1)}–${Number(run.talla_final).toFixed(1)}`;
+    const { runs, selected } = corridaSelection(result);
+    if (!runs.length) {
+      return `<span>${esc(result.product.linea || 'Sin línea')}</span><span>${esc(result.product.corrida || 'Sin corrida')}</span>`;
+    }
+    return runs.map(run => {
       const pending = text(run.fuente).startsWith('alta_planificada_') ? ' · Alta pendiente' : '';
-      return `${run.linea} ${range}${pending}`;
-    }) : [text(result.product.linea) || 'Sin línea', text(result.product.corrida) || 'Sin corrida'];
-    return lineage.map(label => `<span>${esc(label)}</span>`).join('');
+      const label = `${run.linea} ${run.inicial.toFixed(1)}–${run.final.toFixed(1)}${pending}`;
+      return runs.length === 1 ? `<span>${esc(label)}</span>`
+        : `<button type="button" class="secondary" data-relational-corrida="${esc(run.key)}" aria-pressed="${run === selected}">${esc(label)}</button>`;
+    }).join('');
+  }
+
+  function corridaSelection(result) {
+    const ficha = corridas.parseCorridaText(result.product.corrida, result.product.linea);
+    const runs = (result.corridas || []).map(run => ({
+      ...corridas.validateCorrida(run), key: corridas.canonicalKey(run), fuente: run.fuente,
+    })).filter(run => run.valid);
+    const matching = ficha.valid ? runs.filter(run => run.inicial === ficha.inicial && run.final === ficha.final) : [];
+    const containing = ficha.valid ? runs.filter(run => run.linea === ficha.linea && run.inicial <= ficha.inicial && run.final >= ficha.final)
+      .sort((left, right) => (left.final - left.inicial) - (right.final - right.inicial)) : [];
+    const selected = runs.find(run => run.key === result.selectedCorrida)
+      || matching.find(run => run.linea === ficha.linea) || matching[0] || containing[0] || runs[0];
+    return { runs, selected: selected || (ficha.valid ? ficha : null) };
+  }
+
+  function cardStocks(result) {
+    const branchStocks = result.branchStocks?.length ? result.branchStocks
+      : (result.branch ? [{ branch: result.branch, sizes: result.sizes || [], totalQuantity: result.totalQuantity || 0 }] : []);
+    const { runs, selected } = corridaSelection(result);
+    if (!selected) return branchStocks;
+    return branchStocks.map(stock => {
+      // Una talla compartida pertenece a la primera corrida que la cubre, según el orden guardado.
+      const sizes = (stock.sizes || []).filter(item => runs.length
+        ? runs.find(run => corridas.corridaContainsSize(run, item.size)) === selected
+        : corridas.corridaContainsSize(selected, item.size));
+      return { ...stock, sizes, totalQuantity: sizes.reduce((sum, item) => sum + Number(item.quantity || 0), 0) };
+    });
+  }
+
+  function branchStockMarkup(stocks) {
+    return stocks.map(stock => `<span class="relationalBranchStock">${esc(stock.branch.name)} <strong>${esc(stock.totalQuantity)} par(es)</strong></span>`).join('');
+  }
+
+  function sizeStockMarkup(stocks) {
+    return stocks.flatMap(stock => (stock.sizes || []).map(item => {
+      const branchTag = stocks.length > 1 ? ` · ${esc(stock.branch.code || stock.branch.name)}` : '';
+      return `<span class="relationalSize">${esc(item.size)} × ${esc(item.quantity)}${branchTag}</span>`;
+    })).join('');
   }
 
   function cardMarkup(result) {
@@ -153,30 +195,24 @@
       : result.sazStockAuditPending ? 'Pendiente en SAZ'
       : result.sazRegistered ? 'Registrado en SAZ'
       : result.sazPreloaded ? 'Ya precargado en SAZ' : 'Pendiente de SAZ';
-    const branchStocks = result.branchStocks?.length
-      ? result.branchStocks
-      : (result.branch ? [{ branch: result.branch, sizes: result.sizes || [], totalQuantity: result.totalQuantity || 0 }] : []);
-    const totalQuantity = Number(result.totalQuantity || 0) || branchStocks.reduce((sum, stock) => sum + Number(stock.totalQuantity || 0), 0);
+    const branchStocks = cardStocks(result);
+    const totalQuantity = Number(result.totalQuantity || 0)
+      || (result.branchStocks || []).reduce((sum, stock) => sum + Number(stock.totalQuantity || 0), 0);
     const isNew = isNuevoFicha(product, totalQuantity, result.imageUrl);
     const preloadedNotice = isNew
       ? 'Ficha nueva: sin existencia en sucursales, sin foto y sin precio. Tómale foto y captura el precio para el encargado.'
       : result.sazPreloaded && !proposed
       ? 'Recuperado de un SAZ antiguo. El precio puede estar desactualizado; revísalo antes de usarlo.'
       : notice;
-    const branchMeta = branchStocks.map(stock => `<span class="relationalBranchStock">${esc(stock.branch.name)} <strong>${esc(stock.totalQuantity)} par(es)</strong></span>`).join('');
-    const sizeChips = branchStocks.flatMap(stock => (stock.sizes || []).map(item => {
-      const branchTag = branchStocks.length > 1 ? ` · ${esc(stock.branch.code || stock.branch.name)}` : '';
-      return `<span class="relationalSize">${esc(item.size)} × ${esc(item.quantity)}${branchTag}</span>`;
-    })).join('');
     const nuevoTag = isNew ? '<span class="sazStatus isNew">NUEVO</span>' : '';
     return `<article class="relationalResultCard${result.sazPreloaded ? ' isPreloaded' : ''}${isNew ? ' isNew' : ''}" data-relational-product-id="${esc(productId)}" data-relational-branch-id="${esc(result.branch?.id || '')}">
       <div class="relationalResultTitle"><strong>${esc(product.estilo)} · ${esc(product.color)}</strong>${priceLabel}</div>
-      <p class="relationalLineage"${hasStyleRuns ? ' aria-label="Corridas del estilo"' : ''}>${lineageMarkup(result)}</p>
-      <div class="relationalResultMeta"><span>${esc(product.marca || 'Sin marca')}</span>${branchMeta}${nuevoTag}<span class="sazStatus ${sazClass}">${sazLabel}</span></div>
+      <div class="relationalLineage"${hasStyleRuns ? ' role="group" aria-label="Consultar existencia por corrida"' : ''}>${lineageMarkup(result)}</div>
+      <div class="relationalResultMeta"><span>${esc(product.marca || 'Sin marca')}</span><span class="relationalBranchStocks" aria-live="polite">${branchStockMarkup(branchStocks)}</span>${nuevoTag}<span class="sazStatus ${sazClass}">${sazLabel}</span></div>
       <dl class="relationalFicha">${fichaMarkup(product, productId, hasStyleRuns)}</dl>
       <small class="relationalEditHint" data-relational-notice="${esc(productId)}">${esc(preloadedNotice)}</small>
       <div class="relationalProductActions"><button type="button" class="secondary" data-relational-duplicate="${esc(productId)}">Duplicar ficha</button></div>
-      <div class="relationalSizes">${sizeChips}</div>
+      <div class="relationalSizes">${sizeStockMarkup(branchStocks)}</div>
       <div class="relationalImage"><div class="relationalImagePreview">${result.imageUrl ? `<button type="button" class="imageThumb" data-image-preview="${esc(result.imageUrl)}" aria-label="Ver foto grande de ${esc(product.estilo)} ${esc(product.color)}"><img src="${esc(result.imageUrl)}" alt="Producto ${esc(product.estilo)} ${esc(product.color)}"></button>` : '<span>Sin imagen</span>'}</div><div class="relationalImageControls"><button type="button" data-relational-image="camera" data-product-id="${esc(productId)}">Tomar foto</button><button type="button" class="secondary" data-relational-image="gallery" data-product-id="${esc(productId)}">Elegir imagen</button><small data-relational-image-status="${esc(productId)}">${esc(result.imageMessage || (result.imageUrl ? 'Imagen compartida entre ambos inventarios.' : 'PNG máximo 100 KB · aplica por estilo y color.'))}</small></div></div>
     </article>`;
   }
@@ -810,12 +846,39 @@
       container.innerHTML = options.emptyHtml || '<p class="muted">No hay ficha para esa búsqueda en el catálogo relacional. Si la foto leyó mal el estilo, corrígelo en el buscador.</p>';
       return;
     }
-    const pairs = results.reduce((sum, result) => sum + Number(result.totalQuantity || 0), 0);
-    info.textContent = options.info || `${results.length} ficha(s) · ${pairs} par(es) encontrados. Toca un dato para corregirlo.`;
+    info.textContent = options.info || visibleStockInfo();
     const active = document.activeElement;
     const keepFocus = options.keepFocus && active?.hasAttribute?.('data-edit-input') ? { field: active.getAttribute('data-edit-input'), productId: active.closest('[data-relational-product-id]')?.dataset.relationalProductId } : null;
     container.innerHTML = results.map(cardMarkup).join('');
     if (keepFocus) focusRelationalField(keepFocus.productId, keepFocus.field);
+  }
+
+  function visibleStockInfo() {
+    const pairs = relationalInventoryResults.reduce((sum, result) => sum
+      + cardStocks(result).reduce((branchSum, stock) => branchSum + Number(stock.totalQuantity || 0), 0), 0);
+    return `${relationalInventoryResults.length} ficha(s) · ${pairs} par(es) en las corridas mostradas. Toca un dato para corregirlo.`;
+  }
+
+  function updateVisibleStockInfo() {
+    if (!keepCardPagination()) byId('relationalSearchInfo').textContent = visibleStockInfo();
+  }
+
+  function updateCardStocks(result, card) {
+    const stocks = cardStocks(result);
+    card.querySelector('.relationalBranchStocks').innerHTML = branchStockMarkup(stocks);
+    card.querySelector('.relationalSizes').innerHTML = sizeStockMarkup(stocks);
+  }
+
+  function selectRelationalCorrida(button) {
+    const card = button.closest('[data-relational-product-id]');
+    const result = findRelationalResult(card?.dataset.relationalProductId);
+    if (!result || button.getAttribute('aria-pressed') === 'true') return;
+    result.selectedCorrida = button.dataset.relationalCorrida;
+    for (const option of card.querySelectorAll('[data-relational-corrida]')) {
+      option.setAttribute('aria-pressed', String(option === button));
+    }
+    updateCardStocks(result, card);
+    updateVisibleStockInfo();
   }
 
   function applyHydratedImages(results, hydrated) {
@@ -838,8 +901,10 @@
       const card = document.querySelector(`[data-relational-product-id="${CSS.escape(result.product.id)}"]`);
       const lineage = card?.querySelector('.relationalLineage');
       if (!lineage) continue;
-      lineage.setAttribute('aria-label', 'Corridas del estilo');
+      lineage.setAttribute('role', 'group');
+      lineage.setAttribute('aria-label', 'Consultar existencia por corrida');
       lineage.innerHTML = lineageMarkup(result);
+      updateCardStocks(result, card);
       const field = card.querySelector('[data-field="corrida"]');
       const label = field?.querySelector('dt');
       if (label) label.textContent = 'Corrida de la ficha';
@@ -932,6 +997,7 @@
         }
       } else {
         result.product[field] = saved.value;
+        if (field === 'corrida' || field === 'linea') delete result.selectedCorrida;
         result.notice = `${FICHA_FIELDS.find(item => item.key === field)?.label || field} actualizado.`;
       }
       relationalEdit = null;
@@ -954,6 +1020,7 @@
         for (const item of relationalInventoryResults.filter(item => matchesStyleCorrida(item.product, result.product.estilo, result.product.corrida))) replaceRelationalCard(item);
       } else {
         replaceRelationalCard(result);
+        if (field === 'corrida' || field === 'linea') updateVisibleStockInfo();
       }
     } catch (error) {
       if (notice) notice.textContent = error.message;
@@ -1250,6 +1317,11 @@
   byId('relationalProductImageCamera').addEventListener('change', event => saveRelationalProductImage(event.target.files?.[0]));
   byId('relationalProductImageGallery').addEventListener('change', event => saveRelationalProductImage(event.target.files?.[0]));
   byId('relationalSearchResults').addEventListener('click', async event => {
+    const corridaButton = event.target.closest('[data-relational-corrida]');
+    if (corridaButton) {
+      selectRelationalCorrida(corridaButton);
+      return;
+    }
     const previewButton = event.target.closest('[data-image-preview]');
     if (previewButton) {
       window.ClaremmStore?.openImagePreview?.(previewButton.dataset.imagePreview, previewButton.getAttribute('aria-label') || 'Foto del producto');

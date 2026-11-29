@@ -1,3 +1,7 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.ClaremmCorridas = factory();
+}(typeof globalThis === 'undefined' ? this : globalThis, function () {
 'use strict';
 
 const LINE_ALIASES = Object.freeze({
@@ -143,7 +147,7 @@ function recommendCorridas({ sizes = [], corridas = [], preferredLines = [] } = 
   };
 }
 
-module.exports = {
+return {
   canonicalKey,
   corridaContainsSize,
   formatSize,
@@ -153,3 +157,4 @@ module.exports = {
   recommendCorridas,
   validateCorrida,
 };
+}));
