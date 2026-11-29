@@ -6,6 +6,10 @@ import { Dashboard, Movements, summaryAbout, formatReadAt } from './dashboard.mj
 import { createInventoryRepository, rpcCatalogWriter, supabaseInventorySource } from './inventory-repository.mjs';
 import { demoInventorySource } from './inventory-demo.mjs';
 import { createInventoryView } from './inventory.mjs';
+import { openScanStore } from './scan-store.mjs';
+import { recognitionService } from './recognition.mjs';
+import { rpcScanWriter, scanWorkflow } from './scan-workflow.mjs';
+import { createScannerView } from './scanner.mjs';
 
 const routes = [
   { key: 'inicio', label: 'Inicio', icon: 'home', group: 'Operación' },
@@ -38,11 +42,17 @@ const maxCacheAge = 30_000;
 let client;
 let catalogWrites = false;
 let normalizedKeys = false;
+let scanWrites = false;
+let requestedOrganization;
 let activeSession;
 let sessionRequest;
 let dashboardRequest;
 let inventoryView;
 let inventoryContext;
+let inventoryRepository;
+let scanView;
+let scanLoading;
+let scanError;
 let lastScopeCheck = 0;
 let authEventVersion = 0;
 let initializing = false;
@@ -58,6 +68,7 @@ function invalidateDashboard() {
 catalogChannel?.addEventListener('message', event => {
   const { context } = state.get();
   if (!context.organization || event.data?.organization !== context.organization.id) return;
+  inventoryRepository?.invalidate();
   inventoryView?.refresh();
   invalidateDashboard();
 });
@@ -70,20 +81,71 @@ function inventoryScreen(view) {
         actions: view.loading ? [] : [Button({ label: 'Abrir sesión', href: '../#cloudCard', kind: 'primary' }),
           Button({ label: 'Ver demostración', onClick: () => switchDemo(true) })] })));
   }
+  const repository = repositoryFor(view);
+  inventoryView ||= createInventoryView({ repository, context: view.context, isOnline: () => state.get().online, onBranch: setBranch });
+  return inventoryView.mount(view);
+}
+
+function repositoryFor(view) {
   if (inventoryContext !== view.context) {
-    inventoryView?.close();
     inventoryContext = view.context;
-    const isOnline = () => state.get().online;
+    const online = () => state.get().online && !view.context.offline;
     const source = view.demo ? demoInventorySource() : supabaseInventorySource(client, view.context, { normalizedKeys });
-    const repository = createInventoryRepository({ source, context: view.context, isOnline,
-      writer: !view.demo && catalogWrites ? rpcCatalogWriter(client) : null,
+    inventoryRepository = createInventoryRepository({ source, context: view.context, isOnline: online,
+      writer: !view.demo && !view.context.offline && catalogWrites ? rpcCatalogWriter(client) : null,
       onChange: () => {
         catalogChannel?.postMessage({ organization: view.context.organization.id });
         invalidateDashboard();
       } });
-    inventoryView = createInventoryView({ repository, context: view.context, isOnline, onBranch: setBranch });
   }
-  return inventoryView.mount(view);
+  return inventoryRepository;
+}
+
+function startScanner(view) {
+  const context = view.context;
+  if (scanView || !context.organization) return;
+  if (!scanLoading && !scanError) {
+    const repository = repositoryFor(view);
+    scanLoading = openScanStore(context.organization.id, context.user.id).then(store => {
+      if (context !== state.get().context) { store.close(); return; }
+      const isOnline = () => state.get().online && !context.offline;
+      const workflow = scanWorkflow({ store, context, isOnline, lookup: repository.captureLookup,
+        recognition: recognitionService({ remote: !view.demo && !context.offline, isOnline }),
+        allowConfirmation: !view.demo && context.canOperate && (scanWrites || context.offlineScanWrites === true),
+        writer: scanWrites && !context.offline && !view.demo && context.canOperate ? rpcScanWriter(client) : null,
+        onReceipt() {
+          repository.invalidate();
+          inventoryView?.refresh();
+          catalogChannel?.postMessage({ organization: context.organization.id });
+          invalidateDashboard();
+        } });
+      scanView = createScannerView({ workflow, context, isOnline, onOrganization: id => {
+        if (!activeSession || !isOnline() || id === context.organization.id) return;
+        requestedOrganization = id;
+        void useSession(activeSession, { verify: true, suspend: true });
+      } });
+      void scanView.refresh();
+      void scanView.reconnect();
+    }).catch(error => { if (context === state.get().context) scanError = error.message; }).finally(() => {
+      if (context !== state.get().context) return;
+      scanLoading = null;
+      render(state.get());
+    });
+  }
+}
+
+function scannerScreen(view) {
+  const context = view.context;
+  if (!context.organization) return h('div', { class: 'module-page' }, PageHeader({ title: view.route.label }),
+    h('section', { class: 'panel' }, EmptyState({ title: view.loading ? 'Validando sesión…' : 'Inicia sesión en Rastro',
+      description: view.error || 'Usa tu cuenta para abrir las sesiones de inventario.',
+      actions: view.loading ? [] : [Button({ label: 'Abrir sesión', href: '../#cloudCard', kind: 'primary' }),
+        Button({ label: 'Ver demostración', onClick: () => switchDemo(true) })] })));
+  if (scanView) return scanView.mount(view);
+  startScanner(view);
+  return h('div', { class: 'module-page' }, PageHeader({ title: view.route.label }),
+    h('section', { class: 'panel' }, EmptyState({ title: scanError ? 'No se abrió la cola de captura' : 'Abriendo sesiones…',
+      description: scanError, actions: scanError ? [Button({ label: 'Reintentar', onClick: () => { scanError = ''; render(state.get()); } })] : [] })));
 }
 
 function conditions() {
@@ -200,10 +262,6 @@ const handlers = {
 };
 
 const bridges = {
-  escaner: { title: 'Captura de etiquetas', description: 'La cámara, la lectura asistida y la revisión de capturas están en la vista vigente.',
-    links: [['Abrir escáner', '../#scanCard'], ['Captura manual', '../#manualCard']], write: true },
-  revision: { title: 'Revisión pendiente', description: 'Abre el control Revisión pendiente en la vista vigente para validar las fichas oficiales. Las lecturas en borrador están en el escáner.',
-    links: [['Abrir revisión', '../#catalogReviewOpen'], ['Abrir escáner', '../#scanCard']] },
   movimientos: { title: 'Carga por sucursal', description: 'El registro de nuevas entradas y la carga masiva siguen disponibles en la vista vigente.',
     links: [['Abrir carga', '../#branchStockOpen']], write: true },
   etiquetas: { title: 'Impresión en lote', description: 'La preparación e impresión de etiquetas en Rastro está en preparación. El reporte de existencias puede consultarse en la vista vigente.',
@@ -242,6 +300,7 @@ function configuration(view) {
 function screen(view) {
   if (view.route.key === 'inicio') return Dashboard({ state: view, context: view.context, handlers });
   if (view.route.key === 'inventario') return inventoryScreen(view);
+  if (['escaner', 'revision'].includes(view.route.key)) return scannerScreen(view);
   const body = view.route.key === 'configuracion' ? configuration(view)
     : view.route.key === 'movimientos' ? [Movements({ state: view, handlers }), moduleBridge(view.route, view.context)]
       : moduleBridge(view.route, view.context);
@@ -265,6 +324,7 @@ window.addEventListener('hashchange', () => {
   const previous = state.get().route;
   if (route.key === previous.key && route.productId === previous.productId) return;
   if (route.key !== 'inventario') inventoryView?.leave();
+  if (route.key !== previous.key) scanView?.leave();
   state.set({ route });
   window.scrollTo({ top: 0 });
   document.getElementById('rastro-main')?.focus({ preventScroll: true });
@@ -291,7 +351,13 @@ window.addEventListener('storage', () => {
 function clearSessionViews(userId, error = '') {
   dashboardRequest?.abort();
   cache.clear();
+  scanView?.close();
+  scanView = null;
+  scanError = '';
+  scanLoading = null;
   inventoryView?.close();
+  inventoryRepository?.close();
+  inventoryRepository = null;
   inventoryView = null;
   inventoryContext = null;
   document.getElementById('overlay-root').replaceChildren();
@@ -299,9 +365,29 @@ function clearSessionViews(userId, error = '') {
   state.set({ context: emptyContext, dashboard: null, branch: ALL_BRANCHES, pending: null, loading: Boolean(userId) && !error, error });
 }
 
+const verifiedScopeKey = 'rastro-verified-scan-scope-v1';
+function cacheVerifiedScope(context) {
+  try {
+    if (!context) localStorage.removeItem(verifiedScopeKey);
+    else {
+      const { user, organization, branches, role, canOperate } = context;
+      localStorage.setItem(verifiedScopeKey, JSON.stringify({ checkedAt: Date.now(),
+        context: { user: { id: user.id, email: user.email }, organization, branches, role, canOperate, offline: true,
+          offlineScanWrites: scanWrites && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) } }));
+    }
+  } catch { /* The app can continue without a reload fallback. */ }
+}
+function offlineScope() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(verifiedScopeKey));
+    if (saved?.context?.user?.id && Date.now() - saved.checkedAt < 86_400_000) return saved.context;
+  } catch { /* A previously verified scope is required. */ }
+  return null;
+}
+
 const scopeKey = context => JSON.stringify([
   context.user?.id, context.user?.email, context.organization?.id, context.organization?.name,
-  context.role, context.branches.map(({ id, code, name }) => [id, code, name]),
+  context.role, !!context.offline, context.organizations?.map(({ id, name }) => [id, name]), context.branches.map(({ id, code, name }) => [id, code, name]),
 ]);
 
 async function useSession(session, { verify = false, suspend = false } = {}) {
@@ -310,25 +396,36 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
   activeSession = session;
   const sameUser = previousUserId === userId;
   if (sameUser && !verify) {
-    if (!userId && state.get().loading) state.set({ loading: false });
+    if (!userId) {
+      cacheVerifiedScope(null);
+      if (state.get().context.organization) clearSessionViews(null);
+      else if (state.get().loading) state.set({ loading: false });
+    }
     return;
   }
   sessionRequest?.abort();
+  if (previousUserId && !sameUser) requestedOrganization = null;
   if (!sameUser || suspend) clearSessionViews(userId);
-  if (!userId) return;
+  if (!userId) { cacheVerifiedScope(null); requestedOrganization = null; return; }
   lastScopeCheck = Date.now();
   const request = new AbortController();
   sessionRequest = request;
   try {
-    const context = await loadContext(client, session, request.signal);
+    const context = await loadContext(client, session, request.signal, requestedOrganization);
     if (request.signal.aborted) return;
+    requestedOrganization = context.organization.id;
+    cacheVerifiedScope(context);
     const current = state.get().context;
     if (scopeKey(current) === scopeKey(context)) return;
     if (current.organization) clearSessionViews(userId);
     state.set({ context, branch: rememberedBranch(context), pending: pendingCaptures(userId), loading: false });
+    if (scanWrites && context.canOperate) startScanner(state.get());
     await refreshDashboard();
   } catch {
-    if (!request.signal.aborted) clearSessionViews(userId, 'No se pudo validar una empresa para esta cuenta.');
+    if (!request.signal.aborted) {
+      cacheVerifiedScope(null);
+      clearSessionViews(userId, 'No se pudo validar una empresa para esta cuenta.');
+    }
   }
 }
 
@@ -343,12 +440,16 @@ if (!demo) setInterval(verifyVisibleScope, 30_000);
 async function initialize() {
   if (demo || initializing) return;
   if (!navigator.onLine) {
-    state.set({ loading: false, error: 'El espacio de trabajo está disponible sin conexión. Conéctate para consultar tus datos.' });
+    const context = offlineScope();
+    if (context) {
+      requestedOrganization = context.organization.id;
+      state.set({ context, branch: rememberedBranch(context), loading: false });
+    } else state.set({ loading: false, error: 'Conéctate para validar tu cuenta en este dispositivo.' });
     return;
   }
   initializing = true;
   try {
-    ({ client, catalogWrites, normalizedKeys } = await connect());
+    ({ client, catalogWrites, normalizedKeys, scanWrites } = await connect());
     client.auth.onAuthStateChange((event, session) => {
       const version = ++authEventVersion;
       if (!session) { void useSession(session); return; }

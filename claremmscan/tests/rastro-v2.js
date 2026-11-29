@@ -21,17 +21,20 @@ function isolatedConfig() {
     const parsed = new URL(url);
     if (!['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return null;
     return { url, publishableKey, rastroCatalogWrites: process.env.RASTRO_LOCAL_CATALOG_WRITES === '1',
-      rastroInventoryKeys: process.env.RASTRO_LOCAL_INVENTORY_KEYS === '1' };
+      rastroInventoryKeys: process.env.RASTRO_LOCAL_INVENTORY_KEYS === '1', rastroScanWrites: process.env.RASTRO_LOCAL_SCAN_WRITES === '1' };
   } catch { return null; }
 }
 const server = http.createServer(async (req, res) => {
-  const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const pathname = url.pathname;
   if (pathname === '/v2') {
     res.writeHead(308, { Location: '/v2/' + new URL(req.url, 'http://127.0.0.1').search });
     return res.end();
   }
   if (pathname === '/api/supabase-config') {
-    const config = serve ? isolatedConfig() : { url: 'https://example.invalid', publishableKey: 'fixture' };
+    const scanPilot = req.headers.referer?.includes('scan-pilot=1');
+    const config = serve ? isolatedConfig() : { url: scanPilot ? 'http://127.0.0.1:54321' : 'https://example.invalid',
+      publishableKey: 'fixture', rastroScanWrites: scanPilot };
     res.setHeader('Cache-Control', 'no-store');
     if (!config) {
       res.writeHead(503);
@@ -67,7 +70,7 @@ const server = http.createServer(async (req, res) => {
 
 function stubSupabase() {
   const now = new Date().toISOString();
-  const state = { requests: [], auth: null, role: 'operator', company: 'test-company', name: 'Cuenta de pruebas', style: '000034' };
+  const state = { requests: [], receipts: [], auth: null, role: 'operator', company: 'test-company', name: 'Cuenta de pruebas', style: '000034' };
   window.fixture = state;
   const branches = [{ id: 'j', code: 'JUAREZ', name: 'Juárez fixture' }, { id: 'n', code: 'NUEVO_LEON', name: 'Nuevo León fixture' }];
   const levels = [
@@ -89,6 +92,23 @@ function stubSupabase() {
     auth: {
       getSession: async () => ({ data: { session } }),
       onAuthStateChange: listener => { state.auth = listener; },
+    },
+    rpc(name, { p_intent: intent }) {
+      return { async abortSignal(signal) {
+        signal.throwIfAborted();
+        if (name !== 'rastro_confirm_scan' || state.role === 'viewer') return { error: { code: '42501', message: 'Sin permiso' } };
+        const previous = state.receipts.find(receipt => receipt.event === intent.event);
+        if (previous) return { data: previous };
+        const receipt = { movement_id: 'm-fixture-scan', event: intent.event, received_at: new Date().toISOString() };
+        state.receipts.push(receipt);
+        const before = levels[0].quantity;
+        levels[0].quantity += intent.quantity;
+        inventory[0].variants[0].levels[0].quantity += intent.quantity;
+        movements.unshift({ id: receipt.movement_id, branch_id: intent.branch, operation: 'add', created_at: receipt.received_at,
+          quantity: intent.quantity, previous_quantity: before, new_quantity: levels[0].quantity, reason: 'Captura scanner · Rastro',
+          product_variants: { product_id: 'fixture-product', size: intent.size, products: { estilo: state.style, color: 'NEGRO' } } });
+        return { data: receipt };
+      } };
     },
     from(table) {
       let selected;
@@ -123,6 +143,7 @@ async function run() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const site = 'http://127.0.0.1:' + server.address().port;
   const chrome = spawn(chromeBinary, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
+    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--enable-precise-memory-info',
     '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore' });
   let socket;
   async function until(fn, timeout = 8000) {
@@ -212,7 +233,7 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('.app-shell').classList.contains('app-shell--compact')"));
 
     for (const [key, title] of Object.entries({
-      escaner: 'Escanear', inventario: 'Inventario', revision: 'Centro de revisión', movimientos: 'Movimientos',
+      escaner: 'Escáner', inventario: 'Inventario', revision: 'Centro de revisión', movimientos: 'Movimientos',
       etiquetas: 'Etiquetas', integraciones: 'Integraciones', reportes: 'Reportes', configuracion: 'Configuración',
     })) {
       await evaluate(`location.hash='#/${key}'`);
@@ -418,6 +439,77 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('.demo-note') && document.querySelector('.metric-value').textContent !== '—'"));
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
+    await evaluate("location.hash='#/escaner'");
+    await ready('Escáner');
+    await until(() => evaluate("document.querySelector('#scan-new-room')"));
+    await evaluate(`{ for (const [id, value] of Object.entries({ room: '01', zone: 'Botas', shelf: 'A3' })) {
+      const field = document.getElementById('scan-new-' + id);
+      field.value = value;
+      field.dispatchEvent(new Event('input'));
+    } }`);
+    await click('.scan-side form button[type=submit]');
+    await until(() => evaluate("document.querySelector('#scan-open-camera')?.disabled === false"));
+    await click('#scan-open-camera');
+    await until(() => evaluate("document.querySelector('video')?.videoWidth > 0"));
+    assert.ok(await evaluate("document.querySelector('.scan-frame') !== null"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Cerrar cámara').click()");
+    await evaluate(`(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480; canvas.height = 320;
+      const c = canvas.getContext('2d');
+      c.fillStyle = '#594f38'; c.fillRect(0,0,480,320);
+      c.fillStyle = '#eee9df'; c.fillRect(58,44,364,224);
+      c.fillStyle = '#20251d'; c.font = 'bold 29px sans-serif'; c.fillText('COS901  NEGRO', 87, 105);
+      c.font = 'bold 52px sans-serif'; c.fillText('17.5', 87, 177);
+      for (let x=89;x<310;x+=6) c.fillRect(x,204,x%4===0?2:3,30);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([blob], 'etiqueta-sintetica.png', { type:'image/png' }));
+      const input = document.getElementById('scan-file-multi');
+      input.files = transfer.files; input.dispatchEvent(new Event('change'));
+    })()`);
+    await until(() => evaluate("document.querySelector('.scan-evidence img') && document.querySelector('.scan-history').textContent.includes('1 foto')"));
+    for (const width of [320, 375, 414, 768, 1440]) {
+      await viewport(width);
+      await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), 'Escáner ' + width);
+      if ([375, 768, 1440].includes(width)) {
+        const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, fromSurface: true });
+        await fs.writeFile(path.join(screenshotsDir, `rastro-scanner-${width}.png`), Buffer.from(shot.data, 'base64'));
+      }
+    }
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Leer a mano').click()");
+    await evaluate(`{
+      for (const [id, value] of Object.entries({ style:'COS901', color:'NEGRO', size:'17.5' })) {
+        const field = document.getElementById('scan-manual-'+id);
+        field.value = value;
+        field.dispatchEvent(new Event('input'));
+      }
+    }`);
+    await click('.scan-history form button[type=submit]');
+    await waitForReview();
+    async function waitForReview() {
+      await ready('Centro de revisión');
+      await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'COS901'"));
+    }
+    await click('.scan-detail form button[type=submit]');
+    await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Lista para confirmar')"));
+    assert.ok(await evaluate(`document.querySelector('.scan-detail a[href^="#/inventario/"]') !== null`));
+    for (const width of [320, 375, 414, 768, 1440]) {
+      await viewport(width);
+      await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), 'Revisión ' + width);
+      if ([375, 768, 1440].includes(width)) {
+        const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, fromSurface: true });
+        await fs.writeFile(path.join(screenshotsDir, `rastro-review-${width}.png`), Buffer.from(shot.data, 'base64'));
+      }
+    }
+    const scanScenarios = await evaluate("import('../tests/rastro-scanner-browser.mjs').then(m=>m.scannerScenarios())");
+    console.log(JSON.stringify({ scanScenarios }));
+    const scanBenchmark = process.env.RASTRO_SCAN_BENCHMARK === '1'
+      ? await evaluate("import('../tests/rastro-scanner-browser.mjs').then(m=>m.scannerBenchmark())") : null;
+    if (scanBenchmark) console.log(JSON.stringify({ scanBenchmark }));
+
     const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + stubSupabase.toString() + ')()' });
     await viewport(1440);
     await go('/v2/#/inicio');
@@ -466,6 +558,49 @@ async function run() {
     await until(() => evaluate("!document.querySelector('.inventory-open-product') && document.body.textContent.includes('Inicia sesión para consultar el inventario')"));
     assert.ok(await evaluate("!document.querySelector('dialog[open]')"));
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+
+    // The loopback fixture exercises the app wiring and reloads through the V2 service worker.
+    await go('/v2/?scan-pilot=1#/escaner');
+    await until(() => evaluate("document.querySelector('#scan-new-room')"));
+    await click('.scan-side form button[type=submit]');
+    await until(() => evaluate("document.querySelector('#scan-open-camera')?.disabled === false"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Captura manual').click()");
+    await evaluate(`{
+      for (const [id, value] of Object.entries({ style:'000034', color:'NEGRO', size:'21,0' })) {
+        const field = document.getElementById('scan-manual-'+id);
+        field.value = value;
+        field.dispatchEvent(new Event('input'));
+      }
+    }`);
+    await click('.scan-camera form button[type=submit]');
+    await ready('Centro de revisión');
+    await until(() => evaluate("document.querySelector('#scan-review-style')?.value === '000034'"));
+    await click('.scan-detail form button[type=submit]');
+    await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Confirmar pares' && !b.disabled)"));
+    await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    await until(() => evaluate("document.querySelector('.scan-feedback')?.textContent.includes('Sin conexión')"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Confirmar pares').click()");
+    await click('dialog .button--primary');
+    await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Pendiente de sincronización')"));
+    assert.equal(await evaluate('window.fixture.receipts.length'), 0);
+    await send('Page.reload');
+    await until(() => evaluate("document.querySelector('.scan-list')?.textContent.includes('Pendiente de sincronización')"));
+    assert.equal(await evaluate('window.fixture.receipts.length'), 0);
+    await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await until(() => evaluate("window.fixture.receipts.length===1 && document.querySelector('.scan-list')?.textContent.includes('Confirmada')"));
+    await evaluate("location.hash='#/inicio'");
+    await until(() => evaluate("Number(document.querySelector('.metric-value')?.textContent) === 13"));
+    await evaluate("location.hash='#/movimientos'");
+    await ready('Movimientos');
+    await until(() => evaluate("document.querySelectorAll('.table-action').length === 2"));
+    await click('.table-action');
+    assert.ok(await evaluate("document.querySelector('dialog[open]')?.textContent.includes('Captura scanner · Rastro')"));
+    await click('dialog .overlay-heading button');
+    await evaluate("location.hash='#/inventario/fixture-product'");
+    await until(() => evaluate("document.querySelector('.product-title')?.textContent.includes('000034')"));
+    await evaluate("[...document.querySelectorAll('[role=tab]')].find(tab=>tab.textContent==='Historial').click()");
+    await until(() => evaluate("document.querySelector('.product-tab-content')?.textContent.includes('Captura scanner · Rastro')"));
+    console.log(JSON.stringify({ scannerPilot: 'recarga offline, recibo único y vistas actualizadas' }));
 
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     await go('/');

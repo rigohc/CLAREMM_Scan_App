@@ -1,0 +1,13 @@
+# Idempotencia del escáner
+
+La identidad comercial sigue siendo estilo compacto y color ordenado. Una variante agrega talla normalizada. Estos valores clasifican la lectura. La foto usa UUID y SHA-256 de los bytes originales. La caja usa el ordinal dentro de la foto. La captura y el movimiento tienen UUID distintos. Una captura manual registra el conteo físico explícito de 1 a 100 pares.
+
+Una transacción de IndexedDB reserva la huella al agregar evidencia. Repetir bytes en la misma cuenta y empresa recupera la foto guardada. La respuesta del proveedor se guarda antes del cotejo con catálogo. La transición final materializa sus cajas y su estado en una sola transacción. Al recuperar una tarea tras un corte en el cotejo se reutiliza la respuesta guardada. Una foto de aclaración se vincula a una captura y queda fuera del reconocimiento. Dos fotos visualmente distintas que muestran la misma variante conservan ambas lecturas y piden confirmar que se trata de cajas diferentes. Recortes y reexportaciones cambian los bytes. Su revisión física corresponde al operador.
+
+Al confirmar, la cola conserva una intención inmutable. Los arrendamientos temporales de 150 segundos impiden que dos pestañas procesen la misma tarea a la vez. Un resultado tardío solo puede cerrar el trabajo que conserve su mismo arrendamiento. Las confirmaciones pendientes se reanudan al abrir el escáner o al recuperar conexión con permiso válido. Los errores transitorios se reintentan de forma explícita o en la siguiente reconexión con el mismo evento. Si se perdió una respuesta de stock, el servidor devuelve el recibo guardado. El reconocimiento fallido vuelve a procesarse con una acción explícita.
+
+## Protección en Supabase local
+
+`rastro_confirm_scan` verifica usuario, empresa, sucursal, ficha, talla y corrida antes de invocar `claremm_increase_stock`. Serializa por evento y por huella dentro de la empresa. La foto ya registrada solo admite nuevos ordinales de su foto, sesión, actor y sucursal originales. El mismo ordinal de la misma foto se rechaza. El evento oficial, el recibo y la referencia a la evidencia se guardan juntos. La tabla de recibos tiene RLS y se accede mediante el comando. La evidencia binaria permanece en el dispositivo.
+
+Una sesión puede tener varias fotos con el mismo producto, color y talla. Cada caja física validada conserva su propio movimiento. Una aclaración amplía la evidencia de una lectura existente. Cambiar el catálogo mientras la captura espera puede generar un conflicto recuperable. La bandeja conserva el original para cotejarlo de nuevo. Las cuentas revocadas reciben un rechazo del servidor aunque conserven trabajo pendiente en el dispositivo.

@@ -178,23 +178,23 @@ export async function connect() {
   const isolated = loopback(location.hostname) && loopback(new URL(settings.url).hostname);
   const catalogWrites = settings.rastroCatalogWrites === true && isolated;
   const normalizedKeys = isolated && (catalogWrites || settings.rastroInventoryKeys === true);
-  return { client, catalogWrites, normalizedKeys };
+  return { client, catalogWrites, normalizedKeys, scanWrites: isolated && settings.rastroScanWrites === true };
 }
 
-export async function loadContext(client, session, signal) {
+export async function loadContext(client, session, signal, organizationId) {
   const user = session?.user;
   if (!user) return null;
   const memberships = await rows(withSignal(client.from('organization_members')
     .select('role,is_default,organizations(id,name)').eq('user_id', user.id), signal));
   const known = memberships.filter(item => item.organizations?.id);
-  const membership = known.find(item => item.organizations.name.trim().toUpperCase() === 'CLAREMM')
+  const membership = known.find(item => item.organizations.id === organizationId) || known.find(item => item.organizations.name.trim().toUpperCase() === 'CLAREMM')
     || known.find(item => item.is_default) || known[0];
   if (!membership) throw new Error('La cuenta no tiene una empresa asignada.');
   const organization = membership.organizations;
   const branches = await rows(withSignal(client.from('branches').select('id,code,name')
     .eq('organization_id', organization.id).eq('active', true).order('name'), signal));
   const role = membership.role;
-  return { user, organization, branches, role, canOperate: ['admin', 'editor', 'operator'].includes(role) };
+  return { user, organization, organizations: known.map(item => item.organizations), branches, role, canOperate: ['admin', 'editor', 'operator'].includes(role) };
 }
 
 export async function loadDashboard(client, context, branchId, days, signal) {

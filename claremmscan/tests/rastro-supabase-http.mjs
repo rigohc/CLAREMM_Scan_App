@@ -5,8 +5,11 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import './rastro-identities.mjs';
-import { loadContext } from '../v2/data.mjs';
+import { loadContext, loadDashboard } from '../v2/data.mjs';
+import { rpcScanWriter } from '../v2/scan-workflow.mjs';
 import { createInventoryRepository, rpcCatalogWriter, supabaseInventorySource } from '../v2/inventory-repository.mjs';
+
+globalThis.window = globalThis;
 
 const dependencies = createRequire(join(resolve(process.env.RASTRO_TEST_DEPS || '.'), 'package.json'));
 const { createClient } = dependencies('@supabase/supabase-js');
@@ -115,6 +118,56 @@ assert.ok((await outsider.client.storage.from('product-images').createSignedUrl(
 const { signedUrl } = await valid(operator.client.storage.from('product-images').createSignedUrl(path, 1));
 await wait(2400);
 assert.ok((await fetch(signedUrl)).status >= 400);
+
+if (process.env.RASTRO_TEST_SCAN === '1') {
+  const first = rpcScanWriter(operator.client);
+  const partner = await user('segundo-escaner');
+  await valid(service.from('organization_members').insert({ organization_id: org, user_id: partner.user.id, role: 'operator' }));
+  const second = rpcScanWriter(partner.client);
+  const now = new Date().toISOString();
+  const common = {
+    organization: org, branch, product, style: '34', color: 'CAFE', size: '21.5', quantity: 1,
+    session: id(), photo: id(), fingerprint: suffix.repeat(8), sequence: 1, ordinal: 1, capturedAt: now,
+    receivedAt: now, source: 'file', location: { room: '01', zone: 'A', shelf: '03' }, clarification: [id()],
+  };
+  const firstBox = { ...common, event: id(), capture: id() };
+  const secondBox = { ...common, fingerprint: (suffix.slice(1) + suffix[0]).repeat(8), event: id(), capture: id(), photo: id() };
+  const thirdBox = { ...firstBox, ordinal: 2, event: id(), capture: id() };
+  const signal = AbortSignal.timeout(20_000);
+  assert.equal((await repo.captureLookup('000034')).products.length, 2);
+  assert.equal((await repo.captureLookup('00')).products.length, 0);
+  assert.equal((await repo.captureLookup('RI380')).products.length, 0);
+  assert.equal((await repo.captureLookup('RI-380')).products[0].id, duplicateCommercialCode);
+  assert.equal((await repo.list({ filters: { query: '000034', color: 'CAFÉ' }, branch })).rows[0].pairs, 2);
+
+  const [one, other, replay] = await Promise.all([first(firstBox, signal), second(secondBox, signal), first(firstBox, signal)]);
+  assert.deepEqual(one, replay);
+  assert.notEqual(other.movement_id, one.movement_id);
+  assert.equal(one.variant_id, variant);
+  assert.equal(other.variant_id, variant);
+  await assert.rejects(second({ ...firstBox, event: id(), capture: id(), ordinal: 3 }, signal), { code: '23505' });
+  await assert.rejects(first({ ...firstBox, event: id(), photo: id(), ordinal: 3 }, signal), { code: '23505' });
+  assert.equal((await first(thirdBox, signal)).variant_id, variant);
+  await assert.rejects(first({ ...firstBox, location: { room: '02' } }, signal), { code: '22023' });
+  await assert.rejects(first({ ...secondBox, event: id(), fingerprint: 'c'.repeat(64), size: '22.0' }, signal), { code: '22023' });
+  await assert.rejects(first({ ...secondBox, event: id(), fingerprint: 'd'.repeat(64), style: 'RI380' }, signal), { code: '22023' });
+  await assert.rejects(rpcScanWriter(viewer.client)({ ...firstBox, event: id() }, signal), { code: '42501' });
+  await assert.rejects(rpcScanWriter(outsider.client)({ ...firstBox, event: id() }, signal), { code: '42501' });
+  await valid(service.from('organization_members').update({ role: 'viewer' }).eq('organization_id', org).eq('user_id', partner.user.id));
+  await assert.rejects(second(secondBox, signal), { code: '42501' });
+  assert.ok((await operator.client.from('rastro_scan_receipts').select('intent')).error);
+
+  repo.invalidate();
+  const refreshed = await repo.list({ filters: { query: '000034', color: 'CAFÉ' }, branch });
+  assert.equal(refreshed.rows[0].pairs, 5);
+  const updatedDetail = await repo.detail(product);
+  assert.equal(updatedDetail.products.find(row => row.id === product).variants[0].levels[0].quantity, 5);
+  assert.equal((await repo.history([product], branch)).length, 3);
+  const dashboard = await loadDashboard(operator.client, context, branch, 7, signal);
+  assert.equal(dashboard.recent.length, 3);
+  assert.equal(dashboard.stock.pairs, 5);
+  console.log('Escáner HTTP local · dos cajas, reintento, foto repetida, aislamiento, revocación e invalidación de vistas verificados.');
+}
 
 repo.close();
 standard.close();

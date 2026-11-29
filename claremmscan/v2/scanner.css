@@ -1,0 +1,95 @@
+/* Hallmark · panel operativo Rastro · pre-emit critique: P4 H5 E4 S5 R5 V4 */
+.scan-workspace { min-width: 0; }
+.scan-workspace h2, .scan-workspace h3 { margin: 0; overflow-wrap: anywhere; }
+.scan-workspace h2 { font-size: var(--text-lg); }
+.scan-workspace p { margin: 0; overflow-wrap: anywhere; }
+.scan-workspace .button { max-width: 100%; white-space: nowrap; }
+.scan-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(18rem, 1fr); align-items: start; gap: var(--space-md); }
+.scan-review-grid { grid-template-columns: minmax(14rem, .82fr) minmax(0, 1.55fr); }
+.scan-camera-location { display: none; }
+.scan-main, .scan-side { display: grid; gap: var(--space-md); min-width: 0; }
+.scan-panel, .scan-filters { display: grid; gap: var(--space-sm); min-width: 0; padding: var(--space-md); }
+.scan-panel-title { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); flex-wrap: wrap; }
+.scan-context { font-weight: 650; color: var(--color-ink); }
+.scan-meta { color: var(--color-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.scan-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: var(--space-xs); }
+.scan-location-form { display: grid; gap: var(--space-sm); justify-items: start; }
+.scan-location-form > :is(.field, .scan-fields) { width: 100%; }
+.scan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+.scan-file { display: inline-flex; min-width: 0; }
+.scan-viewfinder, .scan-evidence {
+  position: relative;
+  display: grid;
+  place-content: center;
+  place-items: center;
+  min-height: clamp(11rem, 35vw, 24rem);
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: var(--color-rail);
+  color: var(--color-surface);
+}
+.scan-evidence { padding: var(--space-xs); }
+.scan-evidence--empty { gap: var(--space-sm); color: var(--color-rail-text); padding: var(--space-md); text-align: center; }
+.scan-evidence--empty svg { color: var(--color-action); }
+.scan-evidence img { display: block; max-height: min(55svh, 28rem); max-width: 100%; object-fit: contain; }
+.scan-viewfinder video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.scan-frame { position: absolute; inset: 17% 12%; border: .12rem solid var(--color-action); border-radius: var(--radius-control); pointer-events: none; }
+.scan-guide { position: absolute; inset-block-end: var(--space-sm); padding: var(--space-2xs) var(--space-sm); border-radius: var(--radius-pill); background: var(--color-ink); }
+.scan-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs); min-width: 0; }
+.scan-list-row { min-width: 0; display: grid; gap: var(--space-xs); justify-items: start; }
+.scan-row-button {
+  appearance: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2xs) var(--space-xs);
+  width: 100%;
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-control);
+  color: var(--color-ink);
+  background: var(--color-raised);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.scan-row-button strong, .scan-row-button small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scan-row-button small { color: var(--color-muted); grid-column: 1 / -1; }
+.scan-row-button:hover, .scan-row-button[aria-pressed="true"] { background: var(--color-forest-soft); border-color: var(--color-forest); }
+.scan-list-row > .button { margin-inline-start: var(--space-sm); }
+.scan-filter-toggle { display: none; }
+.scan-filter-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-sm); }
+.scan-detail { scroll-margin-block-start: 5rem; }
+.scan-feedback:empty { display: none; }
+.scan-notice, .scan-error { padding: var(--space-xs) var(--space-sm); border-radius: var(--radius-control); font-size: var(--text-sm); }
+.scan-notice { background: var(--color-info-soft); color: var(--color-info); }
+.scan-error { background: var(--color-error-soft); color: var(--color-error); }
+.scan-transcription { min-width: 0; color: var(--color-muted); }
+.scan-transcription pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; }
+.scan-check { display: flex; align-items: center; gap: var(--space-xs); min-height: var(--control-height); }
+.scan-check input { width: 1.2rem; height: 1.2rem; accent-color: var(--color-forest); }
+
+@media (max-width: 1000px) {
+  .scan-filter-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .scan-workspace .scan-grid:not(.scan-review-grid) { grid-template-columns: minmax(0, 1fr) minmax(15rem, .76fr); }
+  .scan-side .scan-fields { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .scan-workspace .scan-grid, .scan-workspace .scan-grid:not(.scan-review-grid) { grid-template-columns: minmax(0, 1fr); }
+  .scan-side { grid-row: 1; }
+  .scan-grid--active .scan-side { grid-row: 2; }
+  .scan-camera-location { display: block; }
+  .scan-side .scan-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .scan-filter-toggle { display: block; }
+  .scan-filter-fields { display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .scan-filters--expanded .scan-filter-fields { display: grid; }
+  .scan-viewfinder { min-height: min(52svh, 25rem); }
+  .scan-evidence { min-height: 13rem; }
+  .scan-review-list .scan-list { max-height: 14rem; overflow-y: auto; }
+  .scan-camera-actions .button--primary { flex: 1 1 100%; }
+}
+@media (max-width: 370px) {
+  .scan-panel, .scan-filters { padding: var(--space-sm); }
+  .scan-side .scan-fields, .scan-detail .scan-fields { grid-template-columns: minmax(0, 1fr); }
+  .scan-panel-title { align-items: flex-start; }
+}

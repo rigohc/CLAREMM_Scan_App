@@ -48,6 +48,11 @@ Reglas de extracción:
 - confidence debe estar entre 0 y 1 y reflejar la certeza de lectura del estilo, color y talla.
 - raw_text debe ser una transcripción breve del texto útil realmente visible.`;
 
+const exactInstructions = instructions
+  .replace('Debe contener letras seguidas por dígitos.', 'Conserva cada carácter, incluso guiones y ceros iniciales. También hay códigos solo numéricos.')
+  .replace('normalmente entre 15.0 y 32.0', 'incluye tallas infantiles y de adulto')
+  + '\nConserva una entrada por caja visible aunque repita estilo, color y talla.';
+
 const STYLE_PREFIXES = ['LAP', 'ANG', 'GIO', 'ROD', 'OLP', 'UN', 'SP', 'PI', 'PA'];
 
 function prefixLooksLike(raw, expected) {
@@ -134,9 +139,10 @@ function providerFailure(provider, status, response) {
   return error;
 }
 
-async function analyzeWithGemini(image, signal) {
+async function analyzeWithGemini(image, signal, preserveTranscription, requests) {
   const match = image.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/);
   if (!match) throw new Error('invalid_image');
+  const prompt = preserveTranscription ? exactInstructions : instructions;
   const model = process.env.GEMINI_VISION_MODEL || 'gemini-3.5-flash-lite';
   const request = {
     method: 'POST',
@@ -146,7 +152,7 @@ async function analyzeWithGemini(image, signal) {
       model,
       store: false,
       input: [
-        { type: 'text', text: `${instructions}\n\nExtrae los datos de las etiquetas visibles siguiendo exactamente las reglas.` },
+        { type: 'text', text: `${prompt}\n\nExtrae los datos de las etiquetas visibles siguiendo exactamente las reglas.` },
         { type: 'image', mime_type: match[1], data: match[2].replace(/\s/g, '') },
       ],
       response_format: { type: 'text', mime_type: 'application/json', schema: outputSchema },
@@ -154,6 +160,7 @@ async function analyzeWithGemini(image, signal) {
   };
   let upstream, response;
   for (let attempt = 0; attempt < 3; attempt++) {
+    requests.gemini++;
     upstream = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
       ...request,
       headers: { ...request.headers, 'Api-Revision': '2026-05-20' },
@@ -170,10 +177,13 @@ async function analyzeWithGemini(image, signal) {
   const text = typeof response.output_text === 'string'
     ? response.output_text
     : (response.steps || []).filter(step => step.type === 'model_output').flatMap(step => step.content || []).filter(content => content.type === 'text').map(content => content.text || '').join('');
-  return normalizeResult(parseStructuredText(text));
+  const result = parseStructuredText(text);
+  return preserveTranscription ? result : normalizeResult(result);
 }
 
-async function analyzeWithOpenAI(image, signal) {
+async function analyzeWithOpenAI(image, signal, preserveTranscription, requests) {
+  const prompt = preserveTranscription ? exactInstructions : instructions;
+  requests.openai++;
   const upstream = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',
     headers: {
@@ -185,7 +195,7 @@ async function analyzeWithOpenAI(image, signal) {
       model: process.env.OPENAI_VISION_MODEL || 'gpt-6-luna',
       store: false,
       max_output_tokens: 4000,
-      instructions,
+      instructions: prompt,
       input: [{
         role: 'user',
         content: [
@@ -208,7 +218,8 @@ async function analyzeWithOpenAI(image, signal) {
   if (response.status && response.status !== 'completed') {
     throw Object.assign(new Error('incomplete_response'), { publicCode: 'incomplete_response', publicMessage: 'El análisis de OpenAI quedó incompleto.' });
   }
-  return normalizeResult(parseStructuredText(outputText(response)));
+  const result = parseStructuredText(outputText(response));
+  return preserveTranscription ? result : normalizeResult(result);
 }
 
 module.exports = async function handler(req, res) {
@@ -238,18 +249,21 @@ module.exports = async function handler(req, res) {
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 55_000);
+  const preserveTranscription = body.preserveTranscription === true;
+  const requests = { gemini: 0, openai: 0 };
+  const metrics = preserveTranscription ? { requests } : {};
   try {
     const failures = [];
     if (process.env.GEMINI_API_KEY) {
       try {
-        const result = await analyzeWithGemini(image, controller.signal);
-        return send(res, 200, { provider: 'gemini', labels: result.labels, rawText: result.raw_text });
+        const result = await analyzeWithGemini(image, controller.signal, preserveTranscription, requests);
+        return send(res, 200, { provider: 'gemini', labels: result.labels, rawText: result.raw_text, ...metrics });
       } catch (error) { failures.push(error); }
     }
     if (process.env.OPENAI_API_KEY) {
       try {
-        const result = await analyzeWithOpenAI(image, controller.signal);
-        return send(res, 200, { provider: 'openai', labels: result.labels, rawText: result.raw_text });
+        const result = await analyzeWithOpenAI(image, controller.signal, preserveTranscription, requests);
+        return send(res, 200, { provider: 'openai', labels: result.labels, rawText: result.raw_text, ...metrics });
       } catch (error) { failures.push(error); }
     }
     const error = failures[0] || new Error('vision_unavailable');
@@ -261,6 +275,7 @@ module.exports = async function handler(req, res) {
       providerCode: error.providerCode || '',
       providerType: error.providerType || '',
       providerReason: error.providerReason || '',
+      ...metrics,
       ...(process.env.CLAREMMSCAN_TEST === '1' ? { providerMessage: error.providerMessage || '' } : {}),
     });
   } catch (error) {
@@ -268,6 +283,7 @@ module.exports = async function handler(req, res) {
     return send(res, 502, {
       error: timedOut ? 'vision_timeout' : 'vision_unavailable',
       message: timedOut ? 'El análisis tardó demasiado. Intenta de nuevo.' : 'El servicio de visión no está disponible.',
+      ...metrics,
     });
   } finally {
     clearTimeout(timeout);

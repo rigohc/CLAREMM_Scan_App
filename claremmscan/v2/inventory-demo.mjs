@@ -1,4 +1,4 @@
-import { DETAIL_PAGE_SIZE, colorKey, integrationStatus, sizeKey, styleKey } from './inventory-domain.mjs';
+import { DETAIL_PAGE_SIZE, colorKey, integrationStatus, runStyleKey, sizeKey, styleKey } from './inventory-domain.mjs';
 
 const branchIds = ['demo-jrz', 'demo-nl'];
 const brands = ['FLEXI', 'PIRMA', 'COQUETA', 'COSHI-COSHI', 'MIRLO', 'RIK-LAND'];
@@ -126,6 +126,12 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
       }
       signal?.throwIfAborted();
       return filtered;
+    },
+    async captureLookup(style, _keys, signal) {
+      index();
+      signal?.throwIfAborted();
+      const products = byStyle.get(style) || [];
+      return { products: products.slice(0, 40), complete: products.length <= 40, runs: runs.get(runStyleKey(style)) || [] };
     },
     async detail(id, signal, cursor) {
       index();

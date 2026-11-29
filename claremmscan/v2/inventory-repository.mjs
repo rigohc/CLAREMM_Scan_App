@@ -122,6 +122,19 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       return request(query.order(column, { ascending }).order('id', { ascending }).limit(limit), signal);
     },
 
+    async captureLookup(style, keys, signal) {
+      const base = products(BASE_COLUMNS);
+      const query = normalizedKeys ? base.eq('rastro_inventory_style', style) : base.in('estilo', keys);
+      const [rows, links] = await Promise.all([
+        request(query.order('id').limit(MAX_RESULTS + 1), signal),
+        request(client.from('estilo_corridas').select('corridas!inner(id,linea,talla_inicial,talla_final,incremento)')
+          .eq('organization_id', organization).eq('estilo_key', runStyleKey(style))
+          .eq('corridas.organization_id', organization).eq('corridas.activa', true).limit(MAX_RESULTS + 1), signal),
+      ]);
+      return { products: rows.slice(0, MAX_RESULTS), runs: links.map(link => link.corridas),
+        complete: rows.length <= MAX_RESULTS && links.length <= MAX_RESULTS };
+    },
+
     async detail(id, signal, cursor = null) {
       const [anchor] = await request(products(BASE_COLUMNS).eq('id', id).limit(1), signal);
       if (!anchor) return null;
@@ -371,6 +384,13 @@ export function createInventoryRepository({ source, context, isOnline, writer, o
           capped, suggestions,
         };
       }, signal);
+    },
+    captureLookup(value, signal) {
+      const style = styleKey(value);
+      const spec = fieldsForQuery(style);
+      if (!style || spec.wait) return Promise.resolve({ products: [], complete: !spec.wait, runs: [] });
+      const keys = [...new Set([...identitySpellings(value), style])];
+      return get(JSON.stringify(['scan', style]), abort => source.captureLookup(style, keys, abort), signal);
     },
     detail: detailPage,
     async editScope(detail, signal) {
