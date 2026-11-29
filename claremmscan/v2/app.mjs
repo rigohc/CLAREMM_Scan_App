@@ -10,6 +10,8 @@ import { openScanStore } from './scan-store.mjs';
 import { recognitionService } from './recognition.mjs';
 import { rpcScanWriter, scanWorkflow } from './scan-workflow.mjs';
 import { createScanCloud, scanCloudSource } from './scan-cloud.mjs';
+import { createLabelsView } from './labels.mjs';
+import { demoLabelSource, labelSource } from './labels-repository.mjs';
 import { createScannerView } from './scanner.mjs';
 
 const routes = [
@@ -48,6 +50,8 @@ let catalogWrites = false;
 let normalizedKeys = false;
 let scanWrites = false;
 let scanCloud = false;
+let labelPilot = false;
+let labelsView;
 let requestedOrganization;
 let activeSession;
 let sessionRequest;
@@ -161,6 +165,21 @@ function scannerScreen(view) {
   return h('div', { class: 'module-page' }, PageHeader({ title: view.route.label }),
     h('section', { class: 'panel' }, EmptyState({ title: scanError ? 'No se abrió la cola de captura' : 'Abriendo sesiones…',
       description: scanError, actions: scanError ? [Button({ label: 'Reintentar', onClick: () => { scanError = ''; render(state.get()); } })] : [] })));
+}
+
+function labelsScreen(view) {
+  if (view.demo || view.context.labelPilot) {
+    labelsView ||= createLabelsView({ context: view.context, source: view.demo
+      ? demoLabelSource() : labelSource(client, view.context, repositoryFor(view)) });
+    return labelsView.mount(view);
+  }
+  return h('div', { class: 'module-page' }, PageHeader({ title: 'Etiquetas' }),
+    h('section', { class: 'panel' }, EmptyState({
+      title: view.loading ? 'Validando permisos…' : 'Centro de etiquetas',
+      description: view.context.organization ? 'El piloto requiere una empresa y sucursal con permiso de operación.'
+        : 'Inicia sesión para abrir el espacio de etiquetas.',
+      actions: view.loading ? [] : [Button({ label: 'Ver demostración', onClick: () => switchDemo(true) })], icon: 'tag',
+    })));
 }
 
 function conditions() {
@@ -279,8 +298,6 @@ const handlers = {
 const bridges = {
   movimientos: { title: 'Carga por sucursal', description: 'El registro de nuevas entradas y la carga masiva siguen disponibles en la vista vigente.',
     links: [['Abrir carga', '../#branchStockOpen']], write: true },
-  etiquetas: { title: 'Impresión en lote', description: 'La preparación e impresión de etiquetas en Rastro está en preparación. El reporte de existencias puede consultarse en la vista vigente.',
-    links: [['Ver exportaciones', '../#inventoryCard']], pending: true },
   integraciones: { title: 'SAZ', description: 'En la vista vigente puedes elegir un Excel, comparar existencias y revisar las diferencias del corte.',
     links: [['Abrir conciliación', '../#sazReconcileOpen']], write: true },
   reportes: { title: 'Exportar datos', description: 'La vista vigente ofrece Excel, CSV y JSON de existencias, fichas por preparar y ZIP de imágenes.',
@@ -316,6 +333,7 @@ function screen(view) {
   if (view.route.key === 'inicio') return Dashboard({ state: view, context: view.context, handlers });
   if (view.route.key === 'inventario') return inventoryScreen(view);
   if (['escaner', 'revision'].includes(view.route.key)) return scannerScreen(view);
+  if (view.route.key === 'etiquetas') return labelsScreen(view);
   const body = view.route.key === 'configuracion' ? configuration(view)
     : view.route.key === 'movimientos' ? [Movements({ state: view, handlers }), moduleBridge(view.route, view.context)]
       : moduleBridge(view.route, view.context);
@@ -340,6 +358,7 @@ window.addEventListener('hashchange', () => {
   if (route.key === previous.key && route.productId === previous.productId &&
     route.captureId === previous.captureId && route.movementId === previous.movementId) return;
   if (route.key !== 'inventario') inventoryView?.leave();
+  if (route.key !== 'etiquetas') labelsView?.leave();
   if (route.key !== previous.key) scanView?.leave();
   state.set({ route });
   window.scrollTo({ top: 0 });
@@ -368,6 +387,8 @@ function clearSessionViews(userId, error = '') {
   dashboardRequest?.abort();
   cache.clear();
   scanView?.close();
+  labelsView?.close();
+  labelsView = null;
   scanView = null;
   scanError = '';
   scanLoading = null;
@@ -428,7 +449,7 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
   sessionRequest = request;
   try {
     const verified = await loadContext(client, session, request.signal, requestedOrganization);
-    const context = { ...verified, scanCloud: scanCloud && verified.canOperate };
+    const context = { ...verified, scanCloud: scanCloud && verified.canOperate, labelPilot: labelPilot && verified.canOperate };
     if (request.signal.aborted) return;
     requestedOrganization = context.organization.id;
     cacheVerifiedScope(context);
@@ -466,7 +487,7 @@ async function initialize() {
   }
   initializing = true;
   try {
-    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud } = await connect());
+    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, labelPilot } = await connect());
     client.auth.onAuthStateChange((event, session) => {
       const version = ++authEventVersion;
       if (!session) { void useSession(session); return; }

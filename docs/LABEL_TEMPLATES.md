@@ -1,0 +1,9 @@
+# Plantillas de etiquetas
+
+Los formatos iniciales son 40 × 25, 50 × 30 y 60 × 40 mm. El diseñador valida ancho de 30 a 120 mm, alto de 18 a 100 mm, margen entre 1 y 8 mm, al menos 20 mm útiles y cuerpo de 7 a 16 puntos. Helvetica, Courier y Times son las fuentes de impresión. Las reglas del sistema de diseño corresponden a la interfaz de Rastro. El documento impreso utiliza negro sobre blanco.
+
+El operador elige estilo, color, marca, talla, SKU, precio y sucursal. El esquema conserva el código de barras comercial existente y carece de un SKU independiente. La plantilla y el Excel dejan el SKU vacío cuando no existe. La plantilla puede mostrar el código comercial existente en Code 128, una referencia interna de Rastro o un QR de seguimiento. El código interno usa una R y un consecutivo reservado por la base para la unidad. El identificador comercial se conserva como dato de catálogo. La impresión nunca registra un EAN, UPC o identificador GS1.
+
+Los campos esenciales que exceden el ancho producen un error de validación. Cuando un campo auxiliar se abrevia, la vista previa lo indica. Si los campos, logotipo o códigos exceden el alto, el diseñador solicita corregir el formato o el contenido. Code 128 reserva diez módulos de espacio limpio a ambos lados y exige al menos 0.25 mm por módulo. El QR de trazabilidad reserva cuatro módulos de 0.4 mm a cada lado y contiene exclusivamente la referencia interna.
+
+La carga de logotipo requiere confirmar su autorización. El navegador convierte la imagen a JPEG, hasta 300 px por lado y 51 KB, para incorporarla al PDF. Las plantillas guardadas quedan en el ámbito de empresa y sucursal. La edición usa comparación de versión y cada lote conserva la plantilla aplicada. En una reimpresión se puede conservar el tamaño original o elegir deliberadamente el diseño vigente.

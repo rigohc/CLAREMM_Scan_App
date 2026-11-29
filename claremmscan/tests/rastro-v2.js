@@ -22,7 +22,7 @@ function isolatedConfig() {
     const parsed = new URL(url);
     if (!['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return null;
     return { url, publishableKey, rastroCatalogWrites: process.env.RASTRO_LOCAL_CATALOG_WRITES === '1',
-      rastroInventoryKeys: process.env.RASTRO_LOCAL_INVENTORY_KEYS === '1', rastroScanWrites: process.env.RASTRO_LOCAL_SCAN_WRITES === '1', rastroScanCloud: process.env.RASTRO_LOCAL_SCAN_CLOUD === '1' };
+      rastroInventoryKeys: process.env.RASTRO_LOCAL_INVENTORY_KEYS === '1', rastroScanWrites: process.env.RASTRO_LOCAL_SCAN_WRITES === '1', rastroScanCloud: process.env.RASTRO_LOCAL_SCAN_CLOUD === '1', rastroLabelPilot: process.env.RASTRO_LOCAL_LABELS === '1' };
   } catch { return null; }
 }
 const server = http.createServer(async (req, res) => {
@@ -37,7 +37,7 @@ const server = http.createServer(async (req, res) => {
     const cloud = !serve && cloudFixture && req.headers.referer?.includes('scan-cloud=1');
     const config = serve ? isolatedConfig() : cloud
       ? { url: cloudFixture.url, publishableKey: cloudFixture.publishableKey,
-        rastroScanWrites: true, rastroScanCloud: true, rastroInventoryKeys: true }
+        rastroScanWrites: true, rastroScanCloud: true, rastroInventoryKeys: true, rastroLabelPilot: Boolean(process.env.RASTRO_TEST_LABELS) }
       : { url: scanPilot ? 'http://127.0.0.1:54321' : 'https://example.invalid',
         publishableKey: 'fixture', rastroScanWrites: scanPilot };
     res.setHeader('Cache-Control', 'no-store');
@@ -203,6 +203,18 @@ async function run() {
     await send('Runtime.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['https://*'] });
+    if (process.env.RASTRO_TEST_LABELS_ONLY === '1') {
+      const { url, sessionPeer } = cloudFixture;
+      const sdk = await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_SDK, 'utf8');
+      const storageKey = 'sb-' + new URL(url).hostname.split('.')[0] + '-auth-token';
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: sdk +
+        '\nif(location.search.includes("scan-cloud=1"))localStorage.setItem(' + JSON.stringify(storageKey) + ',' +
+        JSON.stringify(JSON.stringify(sessionPeer)) + ');' });
+      await require('./rastro-labels-browser.js')({ entry: '/v2/?scan-cloud=1',
+        send, evaluate, go, click, until, fixture: cloudFixture, viewport, screenshotsDir });
+      assert.deepEqual(exceptions, []);
+      return;
+    }
     await viewport(1440);
     await go('/v2?demo=1');
     await ready('Resumen de inventario');
@@ -613,7 +625,7 @@ async function run() {
 
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     if (cloudFixture) await require('./rastro-scan-cloud-browser.js')({
-      send, evaluate, go, click, until, fixture: cloudFixture, sdk: await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_SDK, 'utf8'),
+      send, evaluate, go, click, until, viewport, screenshotsDir, fixture: cloudFixture, sdk: await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_SDK, 'utf8'),
     });
     await go('/');
     await until(() => evaluate("document.querySelector('h1')?.textContent.includes('CLAREMM Scan')"));

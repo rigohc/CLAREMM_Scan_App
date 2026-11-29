@@ -172,6 +172,10 @@ if (process.env.RASTRO_TEST_SCAN === '1') {
 if (process.env.RASTRO_TEST_SCAN_CLOUD === '1') {
   const { cloudTests } = await import('./rastro-scan-cloud-http.mjs');
   const fixture = await cloudTests({ service, operator, viewer, outsider, valid, user, org, branch, product, variant });
+  if (process.env.RASTRO_TEST_LABELS === '1') {
+    const { labelsTests } = await import('./rastro-labels-http.mjs');
+    Object.assign(fixture, await labelsTests({ service, operator, viewer, outsider, valid, user, org, branch, product, fixture }));
+  }
   if (process.env.RASTRO_CLOUD_BROWSER_FIXTURE) {
     await writeFile(process.env.RASTRO_CLOUD_BROWSER_FIXTURE, JSON.stringify({ ...fixture, url: api.href, publishableKey: publicKey }),
       { mode: 0o600, flag: 'wx' });

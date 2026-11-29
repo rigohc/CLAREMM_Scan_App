@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 
-module.exports = async function cloudBrowser({ send, evaluate, go, click, until, fixture, sdk }) {
+module.exports = async function cloudBrowser({ send, evaluate, go, click, until, fixture, sdk, viewport, screenshotsDir }) {
   const { url, publishableKey, product, capture, movement, organization, sessionAuthor, sessionPeer } = fixture;
   const entry = '/v2/?scan-cloud=1';
   const storageKey = 'sb-' + new URL(url).hostname.split('.')[0] + '-auth-token';
@@ -112,9 +112,14 @@ module.exports = async function cloudBrowser({ send, evaluate, go, click, until,
 
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: injection.identifier });
   injection = await auth(sessionPeer);
-  await go(entry + '#/revision/' + capture);
+  // A new query loads a fresh document and applies the peer's authentication fixture.
+  const peerEntry = entry + '&operator=peer';
+  await go(peerEntry + '#/revision/' + capture);
   await until(() => evaluate("document.querySelector('.scan-detail img')?.naturalWidth > 0"));
   await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Confirmada')"));
+  if (process.env.RASTRO_TEST_LABELS === '1' && fixture.labelSession) await require('./rastro-labels-browser.js')({
+    entry: peerEntry, send, evaluate, go, click, until, fixture, viewport, screenshotsDir,
+  });
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: injection.identifier });
   console.log(JSON.stringify({ cloudBrowser: 'foto capturada y recuperada offline, otro almacén y otro operador, ficha a evidencia privada' }));
 };

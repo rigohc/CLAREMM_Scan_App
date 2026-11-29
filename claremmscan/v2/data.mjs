@@ -179,7 +179,8 @@ export async function connect() {
   const catalogWrites = settings.rastroCatalogWrites === true && isolated;
   const normalizedKeys = isolated && (catalogWrites || settings.rastroInventoryKeys === true);
   return { client, catalogWrites, normalizedKeys, scanWrites: isolated && settings.rastroScanWrites === true,
-    scanCloud: isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true };
+    scanCloud: isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true,
+    labelPilot: isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true && settings.rastroLabelPilot === true };
 }
 
 export async function loadContext(client, session, signal, organizationId) {

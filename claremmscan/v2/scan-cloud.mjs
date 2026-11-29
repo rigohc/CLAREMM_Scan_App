@@ -85,6 +85,11 @@ export function scanCloudSource(client, context) {
       if (branch && branch !== 'all') request = request.eq('branch_id', branch);
       return unpack(await request.abortSignal(signal)).map(row => serverShape('captures', row));
     },
+    async photoForTrace(id, signal) {
+      const rows = unpack(await table('photos').eq('id', id).limit(1).abortSignal(signal));
+      const record = rows[0];
+      return record?.backed_at && !record.retired_at ? this.download(serverShape('photos', record), signal) : null;
+    },
     async byMovement(id, signal) {
       const rows = unpack(await table('captures').eq('movement_id', id).limit(1).abortSignal(signal));
       return rows[0] || null;

@@ -122,6 +122,33 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       return request(query.order(column, { ascending }).order('id', { ascending }).limit(limit), signal);
     },
 
+    async labelFacts(ids, signal) {
+      const fetchGroups = async (values, load) => {
+        const groups = Array.from({ length: Math.ceil(values.length / 60) }, (_, page) => values.slice(page * 60, page * 60 + 60));
+        const result = [];
+        for (let index = 0; index < groups.length; index += 4) {
+          signal?.throwIfAborted();
+          const batch = await Promise.all(groups.slice(index, index + 4).map(load));
+          result.push(...batch.flat());
+        }
+        return result;
+      };
+      const records = await fetchGroups(ids, group => request(
+        products('id,estilo,color,marca,linea,corrida,precio,codigo_barras').in('id', group), signal));
+      const styles = [...new Set(records.map(row => runStyleKey(row.estilo)))];
+      const rows = await fetchGroups(styles, group => request(client.from('estilo_corridas')
+        .select('estilo_key,corridas!inner(linea,talla_inicial,talla_final,incremento)')
+        .eq('organization_id', organization).eq('corridas.organization_id', organization).eq('corridas.activa', true)
+        .in('estilo_key', group), signal));
+      const runs = new Map();
+      for (const row of rows) {
+        const current = runs.get(row.estilo_key) || [];
+        current.push(row.corridas);
+        runs.set(row.estilo_key, current);
+      }
+      return new Map(records.map(row => [row.id, { ...row, runs: runs.get(runStyleKey(row.estilo)) || [] }]));
+    },
+
     async captureLookup(style, keys, signal) {
       const base = products(BASE_COLUMNS);
       const query = normalizedKeys ? base.eq('rastro_inventory_style', style) : base.in('estilo', keys);
@@ -391,6 +418,11 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
           capped, suggestions,
         };
       }, signal);
+    },
+    labelFacts(ids, signal) {
+      revision();
+      if (!online()) return Promise.reject(inventoryError('offline', 'Conéctate para revisar las fichas del recorrido.'));
+      return ids.length ? source.labelFacts([...new Set(ids)], signal) : Promise.resolve(new Map());
     },
     captureLookup(value, signal) {
       const style = styleKey(value);
