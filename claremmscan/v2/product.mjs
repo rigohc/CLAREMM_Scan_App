@@ -32,20 +32,29 @@ function imagePath(presentation) {
 function ProductPhoto({ product, path, repository, signal, className = '' }) {
   const element = h('div', { class: 'product-photo ' + className, role: 'img', 'aria-label': path ? 'Cargando fotografía' : 'Sin fotografía' },
     Icon('box', 24));
-  if (path) void repository.photo(path, signal).then(url => {
-    if (!signal?.aborted) {
+  let expiration;
+  const unavailable = () => {
+    element.setAttribute('aria-label', 'Fotografía no disponible');
+    element.setAttribute('role', 'img');
+    element.replaceChildren(Icon('box', 24));
+  };
+  signal.addEventListener('abort', () => { clearTimeout(expiration); unavailable(); }, { once: true });
+  const load = () => void repository.photo(path, signal).then(({ url, expiresAt }) => {
+    if (!signal.aborted && expiresAt > Date.now()) {
       const img = h('img', { src: url, alt: product.estilo + ' ' + product.color });
-      img.addEventListener('error', () => {
-        element.setAttribute('aria-label', 'Fotografía no disponible');
-        element.replaceChildren(Icon('box', 24));
-      }, { once: true });
+      img.addEventListener('error', unavailable, { once: true });
       element.removeAttribute('aria-label');
       element.removeAttribute('role');
       element.replaceChildren(img);
-    }
+      expiration = setTimeout(() => {
+        unavailable();
+        if (!signal.aborted && element.isConnected && document.visibilityState === 'visible') load();
+      }, expiresAt - Date.now());
+    } else unavailable();
   }).catch(() => {
-    if (!signal?.aborted) element.setAttribute('aria-label', 'Fotografía no disponible');
+    if (!signal.aborted) unavailable();
   });
+  if (path) load();
   return element;
 }
 
@@ -109,13 +118,31 @@ function fieldList(entries) {
     h('div', {}, h('dt', {}, label), h('dd', {}, value || '—'))));
 }
 
+const editScopes = {
+  price: 'Estilo y corrida', image: 'Estilo y color', style: 'Estilo maestro', fields: 'Ficha física de origen',
+};
+
+function changePreview(intent) {
+  const labels = { ...EDIT_FIELDS, precio: 'Precio', imagen: 'Imagen', estilo: 'Estilo' };
+  const display = (field, value) => field === 'precio' ? formatPrice(value) : value || '—';
+  return h('div', { class: 'product-change-list' }, intent.records.map(record => h('section', {},
+    h('h3', {}, [record.estilo, record.color, record.corrida].filter(Boolean).join(' · ')),
+    h('small', {}, 'ID de ficha ' + record.id),
+    DataTable({ label: 'Cambios de ' + record.id, columns: [
+      { key: 'field', label: 'Atributo' }, { key: 'before', label: 'Valor anterior' }, { key: 'after', label: 'Valor nuevo' },
+    ], rows: Object.entries(record.previous).map(([field, value]) => ({
+      field: labels[field], before: display(field, value),
+      after: intent.kind === 'image' ? intent.imageName + ' (' + intent.value.size + ' bytes)' :
+        display(field, intent.kind === 'fields' ? intent.value[field] : intent.value),
+    })) }))));
+}
+
 export function ProductEditor({ kind, presentation, repository, detail, onSaved }) {
   const product = presentation.product;
   const blank = Object.fromEntries(Object.keys(EDIT_FIELDS).map(key => [key, product[key] || '']));
   let value = kind === 'fields' ? blank : kind === 'price' ? String(presentation.price ?? '') : kind === 'style' ? product.estilo : null;
   let reason = '';
   let pending;
-  let previousDraft;
   const message = h('p', { role: 'alert', class: 'product-edit-message' });
   const fields = kind === 'fields'
     ? Object.entries(EDIT_FIELDS).map(([field, label]) => Input({ id: 'edit-' + field, label, value: blank[field],
@@ -129,13 +156,13 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved 
     try {
       message.textContent = '';
       const draft = kind === 'fields' ? Object.fromEntries(Object.entries(value).filter(([key, item]) => item !== blank[key])) : value;
-      if (!pending || previousDraft !== draft && kind === 'fields') pending = repository.preview({ kind, value: draft, reason, productId: product.id }, detail);
+      if (!pending) pending = repository.preview({ kind, value: draft, reason, productId: product.id }, detail);
       const intent = pending;
-      previousDraft = draft;
-      const scope = [...new Set(intent.records.map(row => [row.color, row.corrida].filter(Boolean).join(' · ')))].join(', ');
       ConfirmDialog({ title: 'Confirmar cambio',
-        description: intent.records.length + (intent.records.length === 1 ? ' ficha en el alcance. ' : ' fichas en el alcance. ') + scope +
-          (intent.overwrite ? '. Se reemplazará el valor existente.' : '.'), confirmLabel: 'Guardar cambio', onConfirm: async () => {
+        description: editScopes[intent.kind] + ' · ' + intent.records.length +
+          (intent.records.length === 1 ? ' ficha en el alcance.' : ' fichas en el alcance.') +
+          (intent.overwrite ? ' Se reemplazará el valor existente.' : ''),
+        content: changePreview(intent), confirmLabel: 'Guardar cambio', onConfirm: async () => {
           review.disabled = true;
           message.textContent = 'Guardando y esperando confirmación…';
           try {
@@ -221,6 +248,8 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
   let tab = 'stock';
   let paintRequest;
   let readRequest;
+  let page = 0;
+  const cursors = [null];
 
   const abortChild = () => paintRequest?.abort();
   signal.addEventListener('abort', abortChild, { once: true });
@@ -235,10 +264,18 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     const focal = document.activeElement?.id;
     const branches = context.branches.filter(item => selectedBranch === 'all' || item.id === selectedBranch);
     const canEdit = repository.editable && isOnline();
-    const edit = kind => () => ProductEditor({ kind, presentation, repository, detail, onSaved: () => {
-      notifyChange?.();
-      read();
-    } });
+    const edit = kind => async () => {
+      try {
+        const editableDetail = kind === 'fields' ? detail : await repository.editScope(detail, paintSignal);
+        if (paintSignal.aborted) return;
+        ProductEditor({ kind, presentation, repository, detail: editableDetail, onSaved: () => {
+          notifyChange?.();
+          read();
+        } });
+      } catch (error) {
+        if (!paintSignal.aborted) Toast({ tone: 'error', message: error.message });
+      }
+    };
     const panels = {
       stock: () => ProductSizeMatrix({ presentation, branches }),
       general: () => h('section', { class: 'product-tab-content' },
@@ -263,6 +300,14 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
         : { label: 'Volver al inventario', href: '#/inventario', kind: 'quiet', icon: 'box' }),
       !repository.editable && StatusBadge({ label: 'Solo consulta', tone: 'neutral', dot: false })),
       ProductSummary({ presentation, repository, signal: paintSignal, quick }),
+      detail.complete === false && h('div', { class: 'inventory-pages' },
+        h('span', {}, 'Fichas físicas · Página ' + (page + 1) + '. Los saldos corresponden a esta página.'),
+        h('div', {},
+          Button({ label: 'Anterior', disabled: page === 0, onClick: () => turnPage(page - 1) }),
+          Button({ label: 'Siguiente', disabled: !detail.next, onClick: () => {
+            cursors[page + 1] = detail.next;
+            turnPage(page + 1);
+          } }))),
       h('div', { class: 'product-selectors' },
         ProductVariantSelector({ detail, current: selectedColor, onChange: value => { selectedColor = value; paint(); } }),
         ProductRunSelector({ runs: presentation.runs, current: run, onChange: value => { selectedRun = value; paint(); } }),
@@ -281,13 +326,20 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     }
   }
 
+  function turnPage(next) {
+    page = next;
+    selectedColor = '';
+    selectedRun = '';
+    read();
+  }
+
   function read() {
     readRequest?.abort();
     readRequest = new AbortController();
     const current = AbortSignal.any([signal, readRequest.signal]);
     if (current.aborted) return;
     root.replaceChildren(h('div', { class: 'inventory-loading', role: 'status' }, Skeleton(), 'Abriendo ficha…'));
-    void repository.detail(id, current).then(result => {
+    void repository.detail(id, current, cursors[page]).then(result => {
       if (current.aborted) return;
       detail = result;
       if (!detail || !detail.products.length) {
@@ -295,7 +347,9 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
           actions: [Button({ label: 'Volver al inventario', href: '#/inventario' })] }));
         return;
       }
-      if (!selectedColor) selectedColor = colorKey((detail.products.find(product => product.id === id) || detail.products[0]).color);
+      if (!detail.products.some(product => colorKey(product.color) === selectedColor)) {
+        selectedColor = colorKey((detail.products.find(product => product.id === id) || detail.products[0]).color);
+      }
       paint();
     }).catch(error => {
       if (!current.aborted) root.replaceChildren(ErrorState({ title: 'No se pudo abrir la ficha', description: error.message, retry: read }));

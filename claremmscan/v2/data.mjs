@@ -175,8 +175,10 @@ export async function connect() {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
   });
   const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
-  const catalogWrites = settings.rastroCatalogWrites === true && loopback(location.hostname) && loopback(new URL(settings.url).hostname);
-  return { client, catalogWrites };
+  const isolated = loopback(location.hostname) && loopback(new URL(settings.url).hostname);
+  const catalogWrites = settings.rastroCatalogWrites === true && isolated;
+  const normalizedKeys = isolated && (catalogWrites || settings.rastroInventoryKeys === true);
+  return { client, catalogWrites, normalizedKeys };
 }
 
 export async function loadContext(client, session, signal) {

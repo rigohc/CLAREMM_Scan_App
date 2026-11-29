@@ -204,8 +204,8 @@ export function Dialog({ title, content, actions = [], drawer = false }) {
 let dialogCount = 0;
 export const Drawer = options => Dialog({ ...options, drawer: true });
 
-export function ConfirmDialog({ title, description, confirmLabel, onConfirm, destructive }) {
-  const dialog = Dialog({ title, content: h('p', {}, description), actions: [
+export function ConfirmDialog({ title, description, content, confirmLabel, onConfirm, destructive }) {
+  const dialog = Dialog({ title, content: [h('p', {}, description), content], actions: [
     Button({ label: 'Cancelar', onClick: () => dialog.close('cancel') }),
     Button({ label: confirmLabel, kind: destructive ? 'danger' : 'primary', onClick: () => {
       dialog.close('confirm');

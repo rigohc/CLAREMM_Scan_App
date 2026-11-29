@@ -1,6 +1,6 @@
 import {
-  EDIT_FIELDS, LOADED_SAZ, PAGE_SIZE, PENDING_SAZ, colorKey, fieldsForQuery, listItem, lookup, normalizeFilters,
-  runStyleKey, sizeKey, styleKey, legacyRunKey,
+  DETAIL_PAGE_SIZE, EDIT_FIELDS, LOADED_SAZ, MAX_EDIT_RECORDS, MAX_RESULTS, PAGE_SIZE, PENDING_SAZ, colorKey, fieldsForQuery,
+  identitySpellings, listItem, lookup, normalizeFilters, runStyleKey, sizeKey, styleKey, legacyRunKey,
 } from './inventory-domain.mjs';
 
 const BASE_COLUMNS = 'id,estilo,color,marca,linea,sublinea,corrida,precio,estado,source_system,imagen,codigo_barras,updated_at';
@@ -22,13 +22,23 @@ const sizeSpellings = size => {
   return [...new Set([String(number), size, size + '0', size.replace('.', ','), (size + '0').replace('.', ',')])];
 };
 export const productHref = id => '#/inventario/' + encodeURIComponent(id);
+export const PHOTO_URL_SECONDS = 120;
+export const PHOTO_CACHE_MS = (PHOTO_URL_SECONDS - 15) * 1000;
 
-function applyText(builder, spec) {
+function afterCursor(query, column, direction, cursor) {
+  if (!cursor) return query;
+  const op = direction === 'asc' ? 'gt' : 'lt';
+  return query.or(column + '.' + op + '.' + q(cursor.value) + ',and(' +
+    column + '.eq.' + q(cursor.value) + ',id.' + op + '.' + q(cursor.id) + ')');
+}
+
+function applyText(builder, spec, normalizedKeys) {
   if (spec.mode === 'browse') return builder;
   const terms = spec.terms.slice(0, 8);
   const first = [];
-  if (spec.keys.length) first.push('estilo.in.(' + spec.keys.map(q).join(',') + ')');
   const raw = spec.rawTerms[0];
+  if (normalizedKeys) first.push('rastro_inventory_style.eq.' + q(styleKey(raw)));
+  else if (spec.keys.length) first.push('estilo.in.(' + spec.keys.map(q).join(',') + ')');
   first.push('codigo_barras.eq.' + q(raw));
   if (spec.allowPrefix) first.push('estilo.ilike.' + q(like(raw)));
   const textGroup = (term, index) => {
@@ -65,7 +75,7 @@ async function request(builder, signal) {
   return data || [];
 }
 
-export function supabaseInventorySource(client, context) {
+export function supabaseInventorySource(client, context, { normalizedKeys = false } = {}) {
   const organization = context.organization.id;
   const branches = context.branches.map(branch => branch.id);
   const products = columns => client.from('products').select(columns).eq('organization_id', organization).eq('activo', true);
@@ -73,6 +83,9 @@ export function supabaseInventorySource(client, context) {
     const field = prefix ? prefix + '.branch_id' : 'branch_id';
     return branch === 'all' ? query.in(field, branches) : query.eq(field, branch);
   };
+  const sizeFilter = (query, alias, size) => normalizedKeys
+    ? query.eq(alias + '.rastro_inventory_size', size)
+    : query.in(alias + '.size', sizeSpellings(size));
 
   return {
     async list({ filters, spec, branch, cursor, limit }, signal) {
@@ -80,44 +93,53 @@ export function supabaseInventorySource(client, context) {
       const size = sizeKey(filters.size);
       const embeds = [BASE_COLUMNS, REGISTRY, LEVELS];
       if (size || hasBranch) embeds.push('matched:product_variants!inner(id' + (hasBranch ? ',present:inventory_levels!inner(branch_id)' : '') + ')');
-      if (spec.globalSize) embeds.push('global_size:product_variants()');
+      if (spec.globalSize) {
+        embeds.push(hasBranch ? 'global_size:product_variants(present:inventory_levels!inner())' : 'global_size:product_variants()');
+      }
       let query = scope(products(embeds.join(',')), branch).eq('registry.organization_id', organization);
       if (hasBranch) query = query.eq('matched.present.branch_id', branch).gt('matched.present.quantity', 0);
-      if (size) query = query.in('matched.size', sizeSpellings(size));
-      if (spec.globalSize) query = query.in('global_size.size', sizeSpellings(spec.globalSize));
-      for (const field of ['marca', 'sublinea']) {
-        if (filters[field]) query = query.ilike(field, like(filters[field]));
+      if (size) query = sizeFilter(query, 'matched', size);
+      if (spec.globalSize) {
+        query = sizeFilter(query, 'global_size', spec.globalSize);
+        if (hasBranch) query = query.eq('global_size.present.branch_id', branch).gt('global_size.present.quantity', 0);
       }
+      if (filters.marca) query = filters.brandExact && normalizedKeys
+        ? query.eq('rastro_inventory_brand', search().normalize(filters.marca))
+        : query.ilike('marca', filters.brandExact ? like(filters.marca).slice(0, -1) : like(filters.marca));
+      if (filters.sublinea) query = query.ilike('sublinea', like(filters.sublinea));
       if (filters.linea) {
         const lines = [...new Set([filters.linea, globalThis.ClaremmCorridas.normalizeLine(filters.linea)])];
         query = query.or(lines.map(value => 'linea.ilike.' + q(like(value))).join(','));
       }
       if (filters.color) {
-        query = query.or(colorSpellings(filters.color).map(value => 'color.ilike.' + q(value)).join(','));
+        query = normalizedKeys ? query.eq('rastro_inventory_color', filters.color) :
+          query.or(colorSpellings(filters.color).map(value => 'color.ilike.' + q(value)).join(','));
       }
-      query = applySaz(applyText(query, spec), filters.saz);
+      query = applySaz(applyText(query, spec, normalizedKeys), filters.saz);
       const [column, direction] = filters.order.split(':');
       const ascending = direction === 'asc';
-      const operator = ascending ? 'gt' : 'lt';
-      if (cursor) query = query.or(column + '.' + operator + '.' + q(cursor.value) + ',and(' + column + '.eq.' + q(cursor.value) + ',id.' + operator + '.' + q(cursor.id) + ')');
+      query = afterCursor(query, column, direction, cursor);
       return request(query.order(column, { ascending }).order('id', { ascending }).limit(limit), signal);
     },
 
-    async detail(id, signal) {
+    async detail(id, signal, cursor = null) {
       const [anchor] = await request(products(BASE_COLUMNS).eq('id', id).limit(1), signal);
       if (!anchor) return null;
-      const keys = search().estiloKeys(anchor.estilo);
+      const keys = [...new Set([anchor.estilo, ...identitySpellings(anchor.estilo)])];
+      const group = products([BASE_COLUMNS, DETAILS, REGISTRY, LEVELS].join(','));
+      const query = scope(normalizedKeys ? group.eq('rastro_inventory_style', styleKey(anchor.estilo)) : group.in('estilo', keys), 'all')
+        .eq('registry.organization_id', organization).order('color').order('id').limit(DETAIL_PAGE_SIZE + 1);
       const [rows, links] = await Promise.all([
-        request(scope(products([BASE_COLUMNS, DETAILS, REGISTRY, LEVELS].join(',')).in('estilo', keys), 'all')
-          .eq('registry.organization_id', organization).order('color').order('id').limit(121), signal),
+        request(afterCursor(query, 'color', 'asc', cursor), signal),
         request(client.from('estilo_corridas').select('orden,corridas!inner(id,linea,talla_inicial,talla_final,incremento)')
           .eq('organization_id', organization).eq('estilo_key', runStyleKey(anchor.estilo))
           .eq('corridas.organization_id', organization).eq('corridas.activa', true).order('orden').order('corrida_id'), signal),
       ]);
-      if (rows.length > 120) throw Error('El estilo tiene demasiadas fichas físicas para abrirlo en una sola consulta.');
+      const last = rows[DETAIL_PAGE_SIZE - 1];
+      const next = rows.length > DETAIL_PAGE_SIZE ? { value: last.color, id: last.id } : null;
       return {
-        id, estilo: anchor.estilo, products: rows.filter(row => row.id === id || styleKey(row.estilo) === styleKey(anchor.estilo)),
-        runs: links.map(link => link.corridas),
+        id, estilo: anchor.estilo, products: rows.slice(0, DETAIL_PAGE_SIZE),
+        runs: links.map(link => link.corridas), next, complete: !cursor && !next,
       };
     },
 
@@ -133,7 +155,7 @@ export function supabaseInventorySource(client, context) {
 
     async photo(path) {
       if (!path.startsWith(organization + '/products/')) throw Error('La foto no pertenece a esta empresa.');
-      const { data, error } = await client.storage.from('product-images').createSignedUrl(path, 120);
+      const { data, error } = await client.storage.from('product-images').createSignedUrl(path, PHOTO_URL_SECONDS);
       if (error || !data?.signedUrl) throw Error('No se pudo abrir la foto.');
       return data.signedUrl;
     },
@@ -146,8 +168,8 @@ function inventoryError(code, message) {
 
 export function rpcCatalogWriter(client) {
   return {
-    async commit(intent, context) {
-      const { imageName, ...command } = intent;
+    async commit(intent, context, guard = () => {}) {
+      const { imageName, records, ...command } = intent;
       const organization = context.organization.id;
       if (command.kind === 'image') {
         const file = command.value;
@@ -162,12 +184,16 @@ export function rpcCatalogWriter(client) {
         const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
         const digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
         const path = organization + '/products/rastro/' + command.eventId + '/' + digest + '/' + imageName;
+        guard();
         const { error } = await client.storage.from('product-images').upload(path, file, { upsert: false, contentType: 'image/png' });
-        if (error && !['409', 'Duplicate', 'ResourceAlreadyExists'].includes(String(error.statusCode || error.code))) throw error;
+        if (error && !['409', 'Duplicate', 'ResourceAlreadyExists'].includes(String(error.statusCode || error.code))) {
+          throw inventoryError('upload', error.message || 'No se pudo preparar la fotografía.');
+        }
         command.value = path;
       }
+      guard();
       const { data, error } = await client.rpc('rastro_apply_catalog_command', {
-        p_organization: organization, p_intent: { ...command, confirmed: true },
+        p_organization: organization, p_intent: { ...command, confirmed: true, records: records.map(({ id, revision }) => ({ id, revision })) },
       });
       if (error) {
         const code = ({ '23505': 'duplicate', '40001': 'conflict', '42501': 'permission', '22023': 'validation' })[error.code] || 'save';
@@ -179,6 +205,9 @@ export function rpcCatalogWriter(client) {
 }
 
 export function catalogIntent(command, detail) {
+  if (detail.complete === false && command.kind !== 'fields') {
+    throw inventoryError('scope', 'La edición requiere consultar el alcance completo del estilo.');
+  }
   const product = detail.products.find(row => row.id === command.productId);
   if (!product) throw inventoryError('not_found', 'La ficha dejó de estar disponible.');
   const reason = String(command.reason || '').trim();
@@ -222,20 +251,24 @@ export function catalogIntent(command, detail) {
     event = 'CatalogProductUpdated';
   } else if (kind === 'fields') {
     const fields = Object.entries(input || {});
-    if (!fields.length || fields.some(([key, entry]) => !(key in EDIT_FIELDS) || typeof entry !== 'string' || entry.length > 160)) {
+    if (!fields.length || fields.some(([key, entry]) => !Object.hasOwn(EDIT_FIELDS, key) || typeof entry !== 'string' || entry.length > 160)) {
       throw inventoryError('validation', 'Revisa los campos que deseas guardar.');
     }
     value = Object.fromEntries(fields.map(([key, entry]) => [key, entry.trim()]));
     rows = [product];
     event = 'CatalogProductUpdated';
   } else throw inventoryError('validation', 'Operación de catálogo desconocida.');
+  const changedFields = kind === 'fields' ? Object.keys(value) : [{ price: 'precio', image: 'imagen', style: 'estilo' }[kind]];
   return {
     kind, event, value, reason, productId: product.id, style: detail.estilo, imageName,
-    overwrite, records: rows.map(({ id, updated_at: revision, color, corrida }) => ({ id, revision, color, corrida })),
+    overwrite, records: rows.map(row => ({
+      id: row.id, revision: row.updated_at, estilo: row.estilo, color: row.color, corrida: row.corrida,
+      previous: Object.fromEntries(changedFields.map(field => [field, row[field] ?? ''])),
+    })),
   };
 }
 
-export function createInventoryRepository({ source, context, isOnline, writer, onChange = () => {} }) {
+export function createInventoryRepository({ source, context, isOnline, writer, onChange = () => {}, now = Date.now }) {
   const cache = new Map();
   const reads = new Map();
   const writes = new Map();
@@ -252,22 +285,27 @@ export function createInventoryRepository({ source, context, isOnline, writer, o
     else for (const entry of cache.values()) entry.at = 0;
   }
 
-  function get(key, fetch, signal) {
+  function get(key, fetch, signal, maxAge = Infinity) {
     revision();
     if (signal?.aborted) return Promise.reject(signal.reason);
-    const saved = cache.get(key);
+    let saved = cache.get(key);
+    if (saved && now() >= saved.expiresAt) {
+      cache.delete(key);
+      saved = undefined;
+    }
     if (!online()) return saved ? Promise.resolve(saved.value) : Promise.reject(inventoryError('offline', 'Sin conexión. Esta consulta aún no se ha abierto en la sesión.'));
-    if (saved && Date.now() - saved.at < retention) return Promise.resolve(saved.value);
+    if (saved && now() - saved.at < retention) return Promise.resolve(saved.value);
     let pending = reads.get(key);
     if (!pending) {
       const controller = new AbortController();
+      const expiresAt = now() + maxAge;
       pending = { controller, consumers: 0 };
       pending.task = Promise.resolve().then(() => {
         controller.signal.throwIfAborted();
         return fetch(controller.signal);
       }).then(value => {
         controller.signal.throwIfAborted();
-        cache.set(key, { value, at: Date.now() });
+        cache.set(key, { value, at: now(), expiresAt });
         if (cache.size > 32) cache.delete(cache.keys().next().value);
         return value;
       }).finally(() => { if (reads.get(key) === pending) reads.delete(key); });
@@ -297,44 +335,77 @@ export function createInventoryRepository({ source, context, isOnline, writer, o
     });
   }
 
-  const safeBranch = requested => requested === 'all' || context.branches.some(branch => branch.id === requested) ? requested : 'all';
+  const safeBranch = (requested = 'all') => requested === 'all' || context.branches.some(branch => branch.id === requested) ? requested : null;
+  const deniedBranch = () => Promise.reject(inventoryError('branch', 'La sucursal seleccionada no está disponible en esta sesión.'));
+  const detailPage = (id, signal, cursor = null) =>
+    get(JSON.stringify(['detail', id, cursor]), abort => source.detail(id, abort, cursor), signal);
 
   return {
     editable,
     invalidate,
     close() { closed = true; invalidate(true); writes.clear(); },
     list(options, signal) {
-      const { cursor = null, count = 0 } = options;
+      const { cursor = null, count = 0, mode = 'catalog' } = options;
       const filters = normalizeFilters(options.filters);
       const spec = fieldsForQuery(filters.query);
       const branch = safeBranch(options.branch);
+      if (!branch) return deniedBranch();
       if (spec.wait) return Promise.resolve({ rows: [], wait: spec.message });
       if (filters.size && !sizeKey(filters.size)) return Promise.resolve({ rows: [], wait: 'Escribe una talla entera o media válida.' });
-      const remaining = Math.min(PAGE_SIZE, spec.cap - count);
+      const suggestions = mode === 'suggestions' && spec.mode !== 'browse';
+      const cap = suggestions ? MAX_RESULTS : Infinity;
+      const remaining = Math.min(PAGE_SIZE, cap - count);
       if (remaining <= 0) return Promise.resolve({ rows: [], next: null });
-      const limit = remaining + (count + remaining < spec.cap ? 1 : 0);
-      return get(JSON.stringify(['list', filters, branch, cursor, count]), async abort => {
+      const limit = remaining + 1;
+      return get(JSON.stringify(['list', filters, branch, cursor, count, mode]), async abort => {
         const branches = context.branches.filter(entry => branch === 'all' || entry.id === branch);
         if (!branches.length) return { rows: [], next: null, capped: false };
         const data = await source.list({ filters, spec, branch, cursor, limit }, abort);
         const page = data.slice(0, remaining);
         const last = page.at(-1);
-        const next = data.length > remaining ? { id: last.id, value: last[filters.order.split(':')[0]] } : null;
+        const more = data.length > remaining;
+        const capped = more && count + remaining >= cap;
+        const next = more && !capped ? { id: last.id, value: last[filters.order.split(':')[0]] } : null;
         return {
           rows: page.map(row => listItem(row, branches)), next,
-          capped: Number.isFinite(spec.cap) && count + page.length >= spec.cap,
+          capped, suggestions,
         };
       }, signal);
     },
-    detail(id, signal) {
-      return get(JSON.stringify(['detail', id]), abort => source.detail(id, abort), signal);
+    detail: detailPage,
+    async editScope(detail, signal) {
+      revision();
+      if (!editable) throw inventoryError('permission', 'La sesión solo puede consultar el catálogo.');
+      if (detail.complete !== false) return detail;
+      const first = await detailPage(detail.id, signal);
+      if (!first) throw inventoryError('not_found', 'La ficha dejó de estar disponible.');
+      const products = [...first.products];
+      let next = first.next;
+      while (next && products.length < MAX_EDIT_RECORDS) {
+        const following = await detailPage(detail.id, signal, next);
+        if (!following) throw inventoryError('scope', 'El alcance cambió. Vuelve a abrir la ficha.');
+        products.push(...following.products);
+        next = following.next;
+      }
+      if (next || products.length > MAX_EDIT_RECORDS) {
+        throw inventoryError('scope', 'El estilo supera 120 fichas físicas. Requiere revisión para editar el grupo.');
+      }
+      if (new Set(products.map(row => row.id)).size !== products.length) {
+        throw inventoryError('scope', 'El alcance cambió. Vuelve a abrir la ficha.');
+      }
+      return { ...first, products, next: null, complete: true };
     },
     history(ids, branch, signal) {
+      const selected = safeBranch(branch);
+      if (!selected) return deniedBranch();
       if (!ids.length) return Promise.resolve([]);
-      return get(JSON.stringify(['history', ids, safeBranch(branch)]), abort => source.history(ids, safeBranch(branch), abort), signal);
+      return get(JSON.stringify(['history', ids, selected]), abort => source.history(ids, selected, abort), signal);
     },
     photo(path, signal) {
-      return get(JSON.stringify(['photo', path]), abort => source.photo(path, abort), signal);
+      return get(JSON.stringify(['photo', path]), async abort => {
+        const expiresAt = now() + PHOTO_CACHE_MS;
+        return { url: await source.photo(path, abort), expiresAt };
+      }, signal, PHOTO_CACHE_MS);
     },
     preview(command, detail) {
       revision();
@@ -346,9 +417,12 @@ export function createInventoryRepository({ source, context, isOnline, writer, o
       if (!editable || !online()) return Promise.reject(inventoryError('permission', 'La edición requiere permisos y conexión.'));
       if (!confirmed) return Promise.reject(inventoryError('confirmation', 'Confirma el alcance antes de guardar.'));
       if (writes.has(intent.eventId)) return writes.get(intent.eventId);
-      const promise = Promise.resolve().then(() => writer.commit(intent, context)).then(receipt => {
+      const promise = Promise.resolve().then(() => {
         revision();
-        if (receipt?.eventId !== intent.eventId || receipt.event !== intent.event || receipt.updated < 1) {
+        return writer.commit(intent, context, revision);
+      }).then(receipt => {
+        revision();
+        if (receipt?.eventId !== intent.eventId || receipt.event !== intent.event || receipt.updated !== intent.records.length) {
           throw inventoryError('receipt', 'El servidor no confirmó el cambio. Vuelve a consultar e intenta con la misma operación.');
         }
         invalidate(true);

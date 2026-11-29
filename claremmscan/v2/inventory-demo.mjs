@@ -1,4 +1,4 @@
-import { colorKey, integrationStatus, sizeKey, styleKey } from './inventory-domain.mjs';
+import { DETAIL_PAGE_SIZE, colorKey, integrationStatus, sizeKey, styleKey } from './inventory-domain.mjs';
 
 const branchIds = ['demo-jrz', 'demo-nl'];
 const brands = ['FLEXI', 'PIRMA', 'COQUETA', 'COSHI-COSHI', 'MIRLO', 'RIK-LAND'];
@@ -101,7 +101,8 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
       const accepts = row => {
         if (cursor && (compare(row[column], cursor.value) || compare(row.id, cursor.id)) * direction <= 0) return false;
         const variants = row.variants;
-        const matchesSize = value => variants.some(variant => sizeKey(variant.size) === value);
+        const matchesBranch = variant => branch === 'all' || variant.levels.some(level => level.branch_id === branch && level.quantity > 0);
+        const matchesSize = value => variants.some(variant => sizeKey(variant.size) === value && matchesBranch(variant));
         if (spec.mode !== 'browse') {
           const code = row.codigo_barras === spec.rawTerms[0];
           const text = spec.mode === 'text' && (spec.globalSize ? matchesSize(spec.globalSize) : match(row, first, true));
@@ -110,11 +111,12 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
           if (!(code || styleMatch || text) || !tail.every(term => match(row, term, false))) return false;
         }
         if (filters.color && colorKey(row.color) !== filters.color) return false;
+        if (filters.marca && filters.brandExact && normalized(row.marca) !== normalized(filters.marca)) return false;
         if (['marca', 'linea', 'sublinea'].some(field => filters[field] && !normalized(row[field]).startsWith(normalized(filters[field])))) return false;
         if (filters.saz !== 'all' && integrationStatus(row).key !== filters.saz) return false;
         if ((filters.size || branch !== 'all') && !variants.some(variant =>
           (!filters.size || sizeKey(variant.size) === sizeKey(filters.size)) &&
-          (branch === 'all' || variant.levels.some(level => level.branch_id === branch && level.quantity > 0)))) return false;
+          matchesBranch(variant))) return false;
         return true;
       };
       const filtered = [];
@@ -125,13 +127,17 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
       signal?.throwIfAborted();
       return filtered;
     },
-    async detail(id, signal) {
+    async detail(id, signal, cursor) {
       index();
       signal?.throwIfAborted();
       const row = byId.get(id);
       if (!row) return null;
       const style = styleKey(row.estilo);
-      return { id, estilo: row.estilo, products: byStyle.get(style), runs: runs.get(style) || [] };
+      const rows = byStyle.get(style).slice().sort((a, b) => compare(a.color, b.color) || compare(a.id, b.id))
+        .filter(product => !cursor || (compare(product.color, cursor.value) || compare(product.id, cursor.id)) > 0);
+      const last = rows[DETAIL_PAGE_SIZE - 1];
+      const next = rows.length > DETAIL_PAGE_SIZE ? { value: last.color, id: last.id } : null;
+      return { id, estilo: row.estilo, products: rows.slice(0, DETAIL_PAGE_SIZE), runs: runs.get(style) || [], next, complete: !cursor && !next };
     },
     async history(ids, branch) {
       return movements.filter(row => ids.includes(row.product_variants.product_id) && (branch === 'all' || branch === row.branch_id)).slice(0, 20);

@@ -1,5 +1,7 @@
 # Rastro V2 · Inventario y ficha de producto
 
+La [Fase 3.1](INVENTORY_HARDENING.md) amplía este contrato con paginación completa, identidades compartidas, confirmación por ficha, controles de caché y pruebas concurrentes. Las mediciones de este documento son la línea base histórica de la Fase 3.
+
 ## Auditoría previa
 
 La revisión usa los contratos SQL y JavaScript del repositorio. El esquema y los datos desplegados en producción requieren una comprobación autorizada aparte.
@@ -34,7 +36,7 @@ La búsqueda vigente aplica `ClaremmInventorySearch.plan`, usa una lista acotada
 ## Implementación
 
 - `inventory-domain.mjs` reutiliza el plan de búsqueda, las llaves de tallas y colores y el validador de corridas existentes. La proyección de la matriz asigna cada talla a una sola corrida dentro de un color. Prefiere la ficha física de esa corrida y después el orden oficial. Las tallas compartidas con datos ambiguos y las tallas fuera de rango aparecen en la sección de verificación.
-- `inventory-repository.mjs` consulta Supabase con RLS. Obtiene 20 filas por página y una fila de anticipación para saber si hay otra página. El cursor combina el campo de orden y el UUID. El tope de búsqueda sigue en 40 coincidencias. `00` espera sin solicitudes y `000034` usa las equivalencias exactas. Barra de códigos busca por igualdad. El filtro talla + sucursal se aplica sobre la misma variante.
+- `inventory-repository.mjs` consulta Supabase con RLS. Obtiene 20 filas por página y una fila de anticipación para saber si hay otra página. El cursor combina el campo de orden y el UUID. Desde la Fase 3.1, las sugerencias llegan a 40 coincidencias y la búsqueda completa tiene paginación por cursor. `00` espera sin solicitudes y `000034` usa las equivalencias exactas. Barra de códigos busca por igualdad. El filtro talla + sucursal se aplica sobre la misma variante.
 - Las consultas usan caché en memoria por sesión, empresa, selección y parámetros. Se comparten las solicitudes en curso. Una tecla nueva cancela la consulta que dejó de usarse. Al reconectar se revalidan los resultados. Cerrar sesión retira la ficha, el contenido firmado y las consultas de esa cuenta.
 - `inventory.mjs` conserva filtros y página al regresar de una ficha. Tabla y tarjetas usan la misma proyección. El listado muestra el saldo dentro del rango escalar de la ficha si es válido e indica los pares fuera de él. La ficha relaciona este rango histórico con las corridas canónicas.
 - `product.mjs` implementa `ProductDetail`, `ProductSummary`, `ProductEditor`, `ProductVariantSelector`, `ProductRunSelector`, `ProductSizeMatrix`, `BranchStockSummary`, `ProductImageManager`, `ProductHistory` y `ProductIntegrationStatus`. Reutiliza Button, Drawer, DataTable, Select, BranchSelector, Tabs, ConfirmDialog, StatusBadge, Skeleton, EmptyState, ErrorState y Toast del App Shell.

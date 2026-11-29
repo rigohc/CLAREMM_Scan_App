@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { buildSizeMatrix, productPresentation } from '../v2/inventory-domain.mjs';
 import { demoProducts, memoryInventorySource } from '../v2/inventory-demo.mjs';
-import { createInventoryRepository, supabaseInventorySource } from '../v2/inventory-repository.mjs';
+import { PHOTO_CACHE_MS, createInventoryRepository, supabaseInventorySource } from '../v2/inventory-repository.mjs';
 
 const require = createRequire(import.meta.url);
 globalThis.ClaremmInventorySearch = require('../inventory-search.js');
@@ -28,6 +28,8 @@ assert.equal((await testRepository.list(listOptions('000034'))).rows[0].estilo, 
 assert.equal((await testRepository.list(listOptions('MIRLO ROJO'))).rows[0].estilo, 'MIR808');
 assert.equal((await testRepository.list(listOptions('7501000234567'))).rows[0].id, 'cos901-negro');
 assert.equal((await testRepository.list(listOptions('COS901', 'demo-nl', { size: '21,5', color: 'NEGRO' }))).rows[0].id, 'cos901-negro-mediana');
+assert.equal((await testRepository.list(listOptions('21.50', 'demo-nl'))).rows[0].id, 'cos901-negro-mediana');
+await assert.rejects(testRepository.list(listOptions('', 'foreign-branch')), { code: 'branch' });
 assert.equal((await testRepository.list(listOptions('COS901', 'all', { saz: 'loaded' }))).rows.length, 0);
 assert.equal((await testRepository.list(listOptions('034', 'all', { saz: 'loaded' }))).rows.length, 1);
 assert.equal((await testRepository.list(listOptions('COS901', 'all', { sublinea: 'BOTA', linea: 'NIÑAS' }))).rows.length, 5);
@@ -66,6 +68,84 @@ assert.equal(productPresentation(detail, 'ROSA', 'cos-mediana').price, null);
 assert.equal(buildSizeMatrix(productPresentation(detail, 'BEIGE', 'cos-mediana'), context.branches).total, 4);
 testRepository.close();
 assert.throws(() => testRepository.detail('cos901-negro'), { code: 'session' });
+
+const numerous = demoProducts(125).map((row, index) => ({ ...row, id: 'large-' + index, estilo: 'FULL100', marca: 'MIRLO' }));
+const pagination = createInventoryRepository({
+  source: memoryInventorySource({ catalog: () => numerous }), context, writer: {}, isOnline: () => true,
+});
+const many = listOptions('MIRLO');
+const suggestionStart = await pagination.list({ ...many, mode: 'suggestions' });
+const suggestionEnd = await pagination.list({ ...many, mode: 'suggestions', cursor: suggestionStart.next, count: 20 });
+assert.equal(suggestionEnd.rows.length, 20);
+assert.equal(suggestionEnd.next, null);
+assert.equal(suggestionEnd.capped, true);
+let pageCursor = null;
+const allIds = new Set();
+do {
+  const nextPage = await pagination.list({ ...many, cursor: pageCursor, mode: 'catalog' });
+  for (const row of nextPage.rows) allIds.add(row.id);
+  pageCursor = nextPage.next;
+} while (pageCursor);
+assert.equal(allIds.size, 125);
+let detailCursor = null;
+const detailIds = new Set();
+do {
+  const next = await pagination.detail('large-0', null, detailCursor);
+  assert.equal(next.complete, false);
+  for (const row of next.products) detailIds.add(row.id);
+  detailCursor = next.next;
+} while (detailCursor);
+assert.equal(detailIds.size, 125);
+await assert.rejects(pagination.editScope(await pagination.detail('large-0')), { code: 'scope' });
+pagination.close();
+const sliced = numerous.slice(0, 90);
+const editPages = createInventoryRepository({
+  source: memoryInventorySource({ catalog: () => sliced }), context, writer: {}, isOnline: () => true,
+});
+const completeScope = await editPages.editScope(await editPages.detail('large-0'));
+assert.equal(completeScope.products.length, 90);
+assert.equal(completeScope.complete, true);
+editPages.close();
+
+let clock = 10_000;
+let signed = 0;
+let connected = true;
+const images = createInventoryRepository({
+  context, isOnline: () => connected, now: () => clock, source: { photo: async () => 'signed-' + ++signed },
+});
+assert.equal((await images.photo('p')).url, 'signed-1');
+connected = false;
+clock += PHOTO_CACHE_MS - 1;
+assert.equal((await images.photo('p')).url, 'signed-1');
+clock++;
+await assert.rejects(images.photo('p'), { code: 'offline' });
+connected = true;
+assert.equal((await images.photo('p')).url, 'signed-2');
+images.close();
+
+let completeFlight;
+let sourceCalls = 0;
+const oldContext = createInventoryRepository({
+  source: { detail: () => { sourceCalls++; return new Promise(resolve => { completeFlight = resolve; }); } },
+  context, isOnline: () => true,
+});
+const controller = new AbortController();
+const departing = oldContext.detail('cos901-negro', controller.signal);
+const observer = oldContext.detail('cos901-negro');
+await Promise.resolve();
+assert.equal(sourceCalls, 1);
+const cancelled = assert.rejects(departing, { name: 'AbortError' });
+const discarded = assert.rejects(observer, { name: 'AbortError' });
+controller.abort();
+oldContext.close();
+completeFlight(detail);
+await Promise.all([cancelled, discarded]);
+const otherContext = createInventoryRepository({
+  source: { detail: async () => ({ id: 'other-record' }) },
+  context: { ...context, organization: { id: 'different-company' } }, isOnline: () => true,
+});
+assert.equal((await otherContext.detail('cos901-negro')).id, 'other-record');
+otherContext.close();
 
 const calls = [];
 const client = { from: table => {

@@ -37,11 +37,30 @@ const cache = new Map();
 const maxCacheAge = 30_000;
 let client;
 let catalogWrites = false;
+let normalizedKeys = false;
 let activeSession;
 let sessionRequest;
 let dashboardRequest;
 let inventoryView;
 let inventoryContext;
+let lastScopeCheck = 0;
+let authEventVersion = 0;
+let initializing = false;
+const catalogChannel = !demo && typeof BroadcastChannel === 'function' ? new BroadcastChannel('rastro-catalog-v1') : null;
+
+function invalidateDashboard() {
+  dashboardRequest?.abort();
+  cache.clear();
+  if (state.get().dashboard) state.set({ dashboard: null });
+  void refreshDashboard({ force: true });
+}
+
+catalogChannel?.addEventListener('message', event => {
+  const { context } = state.get();
+  if (!context.organization || event.data?.organization !== context.organization.id) return;
+  inventoryView?.refresh();
+  invalidateDashboard();
+});
 
 function inventoryScreen(view) {
   if (!view.context.organization) {
@@ -55,10 +74,13 @@ function inventoryScreen(view) {
     inventoryView?.close();
     inventoryContext = view.context;
     const isOnline = () => state.get().online;
-    const source = view.demo ? demoInventorySource() : supabaseInventorySource(client, view.context);
+    const source = view.demo ? demoInventorySource() : supabaseInventorySource(client, view.context, { normalizedKeys });
     const repository = createInventoryRepository({ source, context: view.context, isOnline,
       writer: !view.demo && catalogWrites ? rpcCatalogWriter(client) : null,
-      onChange: () => { cache.clear(); } });
+      onChange: () => {
+        catalogChannel?.postMessage({ organization: view.context.organization.id });
+        invalidateDashboard();
+      } });
     inventoryView = createInventoryView({ repository, context: view.context, isOnline, onBranch: setBranch });
   }
   return inventoryView.mount(view);
@@ -253,10 +275,9 @@ document.querySelector('.skip-link').addEventListener('click', event => {
   document.getElementById('rastro-main')?.focus();
 });
 window.addEventListener('online', () => {
+  if (activeSession && client) void useSession(activeSession, { verify: true, suspend: true });
   state.set({ online: true });
   if (!client && !state.get().demo) void initialize();
-  else if (activeSession && !state.get().context.organization) void useSession(activeSession, { retry: true });
-  else void refreshDashboard({ force: true });
 });
 window.addEventListener('offline', () => {
   dashboardRequest?.abort();
@@ -267,15 +288,7 @@ window.addEventListener('storage', () => {
   if (!inDemo && context.user) state.set({ pending: pendingCaptures(context.user.id) });
 });
 
-async function useSession(session, { retry = false } = {}) {
-  const userId = session?.user?.id || null;
-  const previousUserId = activeSession?.user?.id || null;
-  activeSession = session;
-  if (previousUserId === userId && !retry) {
-    if (!userId && state.get().loading) state.set({ loading: false });
-    return;
-  }
-  sessionRequest?.abort();
+function clearSessionViews(userId, error = '') {
   dashboardRequest?.abort();
   cache.clear();
   inventoryView?.close();
@@ -283,34 +296,77 @@ async function useSession(session, { retry = false } = {}) {
   inventoryContext = null;
   document.getElementById('overlay-root').replaceChildren();
   document.getElementById('toast-root').replaceChildren();
-  state.set({ context: emptyContext, dashboard: null, branch: ALL_BRANCHES, pending: null, loading: Boolean(userId), error: '' });
+  state.set({ context: emptyContext, dashboard: null, branch: ALL_BRANCHES, pending: null, loading: Boolean(userId) && !error, error });
+}
+
+const scopeKey = context => JSON.stringify([
+  context.user?.id, context.user?.email, context.organization?.id, context.organization?.name,
+  context.role, context.branches.map(({ id, code, name }) => [id, code, name]),
+]);
+
+async function useSession(session, { verify = false, suspend = false } = {}) {
+  const userId = session?.user?.id || null;
+  const previousUserId = activeSession?.user?.id || null;
+  activeSession = session;
+  const sameUser = previousUserId === userId;
+  if (sameUser && !verify) {
+    if (!userId && state.get().loading) state.set({ loading: false });
+    return;
+  }
+  sessionRequest?.abort();
+  if (!sameUser || suspend) clearSessionViews(userId);
   if (!userId) return;
+  lastScopeCheck = Date.now();
   const request = new AbortController();
   sessionRequest = request;
   try {
     const context = await loadContext(client, session, request.signal);
     if (request.signal.aborted) return;
+    const current = state.get().context;
+    if (scopeKey(current) === scopeKey(context)) return;
+    if (current.organization) clearSessionViews(userId);
     state.set({ context, branch: rememberedBranch(context), pending: pendingCaptures(userId), loading: false });
     await refreshDashboard();
   } catch {
-    if (!request.signal.aborted) state.set({ loading: false, error: 'No se pudo validar una empresa para esta cuenta.' });
+    if (!request.signal.aborted) clearSessionViews(userId, 'No se pudo validar una empresa para esta cuenta.');
   }
 }
 
+function verifyVisibleScope() {
+  if (activeSession && document.visibilityState === 'visible' && state.get().online && Date.now() - lastScopeCheck >= 30_000) {
+    void useSession(activeSession, { verify: true });
+  }
+}
+document.addEventListener('visibilitychange', verifyVisibleScope);
+if (!demo) setInterval(verifyVisibleScope, 30_000);
+
 async function initialize() {
-  if (demo) return;
+  if (demo || initializing) return;
   if (!navigator.onLine) {
     state.set({ loading: false, error: 'El espacio de trabajo está disponible sin conexión. Conéctate para consultar tus datos.' });
     return;
   }
+  initializing = true;
   try {
-    ({ client, catalogWrites } = await connect());
-    client.auth.onAuthStateChange((_event, session) => { void useSession(session); });
+    ({ client, catalogWrites, normalizedKeys } = await connect());
+    client.auth.onAuthStateChange((event, session) => {
+      const version = ++authEventVersion;
+      if (!session) { void useSession(session); return; }
+      if (activeSession && (activeSession.user?.id !== session.user?.id || event === 'USER_UPDATED')) {
+        sessionRequest?.abort();
+        clearSessionViews(session.user?.id);
+      }
+      setTimeout(() => {
+        if (version === authEventVersion) void useSession(session, { verify: event !== 'INITIAL_SESSION' });
+      }, 0);
+    });
     const { data, error } = await client.auth.getSession();
     if (error) throw error;
     await useSession(data.session);
   } catch (error) {
     state.set({ loading: false, error: error.message || 'No se pudo verificar la sesión.' });
+  } finally {
+    initializing = false;
   }
 }
 

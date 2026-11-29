@@ -36,6 +36,7 @@
 .inventory-loading{display:grid;justify-items:start;gap:var(--space-sm);min-height:8rem;padding:var(--space-md);color:var(--color-muted)}
 .inventory-loading .skeleton{width:min(18rem,100%)}
 .inventory-filter-form,.product-form{display:grid;gap:var(--space-sm)}
+.inventory-filter-check{display:flex;gap:var(--space-xs);align-items:center;font-size:var(--text-sm)}
 .inventory-quick{width:min(100%,47rem)}
 .inventory-quick .overlay-heading{position:sticky;top:0;background:var(--color-surface);z-index:2}
 
@@ -75,6 +76,10 @@
 .product-file,.product-file input{display:block;max-width:100%}
 .product-file input{margin-top:var(--space-xs)}
 .product-edit-message{color:var(--color-error);min-height:1rem}
+.product-change-list{display:grid;gap:var(--space-md);margin-top:var(--space-md)}
+.product-change-list section{min-width:0;overflow-wrap:anywhere}
+.product-change-list small{display:block;color:var(--color-muted);margin-bottom:var(--space-xs)}
+.product-change-list .data-table{table-layout:fixed}
 
 @media (width < 39rem){
   .inventory-table .data-table td:first-child{grid-column:auto;width:auto;padding:0}

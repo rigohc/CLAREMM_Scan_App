@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { catalogIntent, createInventoryRepository, rpcCatalogWriter } from '../v2/inventory-repository.mjs';
 
-const require = createRequire(import.meta.url);
-globalThis.ClaremmInventorySearch = require('../inventory-search.js');
-globalThis.ClaremmCorridas = require('../lib/corridas-core.js');
-globalThis.ClaremmSazPrepExcel = require('../saz-prep-excel.js');
+import { installRastroFixture } from './rastro-sql-fixture.mjs';
+import { verifyIdentities } from './rastro-identities.mjs';
 const PGlite = process.env.RASTRO_PGLITE || '@electric-sql/pglite';
 const { PGlite: Postgres } = await import(PGlite);
 
@@ -26,7 +22,6 @@ const foreignProduct = randomUUID();
 const variant = randomUUID();
 let actor = user;
 const uid = () => db.query("select set_config('rastro_fixture.user_id', $1, false)", [actor]);
-const domainPath = '../supabase/';
 const find = async ids => (await db.query('select * from public.products where id = any($1::uuid[]) order by id', [ids])).rows;
 const withRole = async operation => {
   await uid();
@@ -35,24 +30,8 @@ const withRole = async operation => {
 };
 
 try {
-  await db.exec(`
-    create role authenticated;
-    create role anon;
-    create schema auth;
-    create table auth.users (id uuid primary key);
-    create function auth.uid() returns uuid language sql stable
-    as $$ select nullif(current_setting('rastro_fixture.user_id', true), '')::uuid $$;
-    grant usage on schema auth to authenticated, anon;
-    create schema storage;
-    create table storage.buckets (id text primary key, name text, public boolean, file_size_limit integer, allowed_mime_types text[]);
-    create table storage.objects (bucket_id text, name text, metadata jsonb, primary key (bucket_id, name));
-    alter table storage.objects enable row level security;
-  `);
-  for (const name of ['relational-schema.sql', 'saz-registered-schema.sql', 'relational-product-images.sql',
-    'corridas-schema.sql', 'relational-stock-increase.sql', 'rastro-catalog-commands.sql']) {
-    const sql = await readFile(new URL(domainPath + name, import.meta.url), 'utf8');
-    await db.exec(sql.replace(/^create extension if not exists pgcrypto;\s*$/gm, ''));
-  }
+  await installRastroFixture(db, { embedded: true });
+  await verifyIdentities(db);
 
   await db.query('insert into auth.users values ($1),($2)', [user, viewer]);
   await db.query("insert into public.organizations(id,name,created_by) values ($1,'Rastro local',$3),($2,'Otra empresa',$3)", [org, outsiderOrg, user]);
@@ -66,8 +45,8 @@ try {
     [foreignProduct, outsiderOrg, '034', 'NEGRO', '18-21.5', 675],
   ];
   for (const [id, organization, style, color, run, price] of products) {
-    await db.query(`insert into public.products(id,organization_id,source_system,source_id,match_key,estilo,color,linea,corrida,precio)
-      values ($1::uuid,$2,'scanner',$1::uuid::text,$3||'|'||$4||'|MIRLO',$3,$4,'NIÑAS',$5,$6)`, [id, organization, style, color, run, price]);
+    await db.query(`insert into public.products(id,organization_id,source_system,source_id,match_key,estilo,color,marca,linea,corrida,precio)
+      values ($1::uuid,$2,'scanner',$1::uuid::text,$3||'|'||$4||'|MIRLO',$3,$4,'MIRLO','NIÑAS',$5,$6)`, [id, organization, style, color, run, price]);
   }
   await db.query("insert into public.product_variants(id,product_id,size) values ($1,$2,'21.0')", [variant, anchor]);
   await db.query("insert into public.inventory_levels(branch_id,variant_id,quantity) values ($1,$2,7)", [branch, variant]);
@@ -76,8 +55,11 @@ try {
 
   const context = { user: { id: user }, organization: { id: org }, branches: [{ id: branch }], canOperate: true };
   const detail = async () => ({ id: anchor, estilo: '034', products: await find([anchor, secondary, otherRun]), runs: [] });
+  let uploadFailure = false;
+  let calledRpc = 0;
   const client = {
     async rpc(name, options) {
+      calledRpc++;
       assert.equal(name, 'rastro_apply_catalog_command');
       try {
         const res = await withRole(() => db.query('select public.rastro_apply_catalog_command($1,$2::jsonb) as receipt',
@@ -86,7 +68,8 @@ try {
       } catch (error) { return { error }; }
     },
     storage: { from: bucket => ({ async upload(path, blob) {
-      const res = await db.query('insert into storage.objects values ($1,$2,$3::jsonb) on conflict do nothing returning name',
+      if (uploadFailure) return { error: { statusCode: 503, message: 'Storage de prueba no disponible' } };
+      const res = await db.query('insert into storage.objects(bucket_id,name,metadata) values ($1,$2,$3::jsonb) on conflict do nothing returning name',
         [bucket, path, JSON.stringify({ mimetype: blob.type, size: blob.size })]);
       return res.rows.length ? {} : { error: { statusCode: 409 } };
     } }) },
@@ -114,12 +97,31 @@ try {
   const png = new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64')], { type: 'image/png' });
   const image = prepare('image', png, await detail());
   assert.equal(image.records.length, 2);
+  const countBeforeUpload = calledRpc;
+  uploadFailure = true;
+  await assert.rejects(repository.commit(image, true), { code: 'upload' });
+  assert.equal(calledRpc, countBeforeUpload);
+  assert.equal((await db.query('select count(*)::int as count from storage.objects')).rows[0].count, 0);
+  uploadFailure = false;
+  await assert.rejects(repository.commit(prepare('image', new Blob([new Uint8Array(8)], { type: 'image/png' }), await detail()), true), { code: 'validation' });
+  assert.throws(() => prepare('image', new Blob([new Uint8Array(102401)], { type: 'image/png' }), initial), { code: 'validation' });
   const imageReceipt = await repository.commit(image, true);
   assert.deepEqual(await repository.commit(image, true), imageReceipt);
   const attached = await find([anchor, secondary, otherRun]);
   assert.ok(attached.filter(row => row.color === 'NEGRO').every(row => row.imagen.endsWith('/000034-NEGRO.png')));
   assert.equal(attached.find(row => row.id === secondary).imagen, '');
   assert.equal((await db.query('select count(*)::int as count from storage.objects')).rows[0].count, 1);
+  const staleImage = prepare('image', png, initial);
+  await assert.rejects(repository.commit(staleImage, true), { code: 'conflict' });
+  const expiredPath = (await db.query('select name from storage.objects where name like $1', ['%/' + staleImage.eventId + '/%'])).rows[0].name;
+  assert.equal((await db.query('select * from public.rastro_orphan_images($1)', [org])).rows.length, 0);
+  await db.query("update storage.objects set created_at=now()-interval '9 days'");
+  const candidates = await db.query('select path from public.rastro_orphan_images($1)', [org]);
+  assert.deepEqual(candidates.rows.map(row => row.path), [expiredPath]);
+  await assert.rejects(repository.commit(staleImage, true), { code: 'validation' });
+  await db.query('update public.products set imagen_thumbnail=$1 where id=$2', [expiredPath, secondary]);
+  assert.equal((await db.query('select * from public.rastro_orphan_images($1)', [org])).rows.length, 0);
+  await withRole(async () => { await assert.rejects(db.query('select * from public.rastro_orphan_images($1)', [org]), { code: '42501' }); });
 
   await assert.rejects(repository.commit(prepare('style', '000899', await detail()), true), { code: 'duplicate' });
   const rename = prepare('style', 'FIX100', await detail());
@@ -136,11 +138,15 @@ try {
   assert.equal((await db.query('select quantity from public.inventory_levels where variant_id = $1', [variant])).rows[0].quantity, 7);
 
   const changed = await detail();
-  const field = prepare('fields', { proveedor: 'Proveedor confirmado' }, changed);
+  const field = prepare('fields', { proveedor: 'Proveedor confirmado', marca: 'MARCA DE PRUEBA' }, changed);
   const parallel = prepare('fields', { proveedor: 'Edición sobre la misma versión' }, changed);
+  assert.deepEqual(field.records.map(row => row.id), [anchor]);
+  assert.equal(field.records[0].previous.marca, 'MIRLO');
   await repository.commit(field, true);
   await assert.rejects(repository.commit(parallel, true), { code: 'conflict' });
   assert.equal((await find([anchor]))[0].proveedor, 'Proveedor confirmado');
+  assert.equal((await find([anchor]))[0].match_key, 'FIX100|NEGRO|MARCA DE PRUEBA');
+  assert.equal((await find([secondary]))[0].marca, 'MIRLO');
   await db.query("insert into public.saz_product_registry(organization_id,product_id,lookup_key,estilo,color) values ($1,$2,'FIX100|NEGRO','FIX100','NEGRO')",
     [org, anchor]);
   const sazDetail = await detail();

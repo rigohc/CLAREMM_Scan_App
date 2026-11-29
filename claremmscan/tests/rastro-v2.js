@@ -20,7 +20,8 @@ function isolatedConfig() {
   try {
     const parsed = new URL(url);
     if (!['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return null;
-    return { url, publishableKey, rastroCatalogWrites: process.env.RASTRO_LOCAL_CATALOG_WRITES === '1' };
+    return { url, publishableKey, rastroCatalogWrites: process.env.RASTRO_LOCAL_CATALOG_WRITES === '1',
+      rastroInventoryKeys: process.env.RASTRO_LOCAL_INVENTORY_KEYS === '1' };
   } catch { return null; }
 }
 const server = http.createServer(async (req, res) => {
@@ -66,7 +67,7 @@ const server = http.createServer(async (req, res) => {
 
 function stubSupabase() {
   const now = new Date().toISOString();
-  const state = { requests: [], auth: null };
+  const state = { requests: [], auth: null, role: 'operator', company: 'test-company', name: 'Cuenta de pruebas', style: '000034' };
   window.fixture = state;
   const branches = [{ id: 'j', code: 'JUAREZ', name: 'Juárez fixture' }, { id: 'n', code: 'NUEVO_LEON', name: 'Nuevo León fixture' }];
   const levels = [
@@ -83,6 +84,7 @@ function stubSupabase() {
     reason: 'Captura scanner', product_variants: { size: '21.0', products: { estilo: '000034', color: 'NEGRO' } },
   }];
   const session = { user: { id: 'test-user', email: 'pruebas@example.invalid' } };
+  state.session = session;
   window.supabase = { createClient: () => ({
     auth: {
       getSession: async () => ({ data: { session } }),
@@ -101,8 +103,8 @@ function stubSupabase() {
         then(resolve) {
           state.requests.push({ table, selected, scoped });
           const data = {
-            organization_members: [{ role: 'operator', organizations: { id: 'test-company', name: 'Cuenta de pruebas' } }],
-            branches, products: selected.startsWith('id,estilo,color') ? inventory : review,
+            organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
+            branches, products: selected.startsWith('id,estilo,color') ? inventory.map(row => ({ ...row, estilo: state.style })) : review,
             estilo_corridas: [{ corridas: { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
             inventory_levels: levels, inventory_movements_relational: movements,
           }[table];
@@ -400,6 +402,7 @@ async function run() {
     }`);
     await click('.product-editor .overlay-actions button');
     assert.ok(await evaluate("Array.from(document.querySelectorAll('dialog[open]')).at(-1).textContent.includes('2 fichas en el alcance')"));
+    assert.ok(await evaluate("Array.from(document.querySelectorAll('dialog[open]')).at(-1).textContent.includes('Valor anterior') && Array.from(document.querySelectorAll('dialog[open]')).at(-1).textContent.includes('cos901-rosa')"));
     await click('dialog[open]:last-child .overlay-actions button:last-child');
     await until(() => evaluate("typeof window.confirmEditorFixture === 'function'"));
     assert.ok(await evaluate("document.querySelector('#editor-fixture .product-price strong').textContent.includes('629')"));
@@ -441,6 +444,24 @@ async function run() {
     await click('.inventory-open-product');
     await until(() => evaluate("document.querySelector('.inventory-quick[open] .product-title h3')?.textContent === '000034'"));
     assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Solo consulta')"));
+    await evaluate("window.fixture.role='viewer'; window.fixture.auth('USER_UPDATED',window.fixture.session)");
+    await until(() => evaluate("!document.querySelector('dialog[open]') && document.querySelector('.inventory-open-product strong')?.textContent === '000034'"));
+    await evaluate("location.hash='#/configuracion'");
+    await ready('Configuración');
+    await until(() => evaluate("document.body.textContent.includes('Permiso de la empresa · Consulta')"));
+    await evaluate("location.hash='#/inventario'");
+    await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent === '000034'"));
+    await evaluate(`{
+      const broadcast = new BroadcastChannel('rastro-catalog-v1'); window.fixture.style = 'RI380';
+      broadcast.postMessage({organization:'another-company'});broadcast.close();
+    }`);
+    await evaluate('new Promise(resolve => setTimeout(resolve, 120))');
+    assert.equal(await evaluate("document.querySelector('.inventory-open-product strong')?.textContent"), '000034');
+    await evaluate("{const channel=new BroadcastChannel('rastro-catalog-v1');channel.postMessage({organization:'test-company'});channel.close()}");
+    await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent === 'RI380'"));
+    await evaluate("Object.assign(window.fixture,{ company:'another-company', name:'Segunda cuenta de prueba', style:'RIK478' }); window.fixture.auth('USER_UPDATED',window.fixture.session)");
+    await until(() => evaluate("document.body.textContent.includes('Segunda cuenta de prueba') && document.querySelector('.inventory-open-product strong')?.textContent === 'RIK478'"));
+    assert.ok(!(await evaluate("document.body.textContent.includes('RI380')")));
     await evaluate("window.fixture.auth('SIGNED_OUT',null)");
     await until(() => evaluate("!document.querySelector('.inventory-open-product') && document.body.textContent.includes('Inicia sesión para consultar el inventario')"));
     assert.ok(await evaluate("!document.querySelector('dialog[open]')"));

@@ -15,6 +15,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   let display = matchMedia('(width < 48rem)').matches ? 'cards' : 'table';
   let branch = 'all';
   let page = 0;
+  let mode = 'catalog';
   let cursors = [null];
   let selected = new Set();
   let request;
@@ -38,6 +39,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     placeholder: 'Estilo, marca, color, talla o código de barras',
     onInput: value => {
       filters.query = value;
+      mode = 'suggestions';
       selected.clear();
       resetPage();
       request?.abort();
@@ -48,8 +50,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      clearTimeout(debounce);
-      load();
+      completeSearch();
     }
   });
   let lastData;
@@ -58,6 +59,11 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   function resetPage() {
     page = 0;
     cursors = [null];
+  }
+  function completeSearch() {
+    mode = 'catalog';
+    resetPage();
+    load();
   }
   function updateFilters(patch) {
     filters = normalizeFilters({ ...filters, ...patch });
@@ -71,8 +77,12 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     const form = h('div', { class: 'inventory-filter-form' },
       BranchSelector({ branches: context.branches, current: branch, id: 'inventory-filter-branch', compact: false,
         onChange: value => { draft.branch = value; } }),
-      inventoryFilters.map(([key, label, placeholder]) => Input({ id: 'inventory-filter-' + key, label, placeholder, value: draft[key],
-        onInput: value => { draft[key] = value; } })),
+      inventoryFilters.map(([key, label, placeholder]) => [
+        Input({ id: 'inventory-filter-' + key, label, placeholder, value: draft[key], onInput: value => { draft[key] = value; } }),
+        key === 'marca' && h('label', { class: 'inventory-filter-check' },
+          h('input', { class: 'inventory-check', type: 'checkbox', checked: draft.brandExact,
+            onchange: event => { draft.brandExact = event.target.checked; } }), 'Coincidencia exacta de marca'),
+      ]),
       Select({ id: 'inventory-filter-saz', label: 'Estado SAZ', values: sazFilters, current: draft.saz, onChange: value => { draft.saz = value; } }));
     const drawer = Drawer({ title: 'Filtros de inventario', content: form, actions: [
       Button({ label: 'Limpiar', onClick: () => {
@@ -103,7 +113,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       tools);
     replaceContents(applied,
       BranchSelector({ branches: context.branches, current: branch, id: 'inventory-branch', onChange: onBranch }),
-      activeFilters.map(([key, label]) => Button({ label: label + ' · ' + filters[key], trailing: 'close', kind: 'quiet',
+      activeFilters.map(([key, label]) => Button({ label: label + (key === 'marca' && filters.brandExact ? ' exacta' : '') + ' · ' + filters[key], trailing: 'close', kind: 'quiet',
         title: 'Quitar filtro de ' + label, onClick: () => updateFilters({ [key]: '' }) })),
       filters.saz !== 'all' && Button({ label: sazFilters.find(item => item.id === filters.saz).name,
         trailing: 'close', kind: 'quiet', onClick: () => updateFilters({ saz: 'all' }) }));
@@ -214,12 +224,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     }
     results.replaceChildren(display === 'cards' ? cards(data.rows) : table(data.rows),
       h('div', { class: 'inventory-pages' },
-        h('span', {}, 'Página ' + (page + 1) + (data.capped ? ' · Hasta 40 coincidencias por búsqueda' : '')),
+        h('span', {}, 'Página ' + (page + 1) + (data.capped ? ' · Hay más coincidencias en el catálogo' : data.suggestions ? ' · Sugerencias' : '')),
         h('div', {},
           Button({ label: 'Anterior', id: 'inventory-previous', disabled: page === 0, onClick: () => { page--; load(); } }),
           Button({ label: 'Siguiente', id: 'inventory-next', disabled: !data.next, trailing: 'right', onClick: () => {
             cursors[page + 1] = data.next; page++; load();
-          } }))));
+          } }))),
+      data.suggestions ? Button({ label: 'Buscar en todo el catálogo', kind: 'quiet', onClick: completeSearch }) : null);
   }
 
   function load() {
@@ -230,7 +241,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     waiting = true;
     status.replaceChildren();
     results.replaceChildren(h('div', { class: 'inventory-loading', role: 'status' }, Skeleton(), 'Consultando inventario…'));
-    void repository.list({ filters, branch, cursor: cursors[page], count: page * PAGE_SIZE }, signal).then(data => {
+    void repository.list({ filters, branch, cursor: cursors[page], count: page * PAGE_SIZE, mode }, signal).then(data => {
       if (signal.aborted) return;
       waiting = false;
       renderResults(data);
@@ -285,6 +296,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     connection, h('section', { class: 'inventory-list panel' }, controls, applied, status, results));
   return {
     mount, openFilters,
+    refresh() {
+      repository.invalidate(true);
+      initialized = panel.isConnected;
+      if (initialized) load();
+      detailView?.refresh();
+      if (quickDialog?.open) quickDialog.querySelector('.product-detail')?.refresh();
+    },
     leave() {
       closeQuick();
       if (detailId) {

@@ -5,15 +5,31 @@ const saz = () => globalThis.ClaremmSazPrepExcel;
 export const styleKey = value => search().compactEstilo(value);
 export const colorKey = value => saz().colorKey(value);
 export const sizeKey = value => {
-  const size = runsCore().halfSize(value);
-  return size == null ? '' : size.toFixed(1);
+  const text = String(value ?? '').trim();
+  if (!/^\d{1,12}(?:[.,]\d{1,12})?$/.test(text)) return '';
+  const [whole, decimal = ''] = text.replace(',', '.').split('.');
+  if (!/^(?:0*|50*)$/.test(decimal) || Number(text.replace(',', '.')) <= 0) return '';
+  return String(Number(whole)) + (decimal.startsWith('5') ? '.5' : '.0');
 };
 export const lookup = product => JSON.stringify([styleKey(product.estilo), colorKey(product.color)]);
 export const runStyleKey = value => styleKey(value).replace(/-/g, '');
-export const runKey = value => search().normalize(value).replace(/[–—]/g, '-').replace(/\s+/g, '').replace(/(\d+)\.0(?!\d)/g, '$1');
+export const runKey = value => {
+  const key = search().normalize(value).replace(/[–—]/g, '-').replace(/\s+/g, '');
+  const range = key.match(/^([\d.,]+)-([\d.,]+)$/);
+  if (range) {
+    const sizes = range.slice(1).map(sizeKey);
+    if (sizes.every(Boolean)) return sizes.map(size => size.replace(/\.0$/, '')).join('-');
+  }
+  return key.replace(/(\d+)\.0(?!\d)/g, '$1');
+};
+export const matchKey = (style, color, brand) => [style, color, brand].map(search().normalize).join('|');
+export const sazRegistryKey = (style, color) => [style, color].map(search().normalize).join('|');
+export const identitySpellings = value => search().estiloKeys(value).filter(key => styleKey(key) === styleKey(value));
 export const legacyRunKey = product => runKey(product.corrida);
 export const MAX_RESULTS = 40;
 export const PAGE_SIZE = 20;
+export const DETAIL_PAGE_SIZE = 40;
+export const MAX_EDIT_RECORDS = 120;
 export const PENDING_SAZ = ['PENDIENTE EN SAZ', 'PENDIENTE DE SAZ', 'PRECARGADO SIN STOCK'];
 export const LOADED_SAZ = ['YA PRECARGADO EN SAZ'];
 export const EDIT_FIELDS = {
@@ -25,25 +41,23 @@ export const ORDER_OPTIONS = [
   { id: 'marca:asc', name: 'Marca A–Z' }, { id: 'precio:desc', name: 'Mayor precio' },
   { id: 'precio:asc', name: 'Menor precio' },
 ];
-export const defaultFilters = { query: '', marca: '', color: '', linea: '', sublinea: '', size: '', saz: 'all', order: 'estilo:asc' };
+export const defaultFilters = { query: '', marca: '', brandExact: false, color: '', linea: '', sublinea: '', size: '', saz: 'all', order: 'estilo:asc' };
 
 export function fieldsForQuery(value) {
-  const limit = search().LIMITS.MAX_PRODUCTS || MAX_RESULTS;
   const query = String(value || '').trim().slice(0, 100);
   const planned = search().plan(query, { browse: true });
   if (planned.wait) return planned;
   const rawTerms = query.split(/\s+/).filter(Boolean);
   const first = planned.terms[0] || '';
-  const globalSize = /^\d+[.,][05]$/.test(first) ? sizeKey(first) : '';
-  const piKey = /^\d{2,}$/.test(styleKey(first)) ? 'PI' + styleKey(first) : '';
-  const keys = [...new Set([...planned.keys, piKey].filter(Boolean))];
-  return { ...planned, keys, rawTerms, globalSize, cap: planned.mode === 'browse' ? Infinity : limit };
+  const globalSize = /^\d+[.,]\d+$/.test(first) ? sizeKey(first) : '';
+  return { ...planned, keys: identitySpellings(first), rawTerms, globalSize };
 }
 
 export function normalizeFilters(value = {}) {
   const filters = { ...defaultFilters, ...value };
   for (const field of ['query', 'marca', 'color', 'linea', 'sublinea', 'size']) filters[field] = String(filters[field] ?? '').trim().slice(0, 100);
   if (filters.color) filters.color = colorKey(filters.color);
+  filters.brandExact = Boolean(filters.marca && filters.brandExact === true);
   if (!['all', 'pending', 'loaded'].includes(filters.saz)) filters.saz = 'all';
   if (!ORDER_OPTIONS.some(option => filters.order === option.id)) filters.order = defaultFilters.order;
   return filters;
