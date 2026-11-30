@@ -1,4 +1,4 @@
-const CACHE = 'rastro-v2-shell-9';
+const CACHE = 'rastro-v2-shell-10';
 const BASE = self.registration.scope;
 const entry = new URL('./', BASE).href;
 const assets = [

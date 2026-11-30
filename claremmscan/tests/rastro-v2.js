@@ -66,7 +66,7 @@ const server = http.createServer(async (req, res) => {
   const mime = {
     '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css',
     '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml',
-    '.png': 'image/png', '.woff2': 'font/woff2',
+    '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.txt': 'text/plain', '.xml': 'application/xml',
   };
   const contentType = mime[path.extname(filename)];
   if (!contentType) {
@@ -222,6 +222,11 @@ async function run() {
     await send('Runtime.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['https://*'] });
+    if (process.env.RASTRO_COMMERCIAL_ACCEPTANCE === '1') {
+      await require('./rastro-commercial-browser.js')({ send, evaluate, go, click, until, viewport, screenshotsDir, traffic });
+      assert.deepEqual(exceptions, []);
+      return;
+    }
     if (process.env.RASTRO_PRODUCT_ACCEPTANCE==='1') {
       await require('./rastro-product-acceptance.js')({send,evaluate,go,click,until,viewport,screenshotsDir,traffic});
       assert.deepEqual(exceptions,[]);

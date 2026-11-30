@@ -53,6 +53,8 @@ function routeFromHash() {
 }
 const settings = new URL(location.href);
 const demo = settings.searchParams.get('demo') === '1';
+const commercialDemo = demo && settings.searchParams.get('origen') === 'comercial';
+const commercialReturn = '../rastro/#recorridos';
 const demoRole = demoRoles.find(role=>role.id===settings.searchParams.get('rol'))?.id || 'admin';
 const sample = demo ? createDemo(demoRole) : null;
 let sampleReady = !sample;
@@ -273,6 +275,10 @@ function setDays(days) {
 }
 
 function switchDemo(enabled) {
+  if (!enabled && commercialDemo) {
+    location.assign(commercialReturn);
+    return;
+  }
   const url = new URL(location.href);
   if (enabled) url.searchParams.set('demo', '1');
   else url.searchParams.delete('demo');
@@ -430,7 +436,8 @@ function render(view) {
     h('span',{},'Datos de ejemplo. Los cambios se reinician al recargar.')),
     Select({id:'demo-role',label:'Rol de demostración',current:demoRole,values:demoRoles,onChange:role=>{
       const url=new URL(location.href);url.searchParams.set('rol',role);url.hash=role==='platform'?'#/plataforma':'#/inicio';location.assign(url);
-    }}),h('button',{type:'button',class:'text-link',onclick:handlers.exitDemo},'Salir de demo'));
+    }}),commercialDemo ? h('a',{class:'text-link',href:commercialReturn},'Volver al sitio') :
+      h('button',{type:'button',class:'text-link',onclick:handlers.exitDemo},'Salir de demo'));
   root.replaceChildren(AppShell({ routes:navigation(view), route: view.route, context: view.context, state: view, handlers, content:[banner,screen(view)] }));
   if (id) document.getElementById(id)?.focus({ preventScroll: true });
   else if (activeHref) [...root.querySelectorAll('a[href]')].find(item => item.getAttribute('href') === activeHref && item.offsetParent)?.focus({ preventScroll: true });
