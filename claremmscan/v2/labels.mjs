@@ -510,6 +510,7 @@ export function createLabelsView({ source, context }) {
   function sendToPrinter(items) {
     let windowTarget;
     if (!writable()) return;
+    if (context.demo) return run(() => transition('send',items), 'Envío simulado. Puedes verificar la impresión de muestra.');
     try {
       validateLabelBatch(batch.template, items);
       windowTarget = window.open('', '_blank', 'popup,width=840,height=680');
@@ -556,7 +557,7 @@ export function createLabelsView({ source, context }) {
         downloadLabelFile(await buildLabelFile('pdf', printable, fresh.template, life.signal), 'rastro-lote-' + fresh.id + '.pdf');
       }) }),
       Button({ label: 'Verificar impresión', id: 'label-print-verify', disabled: !writable() || !sent.length, onClick: () => ConfirmDialog({
-        title: 'Verificar impresión física', description: 'Confirma que salieron ' + sent.length + ' etiquetas legibles.',
+        title: context.demo?'Verificar impresión simulada':'Verificar impresión física', description: context.demo?'Avanza el estado de las etiquetas de muestra.':'Confirma que salieron ' + sent.length + ' etiquetas legibles.',
         confirmLabel: 'Confirmar impresión', onConfirm: () => run(() => transition('print', sent), actionText.print),
       }) }),
       Button({ label: 'Confirmar colocación', id: 'label-place', disabled: !writable() || !printed.length, onClick: () => ConfirmDialog({
@@ -634,7 +635,6 @@ export function createLabelsView({ source, context }) {
     replaceContents(element, PageHeader({ title: 'Etiquetas',
       description: walkingBatch ? 'Recorrido · ' + branchName() : 'Prepara y sigue las etiquetas del recorrido físico.',
       actions: walkingBatch ? [Button({ label: 'Volver al lote', onClick: () => { walking = false; render(); } })] : [] }),
-      inDemo && h('p', { class: 'label-advice' }, 'Modo demo · datos de ejemplo.'),
       !nextView.online && !inDemo && h('p', { class: 'label-advice' }, 'Sin conexión. Los lotes se pueden recuperar al reconectar.'),
       h('div', { role: issue ? 'alert' : 'status' }, issue && h('p', { class: 'label-error' }, issue), notice && h('p', { class: 'label-notice' }, notice)),
       source.pending() && h('div', { class: 'label-advice label-actions' },

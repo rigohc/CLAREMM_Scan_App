@@ -25,6 +25,17 @@ export const metrics = [
     method: 'Fichas activas del maestro marcadas Pendiente en SAZ o Precargado sin stock. Disponible para Juárez y Todas las sucursales.' },
 ];
 
+function dashboardMetrics(demo) {
+  if (!demo) return metrics;
+  return metrics.map(metric => {
+    if (metric.key === 'reviews') return { ...metric, label: 'Lecturas por revisar', detail: 'Centro de revisión',
+      method: 'Lecturas de muestra pendientes de revisión o confirmación en las sucursales seleccionadas.' };
+    if (metric.key === 'saz') return { ...metric, detail: 'Catálogo de muestra',
+      method: 'Fichas sintéticas con saldo positivo en la selección y sin registro SAZ de muestra.' };
+    return metric;
+  });
+}
+
 function sectionTitle(title, subtitle, extra) {
   return h('div', { class: 'panel-heading' }, h('div', {}, h('h2', {}, title), subtitle && h('p', {}, subtitle)), extra);
 }
@@ -142,16 +153,12 @@ export function Dashboard({ state, context, handlers }) {
     ['branches', context.branches.length || (context.organization ? 0 : null)], ['reviews', data?.reviews], ['saz', data?.saz],
   ];
   const metricValues = Object.fromEntries(report);
-  const demoFlag = state.demo ? h('div', { class: 'demo-note' },
-    Icon('help', 17), h('span', {}, h('strong', {}, 'Modo demostración'), ' · Datos de ejemplo.'),
-    h('button', { type: 'button', class: 'text-link', onclick: handlers.exitDemo }, 'Salir de demo')) : null;
   return h('div', { class: 'dashboard' },
     PageHeader({
       title: 'Resumen de inventario', description: 'Existencias, capturas y pendientes por sucursal.',
       actions: context.organization ? [h('span', { class: 'date-context' }, Icon('calendar', 17), `Últimos ${state.days} días`),
         Button({ id: 'dashboard-refresh', label: 'Actualizar', icon: 'refresh', onClick: handlers.refresh, disabled: !state.online && !state.demo, busy: state.loading })] : [],
     }),
-    demoFlag,
     !state.demo && context.organization && !state.online && h('div', { class: 'offline-note' }, Icon('offline', 16),
       data ? 'Sin conexión. Se muestra la última lectura de esta sesión.' : 'Sin conexión. Esta selección aún no tiene una lectura disponible.'),
     context.organization && data?.errors?.length > 0 && ErrorState({
@@ -172,7 +179,7 @@ export function Dashboard({ state, context, handlers }) {
         h('div', { class: 'metrics-topline' }, h('h2', {}, 'Inventario al corte'),
           h('span', {}, data?.readAt ? `Consulta ${time.format(new Date(data.readAt))}` : state.loading ? 'Consulta en curso' : 'Sin lectura disponible'),
           Tooltip({ label: 'Fuentes de los indicadores', description: 'Los pares corresponden a niveles confirmados. En Configuración puedes consultar el significado de cada indicador.' })),
-        h('div', { class: 'metrics' }, metrics.map(metric => MetricCard({
+        h('div', { class: 'metrics' }, dashboardMetrics(state.demo).map(metric => MetricCard({
           ...metric, value: metricValues[metric.key] == null ? null : number.format(metricValues[metric.key]),
           busy: state.loading && metricValues[metric.key] == null,
         }))),
@@ -195,7 +202,7 @@ export function Dashboard({ state, context, handlers }) {
             panelContent(data?.recent?.slice(0, 5), state.loading, 'Los movimientos no están disponibles.', values => movementsTable(values, { trace: state.context.scanCloud }))),
           h('section', { class: 'panel quick-panel' }, sectionTitle('Accesos rápidos'),
             h('div', { class: 'quick-list' },
-              quickLink('Escanear etiquetas', 'Cámara o galería', 'scan', '#/escaner'),
+              quickLink('Escanear etiquetas', state.demo ? 'Foto sintética' : 'Cámara o galería', 'scan', '#/escaner'),
               quickLink('Consultar inventario', 'Fichas y corridas', 'box', '#/inventario'),
               quickLink('Conciliar con SAZ', 'Comparar existencias', 'plug', '#/integraciones')),
             h('div', { class: 'quick-sync' }, SyncIndicator({ online: state.online, busy: state.loading, pending: state.pending, demo: state.demo })) )),
@@ -210,8 +217,8 @@ export function Movements({ state, handlers }) {
       values => movementsTable(values, { search: true, trace: state.context.scanCloud })));
 }
 
-export function summaryAbout() {
-  const definitions = metrics.map(metric => [metric.label, metric.method]);
+export function summaryAbout(demo) {
+  const definitions = dashboardMetrics(demo).map(metric => [metric.label, metric.method]);
   definitions.push(
     ['Actividad de captura', 'Movimientos confirmados con motivo Captura scanner, agrupados por fecha de Ciudad de México.'],
     ['Distribución de inventario', 'Pares de los niveles de existencia confirmados, agrupados por marca del catálogo o sucursal.'],

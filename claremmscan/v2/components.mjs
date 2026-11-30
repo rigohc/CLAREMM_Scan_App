@@ -243,7 +243,7 @@ export function Sidebar({ routes, current, context, collapsed, onToggle }) {
     h('nav', { class: 'sidebar-nav', 'aria-label': 'Navegación principal' },
       groups.map(group => h('div', { class: 'nav-group' }, h('p', {}, group),
         routes.filter(route => route.group === group).map(route => navLink(route, current))))),
-    h('div', { class: 'sidebar-footer' }, h('a', { class: 'nav-link', href: '../#cloudCard', title: 'Abrir CLAREMM Scan' },
+    !context.demo && !context.managed && h('div', { class: 'sidebar-footer' }, h('a', { class: 'nav-link', href: '../#cloudCard', title: 'Abrir CLAREMM Scan' },
       Icon('arrow', 19), h('span', {}, 'CLAREMM Scan'))));
 }
 

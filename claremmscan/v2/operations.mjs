@@ -21,7 +21,7 @@ const discrepancyAction = row => ({
 })[row.verdict] || 'Resolver la identidad o corregir el archivo y preparar otro corte.';
 
 function table(headers, rows, label) {
-  return h('div', { class: 'operations-table-wrap' },
+  return h('div', { class: 'operations-table-wrap', role:'region', tabindex:'0', 'aria-label':label },
     h('table', { 'aria-label': label, class: 'operations-table' },
       h('thead', {}, h('tr', {}, headers.map(label => h('th', { scope: 'col' }, label)))),
       h('tbody', {}, rows.map(row => h('tr', {}, row.map((cell, index) =>
@@ -39,8 +39,9 @@ function links(items, active) {
       'aria-current': selected === active ? 'page' : null }, label)));
 }
 
-export function createOperationsView({ service, context, onBranch }) {
+export function createOperationsView({ service, context, onBranch, onChange }) {
   const element = h('div', { class: 'module-page operations-page' });
+  const operationDateLabel = context.demo ? 'Fecha de muestra' : 'Fecha oficial';
   const files = operationsFiles();
   const integration = integrationService(service);
   const life = new AbortController();
@@ -169,13 +170,13 @@ export function createOperationsView({ service, context, onBranch }) {
       content: [
         metrics([['Existencia anterior',row.previous],['Variación',signed(row.delta)],['Existencia posterior',row.next]]),
         h('dl', { class: 'operations-detail' }, [['Estilo',row.style],['Color',row.color],['Talla',row.size],['Sucursal',row.branchName],
-          ['Fecha oficial',date(row.at)],['Motivo',row.reason || 'Sin motivo histórico'],['Usuario',row.actor],['Movimiento',row.id],
+          [operationDateLabel,date(row.at)],['Motivo',row.reason || 'Sin motivo histórico'],['Usuario',row.actor],['Movimiento',row.id],
           ['Origen',origins[row.origin]],['Referencia',row.reference],['Sesión',row.session],['Lote de importación',row.batch || row.legacyBatch],
           ['Recibo de importación anterior',row.legacyRun],['Recibo de captura',row.receipt?.event]]
           .filter(([,value]) => value).map(([label,value]) => [h('dt', {}, label), h('dd', {}, value)])),
       ],
       actions: [
-        Button({ label: 'Ver ficha', href: productHref(row.product) }),
+        (!context.scoped || context.demo) && Button({ label: 'Ver ficha', href: productHref(row.product) }),
         row.capture && Button({ label: 'Evidencia', href: path('revision', 'movimiento/' + row.id) }),
         row.session && Button({ label: 'Ver sesión', href: path('escaner', 'sesion/' + row.session) }),
         row.batch && Button({ label: 'Ver recibo', href: path('movimientos', 'recibo/' + row.batch) }),
@@ -213,7 +214,7 @@ export function createOperationsView({ service, context, onBranch }) {
       h('section', { class: 'panel operations-panel' }, h('h2', {}, 'Historial de inventario'),
         operationFilters.wait && h('p', { role: 'status' }, 'Sigue escribiendo el estilo…'),
         entries.length ? table(['Fecha', 'Producto', 'Sucursal', 'Origen', 'Anterior', 'Variación', 'Posterior', 'Detalle'],
-          entries.map(row => [date(row.at), h('div', {}, h('a', { href: productHref(row.product) }, row.style),
+          entries.map(row => [date(row.at), h('div', {}, context.scoped&&!context.demo ? h('strong',{},row.style) : h('a', { href: productHref(row.product) }, row.style),
             h('small', {}, row.color + ' · ' + row.size)), row.branchName,
           h('div', {}, operationNames[row.operation] || row.operation, h('small', {}, origins[row.origin])),
           row.previous, signed(row.delta), row.next, Button({ label: 'Ver movimiento', onClick: () => movementDetail(row) })]), 'Movimientos confirmados')
@@ -257,9 +258,11 @@ export function createOperationsView({ service, context, onBranch }) {
       blocked && h('p', { class: 'operations-message' }, chosen?.code==='JUAREZ'
         ? 'JUÁREZ admite capturas individuales autorizadas. Usa el Escáner para esas entradas.' : 'La empresa tiene deshabilitada la carga masiva.'),
       !cut && h('p', { class: 'operations-muted' }, selectedMode === 'sum'
-        ? 'Cada cantidad se suma al saldo oficial de su talla.'
+        ? context.demo ? 'Cada cantidad se suma al saldo de muestra de su talla.' : 'Cada cantidad se suma al saldo oficial de su talla.'
         : 'Cada cantidad reemplaza el saldo de esa talla. Un cero explícito establece saldo cero. Las tallas ausentes conservan su saldo.'),
       cut && h('p', { class: 'operations-muted' }, 'Compara el archivo con el saldo actual y guarda un corte para revisión. La fecha y hora se interpretan en la zona de este equipo.'),
+      context.demo ? Button({id:'ops-demo-example',label:cut?'Usar corte de muestra':'Usar carga de muestra',kind:'primary',
+        disabled:!chosen||blocked||!mayWrite(),onClick:()=>run(async()=>{location.hash=batchHref(await service.example(branch,cut));})}) :
       h('div', { class: 'field operations-file' }, h('label', { for: 'ops-file' }, cut ? 'Reporte de existencias SAZ' : 'Archivo de existencias'),
         h('input', { id: 'ops-file', class: 'field-control', type: 'file',
           accept: cut ? '.xls,.xlsx' : '.xlsx,.xls,.csv,.json', disabled: !chosen || blocked || !mayWrite(),
@@ -275,7 +278,7 @@ export function createOperationsView({ service, context, onBranch }) {
           onChange: value => { mapping[key] = value; render(); },
         })))),
       h('div', { class: 'operations-actions' },
-        Button({ id: 'ops-prepare', label: cut ? 'Comparar corte' : 'Validar y previsualizar', kind: 'primary', disabled: !ready || !mayWrite(),
+        !context.demo && Button({ id: 'ops-prepare', label: cut ? 'Comparar corte' : 'Validar y previsualizar', kind: 'primary', disabled: !ready || !mayWrite(),
           onClick: () => run(async sig => {
             const rows = await files.run(cut ? 'cut' : 'stock', { branch: chosen, mapping, mode: selectedMode });
             sig.throwIfAborted();
@@ -291,7 +294,7 @@ export function createOperationsView({ service, context, onBranch }) {
   function batches() {
     return h('section', { class: 'panel operations-panel' }, branchField(),
       h('h2', {}, screen() === 'cuts' ? 'Cortes registrados' : 'Importaciones registradas'),
-      entries.length ? table(['Origen', 'Fecha oficial', 'Sucursal', 'Estado', 'Filas', 'Detalle'],
+      entries.length ? table(['Origen', operationDateLabel, 'Sucursal', 'Estado', 'Filas', 'Detalle'],
         entries.map(batch => [batch.source_file, date(batch.compared_at), context.branches.find(b => b.id === batch.branch_id)?.name,
           stateBadge(batch.status), batch.summary.lines, Button({ label: 'Abrir lote', href: batchHref(batch) })]), 'Lotes registrados')
         : !busy && EmptyState({ title: 'Sin lotes en esta sucursal', icon: 'report' }), pager());
@@ -337,16 +340,16 @@ export function createOperationsView({ service, context, onBranch }) {
     if (note.length < 3 || note.length > 300) { issue = 'Escribe un motivo de 3 a 300 caracteres.'; render(); return; }
     ConfirmDialog({
       title: isReview ? 'Marcar el corte como revisado' : 'Confirmar carga de existencias',
-      description: isReview ? 'Se guarda tu nota y la fecha oficial de revisión.' :
+      description: context.demo ? 'La operación se aplicará a los datos de esta demostración.' : isReview ? 'Se guarda tu nota y la fecha oficial de revisión.' :
         batch.summary.changes + ' tallas cambiarán en ' + context.branches.find(b => b.id === batch.branch_id)?.name + '. El servidor volverá a cotejar el saldo.',
       confirmLabel: isReview ? 'Confirmar revisión' : 'Confirmar existencias',
       onConfirm: () => run(async sig => {
         if (isReview) await integration.review(batch.branch_id,batch.id,note,sig);
-        else await service.commit(batch.branch_id,batch.id,note,sig);
+        else { await service.commit(batch.branch_id,batch.id,note,sig);onChange?.(); }
         sig.throwIfAborted();
         reason = '';
         await load(sig);
-      }, isReview ? 'Revisión registrada.' : 'Carga confirmada. Recibo disponible.'),
+      }, context.demo ? (isReview?'Revisión simulada.':'Carga simulada. Recibo de muestra disponible.') : isReview ? 'Revisión registrada.' : 'Carga confirmada. Recibo disponible.'),
     });
   }
 
@@ -374,9 +377,9 @@ export function createOperationsView({ service, context, onBranch }) {
         h('div', { class: 'operations-actions' },
           Button({ label: 'Descargar control CSV', disabled: busy, onClick: () => downloadBatch('control') }),
           summary.issues > 0 && Button({ label: 'Incidencias CSV', disabled: busy, onClick: () => downloadBatch('issues') }),
-          cut && Button({ label: 'Excel por cargar', disabled: busy || batch.status !== 'reviewed' || !summary.toLoad, onClick: () => downloadBatch('update') })),
+          cut && !context.demo && Button({ label: 'Excel por cargar', disabled: busy || batch.status !== 'reviewed' || !summary.toLoad, onClick: () => downloadBatch('update') })),
         h('details', {}, h('summary', {}, 'Identificación del lote'),
-          h('dl', { class: 'operations-detail' }, h('dt', {}, 'Lote'), h('dd', {}, batch.id), h('dt', {}, 'Fecha oficial'), h('dd', {}, date(batch.compared_at)),
+          h('dl', { class: 'operations-detail' }, h('dt', {}, 'Lote'), h('dd', {}, batch.id), h('dt', {}, operationDateLabel), h('dd', {}, date(batch.compared_at)),
             h('dt', {}, 'Archivo SHA-256'), h('dd', {}, batch.source_hash),
             batch.receipt && [h('dt', {}, 'Recibo'), h('dd', {}, batch.receipt.run), h('dt', {}, 'Confirmado'), h('dd', {}, date(batch.receipt.at)),
               h('dt', {}, 'Responsable'), h('dd', {}, batch.receipt.actor), h('dt', {}, 'Motivo'), h('dd', {}, batch.receipt.reason)],
@@ -423,7 +426,7 @@ export function createOperationsView({ service, context, onBranch }) {
         })),
         h('div', { class: 'operations-actions' },
           Button({ label: 'Descargar CSV', kind: 'primary', disabled: busy || !entries.length, onClick: () => downloadStock(false) }),
-          report === 'pending' && activeBranch()?.code === 'JUAREZ' && Button({
+          !context.demo && report === 'pending' && activeBranch()?.code === 'JUAREZ' && Button({
             label: 'Excel de fichas SAZ', disabled: busy || !entries.length, onClick: () => downloadStock(true),
           }))),
       h('section', { class: 'panel operations-panel' },
@@ -432,7 +435,7 @@ export function createOperationsView({ service, context, onBranch }) {
           : ['Pares Rastro', ...(pending ? ['Registro SAZ','Saldo registrado','Diferencia'] : ['Marca','Corrida'])])],
           entries.map(row => {
             const status = row.registered ? 'Vinculada' : /precargado/i.test(row.state + row.source) ? 'Precargada' : 'Sin vínculo';
-            return [h('div', {}, h('a', { href: productHref(row.product) }, row.style), h('small', {}, row.color)), row.size || '—',
+            return [h('div', {}, context.scoped&&!context.demo ? h('strong',{},row.style) : h('a', { href: productHref(row.product) }, row.style), h('small', {}, row.color)), row.size || '—',
               ...(registered ? [status,row.external,row.reference] : [row.pairs,
                 ...(pending ? [status,row.external,row.pairs - row.external] : [row.brand,row.run])])];
           }), 'Existencias por talla')

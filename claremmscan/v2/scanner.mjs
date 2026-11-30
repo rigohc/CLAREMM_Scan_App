@@ -21,7 +21,7 @@ const badge = state => StatusBadge({ label: captureStates[state], tone: state ==
 const all = name => ({ id: '', name });
 const countLabel = (count, singular, plural = singular + 's') => count + ' ' + (count === 1 ? singular : plural);
 
-export function createScannerView({ workflow, context, isOnline, onOrganization }) {
+export function createScannerView({ workflow, context, isOnline, demoEvidence }) {
   const element = h('div', { class: 'module-page scan-workspace' });
   const video = h('video', { autoplay: true, playsinline: true, muted: true, 'aria-label': 'Vista en vivo de las etiquetas' });
   video.muted = true;
@@ -243,9 +243,10 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
         locationName(session.location) && ' · ' + locationName(session.location)),
       open ? h('div', { class: 'scan-viewfinder' }, video, h('span', { class: 'scan-frame', 'aria-hidden': 'true' }),
         h('span', { class: 'scan-guide' }, 'Encuadra las etiquetas'))
-        : imagePreview(lastPhoto?.id, available ? 'Abre la cámara o agrega fotos de etiquetas.' : 'Inicia o continúa una sesión para capturar.'),
+        : imagePreview(lastPhoto?.id, available ? (context.demo?'Usa una etiqueta sintética.':'Abre la cámara o agrega fotos de etiquetas.') : 'Inicia o continúa una sesión para capturar.'),
       h('div', { class: 'scan-actions scan-camera-actions' },
-        open ? Button({ id: 'scan-shutter', label: 'Tomar foto', kind: 'primary', disabled: busy || !available, onClick: async () => {
+        context.demo ? Button({id:'scan-demo-photo',label:'Usar foto de muestra',kind:'primary',disabled:busy||!available,
+          onClick:async()=>importPhotos(session,[await demoEvidence()])}) : open ? Button({ id: 'scan-shutter', label: 'Tomar foto', kind: 'primary', disabled: busy || !available, onClick: async () => {
           if (!video.videoWidth) { error = 'Espera a que cargue la cámara.'; render(); return; }
           const capturedAt = timestamp();
           const canvas = h('canvas', { width: video.videoWidth, height: video.videoHeight });
@@ -259,7 +260,7 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
           light = !light;
         }) }),
         open && Button({ label: 'Cerrar cámara', onClick: () => { cancelCamera(); render(); } }),
-        fileButton('Agregar fotos', files => importPhotos(session, files), { multiple: true, disabled: busy || !available }),
+        !context.demo && fileButton('Agregar fotos', files => importPhotos(session, files), { multiple: true, disabled: busy || !available }),
         Button({ label: 'Captura manual', disabled: !available, pressed: showManual, onClick: () => { showManual = !showManual; render(); } })),
       showManual && available && manualForm(session, ''));
   }
@@ -331,8 +332,6 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
         actions: [workflow.cloud && Button({ label: 'Sincronizar', disabled: busy || !isOnline(), onClick: syncCloud }),
           Button({ label: 'Centro de revisión', href: '#/revision' })] }),
       notice(),
-      context.organizations?.length > 1 && Select({ id: 'scan-organization', label: 'Empresa', values: context.organizations,
-        current: context.organization.id, disabled: !isOnline() || busy, onChange: onOrganization }),
       !workflow.canCapture && h('p', { class: 'scan-notice' }, 'Tu cuenta tiene permisos de consulta.'),
       h('div', { class: 'scan-grid' + (viewing?.status === 'active' ? ' scan-grid--active' : '') },
         h('div', { class: 'scan-main' }, cameraPanel(viewing, photos), photoHistory(viewing, photos)),
@@ -509,7 +508,7 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
       available && h('button', { class: 'button button--secondary', type: 'submit', disabled: busy }, 'Validar lectura')),
       h('div', { class: 'scan-actions' },
         candidate && Button({ label: 'Abrir ficha', href: productHref(candidate.id) }),
-        available && session && fileButton('Adjuntar aclaración', files => importPhotos(session, files, 'file', row.id), { disabled: busy }),
+        available && session && !context.demo && fileButton('Adjuntar aclaración', files => importPhotos(session, files, 'file', row.id), { disabled: busy }),
         available && Button({ label: 'Revisión de catálogo', disabled: busy || row.escalated, onClick: () => action(() => workflow.resolve(row.id, 'catalog')) }),
         available && Button({ label: 'Marcar duplicada', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'duplicate', edited.reviewReason)) }),
         available && Button({ label: 'Rechazar', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'rejected', edited.reviewReason)) }),
@@ -517,12 +516,12 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
           const readingChanged = readingFields.some(([key]) => row.reading[key] !== edited[key]) || Number(edited.quantity) !== row.quantity
             || edited.candidate !== row.candidate || edited.physicalDistinct !== row.physicalDistinct || (edited.reviewReason || '') !== (row.reviewReason || '');
           if (readingChanged) { error = 'Valida primero los cambios de la lectura.'; render(); return; }
-          ConfirmDialog({ title: 'Confirmar existencia física',
+          ConfirmDialog({ title: context.demo?'Confirmar captura de muestra':'Confirmar existencia física',
             description: `${row.quantity} par(es) de ${row.reading.style} · ${row.reading.color} · ${row.reading.size} en ${branchName(row.branch)}.`,
             confirmLabel: 'Confirmar pares', onConfirm: () => action(() => workflow.confirm(row.id)) });
         } }),
         row.state === 'ready' && !workflow.canConfirm && h('p', { class: 'scan-meta' }, 'La confirmación oficial está disponible en el entorno de pruebas.'),
-        row.receipt && h('p', { class: 'scan-meta' }, 'Recibo ', row.receipt.movement_id, ' · ', formatDate(row.receipt.received_at))));
+        row.receipt && h('p', { class: 'scan-meta' }, context.demo?'Recibo de muestra ':'Recibo ', row.receipt.movement_id, ' · ', formatDate(row.receipt.received_at))));
   }
 
   function review() {
@@ -570,12 +569,12 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
     traceMessage = '';
     if (!key) return;
     selectedCapture = null;
-    if (next.route.movementId && !workflow.cloud) {
+    if (next.route.movementId && !workflow.cloud && !context.demo) {
       traceMessage = 'Sin evidencia registrada para este movimiento.';
       return;
     }
     try {
-      const id = next.route.movementId ? await workflow.cloud.findMovement(key) : key;
+      const id = next.route.movementId ? (context.demo?(await workflow.overview()).captures.find(row=>row.receipt?.movement_id===key)?.id:await workflow.cloud.findMovement(key)) : key;
       if (id && workflow.cloud && isOnline() && !next.route.movementId) await workflow.cloud.sync();
       await refresh();
       if (closed || traceKey !== key) return;

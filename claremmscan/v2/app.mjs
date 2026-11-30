@@ -1,17 +1,16 @@
 import { h, Icon, AppShell, BranchSelector, EmptyState, PageHeader, Button, StatusBadge, Drawer, Dialog, ConfirmDialog,
   Select, SyncIndicator, MenuLinks, Toast } from './components.mjs';
 import { connect, createStore, loadContext, loadDashboard, pendingCaptures, rememberedBranch, rememberBranch, ALL_BRANCHES } from './data.mjs';
-import { demoContext, loadDemo } from './demo.mjs';
+import { createDemo, demoRoles } from './demo.mjs';
 import { Dashboard, Movements, summaryAbout, formatReadAt } from './dashboard.mjs';
 import { createInventoryRepository, rpcCatalogWriter, supabaseInventorySource } from './inventory-repository.mjs';
-import { demoInventorySource } from './inventory-demo.mjs';
 import { createInventoryView } from './inventory.mjs';
 import { openScanStore } from './scan-store.mjs';
 import { recognitionService } from './recognition.mjs';
 import { rpcScanWriter, scanWorkflow } from './scan-workflow.mjs';
 import { createScanCloud, scanCloudSource } from './scan-cloud.mjs';
 import { createLabelsView } from './labels.mjs';
-import { demoLabelSource, labelSource } from './labels-repository.mjs';
+import { labelSource } from './labels-repository.mjs';
 import { createScannerView } from './scanner.mjs';
 import { createOperationsView } from './operations.mjs';
 import { operationsService } from './operations-service.mjs';
@@ -30,6 +29,7 @@ const routes = [
 ];
 const emptyContext = { user: null, organization: null, role: null, branches: [], canOperate: false };
 function routeFromHash() {
+  if (location.hash==='#/empresa') return {key:'empresa',label:'Administración de empresa',icon:'settings'};
   if (location.hash==='#/plataforma') return {key:'plataforma',label:'Plataforma',icon:'settings'};
   if (location.hash==='#/trabajos') return {key:'trabajos',label:'Trabajos',icon:'report'};
   const operation = location.hash.match(/^#\/(movimientos|integraciones)\/(carga|lotes|nuevo|cortes|recibo|corte)(?:\/([a-f0-9-]{36}))?$/i);
@@ -53,13 +53,22 @@ function routeFromHash() {
 }
 const settings = new URL(location.href);
 const demo = settings.searchParams.get('demo') === '1';
+const demoRole = demoRoles.find(role=>role.id===settings.searchParams.get('rol'))?.id || 'admin';
+const sample = demo ? createDemo(demoRole) : null;
+let sampleReady = !sample;
+let sampleError;
 const readSidebar = () => { try { return localStorage.getItem('rastro-v2-sidebar') === 'compact'; } catch { return false; } };
 const root = document.getElementById('app');
 const state = createStore({
-  route: routeFromHash(), context: demo ? demoContext : emptyContext, demo, branch: ALL_BRANCHES, days: 7,
-  distribution: 'brands', online: navigator.onLine, collapsed: readSidebar(),
-  pending: null, loading: !demo, dashboard: demo ? loadDemo(ALL_BRANCHES, 7) : null, error: '',
+  route: routeFromHash(), context: sample?.context || emptyContext, demo, branch: sample?.context.scoped ? sample.context.branches[0].id : ALL_BRANCHES, days: 7,
+  distribution: 'brands', online: demo || navigator.onLine, collapsed: readSidebar(),
+  pending: null, loading: !demo, dashboard: sample?.dashboard(ALL_BRANCHES, 7) || null, error: '',
 });
+const navigation = view => [...routes,
+  view.demo && view.context.organization && {key:'empresa',label:'Empresa',icon:'settings',group:'Sistema'},
+  view.context.managed && view.context.organization && {key:'trabajos',label:'Trabajos',icon:'report',group:'Sistema'},
+  view.context.platform && {key:'plataforma',label:'Plataforma',icon:'settings',group:'Sistema'},
+].filter(Boolean);
 const cache = new Map();
 const maxCacheAge = 30_000;
 let client;
@@ -124,7 +133,7 @@ function repositoryFor(view) {
   if (inventoryContext !== view.context) {
     inventoryContext = view.context;
     const online = () => state.get().online && !view.context.offline;
-    const source = view.demo ? demoInventorySource() : supabaseInventorySource(client, view.context, { normalizedKeys });
+    const source = view.demo ? sample.source : supabaseInventorySource(client, view.context, { normalizedKeys });
     const traceSource = scanCloud && client && view.context.canOperate && !view.context.offline && !view.demo
       ? scanCloudSource(client, view.context) : null;
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
@@ -143,7 +152,7 @@ function startScanner(view) {
   if (scanView || !context.organization) return;
   if (!scanLoading && !scanError) {
     const repository = repositoryFor(view);
-    scanLoading = openScanStore(context.organization.id, context.user.id).then(store => {
+    scanLoading = (view.demo ? sample.seedScanner().then(()=>sample.store) : openScanStore(context.organization.id, context.user.id)).then(store => {
       if (context !== state.get().context) { store.close(); return; }
       const isOnline = () => state.get().online && !context.offline;
       const invalidateStock = () => {
@@ -157,17 +166,15 @@ function startScanner(view) {
         store, source: scanCloudSource(client, context), context, isOnline, onReceipt: invalidateStock,
       }) : null;
       const workflow = scanWorkflow({ store, context, isOnline, cloud, lookup: repository.captureLookup,
-        recognition: recognitionService({ remote: !view.demo && !context.offline, isOnline,
+        recognition: view.demo ? sample.recognition : recognitionService({ remote: !context.offline, isOnline,
           authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token }),
-        allowConfirmation: !view.demo && context.canOperate && (context.managed ? scanCloud || context.offlineScanCloud
-          : scanWrites || context.offlineScanWrites === true),
-        writer: cloud?.commit || (enabled ? rpcScanWriter(client) : null),
+        allowConfirmation: context.canOperate && (view.demo || (context.managed ? scanCloud || context.offlineScanCloud
+          : scanWrites || context.offlineScanWrites === true)),
+        writer: view.demo ? sample.writeScan : cloud?.commit || (enabled ? rpcScanWriter(client) : null),
         onReceipt: invalidateStock,
       });
       cloud?.start();
-      scanView = createScannerView({ workflow, context, isOnline, onOrganization: id => {
-        if (isOnline()) chooseOrganization(id);
-      } });
+      scanView = createScannerView({workflow,context,isOnline,demoEvidence:sample?.demoEvidence});
       void scanView.refresh();
       void scanView.reconnect();
     }).catch(error => { if (context === state.get().context) scanError = error.message; }).finally(() => {
@@ -195,7 +202,7 @@ function scannerScreen(view) {
 function labelsScreen(view) {
   if (view.demo || view.context.labelPilot) {
     labelsView ||= createLabelsView({ context: view.context, source: view.demo
-      ? demoLabelSource() : labelSource(client, view.context, repositoryFor(view)) });
+      ? sample.labels : labelSource(client, view.context, repositoryFor(view)) });
     return labelsView.mount(view);
   }
   return h('div', { class: 'module-page' }, PageHeader({ title: 'Etiquetas' }),
@@ -216,7 +223,7 @@ async function refreshDashboard({ force = false, notify = false } = {}) {
   const view = state.get();
   if (!conditions() || !view.context.organization) return;
   if (view.demo) {
-    state.set({ dashboard: loadDemo(view.branch, view.days), loading: false, error: '' });
+    state.set({ dashboard: sample.dashboard(view.branch, view.days), loading: false, error: '' });
     if (notify) Toast({ message: 'Ejemplo actualizado.' });
     return;
   }
@@ -296,7 +303,7 @@ function filters() {
 
 function more() {
   const drawer = Drawer({ title: 'Módulos',
-    content: MenuLinks({ routes, current: state.get().route.key, onNavigate: () => drawer.close() }) });
+    content: MenuLinks({ routes:navigation(state.get()), current: state.get().route.key, onNavigate: () => drawer.close() }) });
 }
 
 function account() {
@@ -305,7 +312,7 @@ function account() {
     content: h('div', { class: 'account-details' },
       view.context.user && h('p', {}, view.context.user.email || 'Usuario autenticado'),
       view.context.organization && h('p', {}, view.context.organization.name),
-      view.context.tenantPilot && view.online && tenantChooser(view.context,chooseOrganization,'account-tenant-picker'),
+      !view.demo && view.context.tenantPilot && view.online && tenantChooser(view.context,chooseOrganization,'account-tenant-picker'),
       SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo })),
     actions: view.demo ? [Button({ label: 'Salir de demo', onClick: handlers.exitDemo })]
       : [Button({ label: 'Abrir sesión', href: '../#cloudCard', trailing: 'arrow' })],
@@ -323,7 +330,7 @@ function chooseOrganization(id) {
 }
 
 function tenantScreen(view,mode) {
-  tenantView ||= createTenantView({client,context:view.context,onSelect:chooseOrganization,
+  tenantView ||= createTenantView({client,demoSource:sample?.demoTenant,context:view.context,onSelect:chooseOrganization,
     refresh:()=>{if(activeSession) void useSession(activeSession,{verify:true});}});
   return tenantView.mount(view,mode);
 }
@@ -363,21 +370,27 @@ function configuration(view) {
     h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Cuenta'),
       view.context.user ? h('p', {}, view.context.user.email) : h('p', {}, 'Sesión pendiente.'),
       view.context.role && !view.demo && h('p', {}, `Permiso de la empresa · ${({ admin: 'Administración', editor: 'Edición', operator: 'Operación', viewer: 'Consulta' })[view.context.role] || 'Consulta'}`),
-      Button({ label: 'Cuenta en CLAREMM Scan', href: '../#cloudCard', trailing: 'arrow' })),
+      view.demo ? Button({ label: 'Administración de empresa', href: '#/empresa', trailing: 'arrow' }) :
+        Button({ label: 'Cuenta en CLAREMM Scan', href: '../#cloudCard', trailing: 'arrow' })),
     h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Datos y conexión'),
       SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo }),
       view.dashboard?.readAt && h('p', {}, 'Última consulta · ' + formatReadAt(view.dashboard.readAt)),
-      Button({ label: 'Fuentes de indicadores', icon: 'help', onClick: () => Dialog({ title: 'Fuentes de indicadores', content: summaryAbout() }) }),
+      Button({ label: 'Fuentes de indicadores', icon: 'help', onClick: () => Dialog({ title: 'Fuentes de indicadores', content: summaryAbout(view.demo) }) }),
       view.demo ? Button({ label: 'Salir de demo', onClick: handlers.exitDemo }) : Button({ label: 'Ver demostración', onClick: handlers.enterDemo })));
 }
 
 function screen(view) {
+  if (!sampleReady) return h('div',{class:'module-page'},PageHeader({title:view.route.label}),
+    EmptyState({title:sampleError?'No se abrió la demostración':'Preparando datos de ejemplo…',description:sampleError}));
+  if (view.demo && view.route.key==='configuracion') return h('div',{class:'module-page'},PageHeader({title:'Configuración'}),configuration(view));
+  if (view.demo && ['empresa','trabajos','plataforma'].includes(view.route.key)) return tenantScreen(view,view.route.key==='empresa'?'configuracion':view.route.key);
+  if (view.demo && demoRole==='platform' && view.route.key!=='plataforma') return tenantScreen(view,'plataforma');
   if (view.context.tenantPilot && view.context.user && client &&
     ['configuracion','plataforma','trabajos'].includes(view.route.key)) return tenantScreen(view,view.route.key);
   if (['plataforma','trabajos'].includes(view.route.key)) return h('div',{class:'module-page'},
     PageHeader({title:view.route.label}),EmptyState({title:'Inicia sesión en el piloto SaaS'}));
   if (view.context.tenantPilot && view.context.user && !view.context.organization && client) return tenantScreen(view,'configuracion');
-  if (view.context.scoped && view.route.key==='inventario' && client) return tenantScreen(view,'scoped');
+  if (view.context.scoped && view.route.key==='inventario' && (client || view.demo && !view.route.productId)) return tenantScreen(view,'scoped');
   if (view.context.scoped && !view.context.canOperate && ['escaner','revision','etiquetas'].includes(view.route.key)) return h('div',{class:'module-page'},PageHeader({title:view.route.label}),
     EmptyState({title:'Consulta por sucursal',description:'Esta membresía usa el inventario acotado y los reportes de su sucursal.',
       actions:[Button({label:'Abrir inventario',href:'#/inventario'}),Button({label:'Ver trabajos',href:'#/trabajos'})]}));
@@ -388,7 +401,9 @@ function screen(view) {
   if (view.context.managed && view.route.key==='integraciones' && !view.context.features?.saz) return h('div',{class:'module-page'},
     PageHeader({title:'Integraciones'}),EmptyState({title:'SAZ está desactivado para esta empresa',actions:[Button({label:'Ver configuración',href:'#/configuracion'})]}));
   if (view.context.operationsPilot && operationsRoutes.includes(view.route.key)) {
-    operationsView ||= createOperationsView({ context: view.context, onBranch: setBranch, service: operationsService(client, view.context, {
+    operationsView ||= createOperationsView({ context: view.context, onBranch: setBranch, onChange:view.demo?()=>{
+      inventoryRepository?.invalidate();inventoryView?.refresh();invalidateDashboard();
+    }:undefined,service: view.demo ? sample.operations : operationsService(client, view.context, {
       isOnline: () => state.get().online && state.get().context === view.context,
       onChange: () => {
         inventoryRepository?.invalidate();
@@ -411,13 +426,20 @@ function render(view) {
   const active = document.activeElement;
   const id = active?.id;
   const activeHref = active?.closest('.nav-link,.mobile-link')?.getAttribute('href');
-  root.replaceChildren(AppShell({ routes, route: view.route, context: view.context, state: view, handlers, content: screen(view) }));
+  const banner=view.demo && h('div',{class:'demo-note'},h('div',{},h('strong',{},'Modo demostración'),
+    h('span',{},'Datos de ejemplo. Los cambios se reinician al recargar.')),
+    Select({id:'demo-role',label:'Rol de demostración',current:demoRole,values:demoRoles,onChange:role=>{
+      const url=new URL(location.href);url.searchParams.set('rol',role);url.hash=role==='platform'?'#/plataforma':'#/inicio';location.assign(url);
+    }}),h('button',{type:'button',class:'text-link',onclick:handlers.exitDemo},'Salir de demo'));
+  root.replaceChildren(AppShell({ routes:navigation(view), route: view.route, context: view.context, state: view, handlers, content:[banner,screen(view)] }));
   if (id) document.getElementById(id)?.focus({ preventScroll: true });
   else if (activeHref) [...root.querySelectorAll('a[href]')].find(item => item.getAttribute('href') === activeHref && item.offsetParent)?.focus({ preventScroll: true });
   document.title = `Rastro · ${view.route.label}`;
 }
 state.subscribe(render);
 render(state.get());
+if (sample) void sample.seed().then(()=>{sampleReady=true;render(state.get());return refreshDashboard();})
+  .catch(error=>{sampleError=error.message;render(state.get());});
 
 window.addEventListener('hashchange', () => {
   const route = routeFromHash();
@@ -444,6 +466,7 @@ window.addEventListener('online', () => {
   if (!client && !state.get().demo) void initialize();
 });
 window.addEventListener('offline', () => {
+  if (demo) return;
   dashboardRequest?.abort();
   state.set({ online: false, loading: false });
 });

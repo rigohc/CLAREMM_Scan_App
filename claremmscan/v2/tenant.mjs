@@ -17,19 +17,20 @@ export function tenantChooser(context, onSelect, id = 'tenant-picker') {
     }))],onChange:value=>{if(value) onSelect(value);}});
 }
 
-export function createTenantView({client,context,onSelect,refresh}) {
+export function createTenantView({client,demoSource,context,onSelect,refresh}) {
   const element=h('div',{class:'module-page tenant-page'});
   const life=new AbortController();
   const files=operationsFiles();
   const ref=context.organization?.id;
-  const queue=ref ? jobService(client,ref) : null;
-  const request=(name,args={},signal)=>tenantRpc(client,'rastro_'+name,args,signal);
+  const queue=demoSource?.queue || (ref ? jobService(client,ref) : null);
+  const request=demoSource?.request || ((name,args={},signal)=>tenantRpc(client,'rastro_'+name,args,signal));
   let view, current, details, list=[], platform=[], platformCursor, stock=[], cursor, query='', queryStyle=null;
   let busy=false, message='', error='', invitation='', loadedScope, activeRequest;
   const formatDate=new Intl.DateTimeFormat('es-MX',{dateStyle:'medium',timeStyle:'short',
     timeZone:context.organization?.timezone || 'America/Mexico_City'});
   const date=value=>value ? formatDate.format(new Date(value)) : '—';
   const isAdmin=context.managed && context.role==='admin' && !context.scoped;
+  const editAdmin=isAdmin && !context.demo;
   const ownBranch=()=>view.branch==='all' ? context.branches[0]?.id : view.branch;
   const signal=()=>AbortSignal.any([life.signal,AbortSignal.timeout(90_000)]);
 
@@ -57,7 +58,7 @@ export function createTenantView({client,context,onSelect,refresh}) {
   const items=(records,each,empty)=>records?.length ? h('ul',{class:'tenant-list'},records.map(each)) : h('p',{class:'tenant-muted'},empty);
   function identity() {
     return panel('Empresa activa',tenantChooser(context,onSelect), context.suspended && h('p',{role:'status'},'La empresa está suspendida. Selecciona otra para continuar.'),
-      ref && Button({label:'Guardar como predeterminada',disabled:busy||!view.online,onClick:()=>run(sig=>
+      ref && !context.demo && Button({label:'Guardar como predeterminada',disabled:busy||!view.online,onClick:()=>run(sig=>
         request('tenant_default',{p_org:ref},sig),'Preferencia actualizada.')}));
   }
   function onboarding() {
@@ -108,18 +109,18 @@ export function createTenantView({client,context,onSelect,refresh}) {
     if (!details) return null;
     const { profile,plan,usage,members,locations,invites,audit,evidenceBytes }=details;
     const info=panel('Perfil empresarial',h('p',{},profile.name,' · ',profile.currency,' · ',profile.timezone),
-      isAdmin && form('tenant-profile',[field('name','Nombre comercial',profile.name),
+      editAdmin && form('tenant-profile',[field('name','Nombre comercial',profile.name),
         field('currency','Moneda',profile.currency,currencies.map(id=>({id,name:id}))),
         field('timezone','Zona horaria',profile.timezone),field('business','Tipo de negocio',profile.business,values(businessTypes)),
         field('attributes','Atributos disponibles',profile.attributes.join(', '))],
       submit('profile',draft=>({...draft,attributes:draft.attributes.split(',').map(item=>item.trim()).filter(Boolean)}))));
     const branches=panel('Sucursales',items(context.branches,branch=>h('li',{},h('strong',{},branch.name),
-      h('small',{},branch.code),isAdmin && h('details',{},h('summary',{},'Editar nombre'),form('branch-'+branch.id,[
+      h('small',{},branch.code),editAdmin && h('details',{},h('summary',{},'Editar nombre'),form('branch-'+branch.id,[
         field('name','Nombre',branch.name)],submit('branch_name',draft=>({...draft,branch:branch.id}))))),'Sin sucursales activas.'),
-      isAdmin && form('branch',[field('name','Nombre'),field('code','Código')],submit('branch'),'Agregar sucursal'));
+      editAdmin && form('branch',[field('name','Nombre'),field('code','Código')],submit('branch'),'Agregar sucursal'));
     const storage=panel('Ubicaciones',items(locations,item=>h('li',{},[item.room,item.zone,item.shelf].filter(Boolean).join(' · '),
       h('small',{},context.branches.find(branch=>branch.id===item.branch_id)?.name)),'Sin ubicaciones registradas.'),
-      isAdmin && form('location',[field('branch','Sucursal','',branchesFor(context)),field('room','Cuarto'),field('zone','Zona'),field('shelf','Estante')],
+      editAdmin && form('location',[field('branch','Sucursal','',branchesFor(context)),field('room','Cuarto'),field('zone','Zona'),field('shelf','Estante')],
       submit('location',draft=>({...draft,branch:draft.branch||null})),'Agregar ubicación'));
     const usagePanel=plan && panel('Plan y consumo',h('p',{},plan.name,' · ',profile.subscription),
       h('dl',{class:'tenant-stats'},[
@@ -130,13 +131,13 @@ export function createTenantView({client,context,onSelect,refresh}) {
     const policies=panel('Políticas de inventario',h('p',{},'Versión ',profile.policy_version,' · Carga ',profile.bulk?'habilitada':'deshabilitada',
       ' · SAZ ',profile.saz?'habilitado':'deshabilitado'),
       h('p',{class:'tenant-muted'},'La carga administrada suma cantidades. Los cambios conservan las protecciones de stock.'),
-      isAdmin && form('tenant-policy',[field('bulk','Carga masiva',String(profile.bulk),values({true:'Habilitada',false:'Deshabilitada'})),
+      editAdmin && form('tenant-policy',[field('bulk','Carga masiva',String(profile.bulk),values({true:'Habilitada',false:'Deshabilitada'})),
         field('saz','Conciliación SAZ',String(profile.saz),values({true:'Habilitada',false:'Deshabilitada'})),field('reason','Motivo')],
       submit('policy',draft=>({version:profile.policy_version,bulk:draft.bulk==='true',saz:draft.saz==='true',reason:draft.reason}))));
     const users=isAdmin && panel('Usuarios e invitaciones',
       items(members,member=>h('li',{},h('strong',{},member.email),h('small',{},roleNames[member.role]+(member.branches?.length?` · ${member.branches.length} sucursal(es)`:' · Toda la empresa')),
-        member.actor!==context.user.id && memberEdit(member)),'Sin miembros.'),
-      form('tenant-invite',[field('email','Correo'),field('role','Rol','viewer',values(roleNames)),
+        editAdmin && member.actor!==context.user.id && memberEdit(member)),'Sin miembros.'),
+      editAdmin && form('tenant-invite',[field('email','Correo'),field('role','Rol','viewer',values(roleNames)),
         field('branch','Alcance','',[{id:'',name:'Toda la empresa'},...context.branches])],
       submit('invite',draft=>({...draft,branch:draft.branch||null})),'Generar invitación'),
       invitation && h('div',{class:'tenant-invitation'},h('p',{},'Comparte este código con la cuenta destinataria. Expira en 48 horas.'),
@@ -150,7 +151,7 @@ export function createTenantView({client,context,onSelect,refresh}) {
         h('div',{class:'tenant-actions'},Button({label:'Abrir inventario',href:'#/inventario'}),
           Button({label:'Plantillas de etiquetas',href:'#/etiquetas'}),
           profile.saz && Button({label:'Integraciones SAZ',href:'#/integraciones'})),
-        ['admin','editor'].includes(context.role) && form('tenant-product',[
+        !context.demo && ['admin','editor'].includes(context.role) && form('tenant-product',[
           field('style','Estilo'),field('color','Color'),field('run','Corrida'),field('brand','Marca'),field('line','Línea'),field('barcode','Código de barras')],
         draft=>run(sig=>request('tenant_create_product',{p_org:ref,p_id:crypto.randomUUID(),p_value:draft},sig),'Ficha creada.'),
         'Crear ficha')),
@@ -171,7 +172,7 @@ export function createTenantView({client,context,onSelect,refresh}) {
       h('div',{class:'tenant-actions'},Button({label:'Actualizar',disabled:busy,onClick:()=>run(loadJobs)}),
         Button({label:'Preparar reporte de sucursal',disabled:!ownBranch()||busy,onClick:()=>run(async sig=>{
           await queue.enqueue(crypto.randomUUID(),ownBranch(),'stock_report',{},sig);await loadJobs(sig);
-        },'Reporte en cola.')})),
+        },context.demo?'Reporte de muestra listo.':'Reporte en cola.')})),
       items(list,job=>h('li',{},h('strong',{},kinds[job.kind]),h('small',{},date(job.created_at),' · ',job.input_rows==null?'':number.format(job.input_rows)+' filas · ',
         String(job.attempts),' intento(s)'),
       StatusBadge({label:states[job.state],tone:job.state==='completed'?'success':job.error?'warning':'info'}),
@@ -243,7 +244,7 @@ export function createTenantView({client,context,onSelect,refresh}) {
     current==='plataforma' ? context.platform ? platformPanel() : EmptyState({title:'Acceso de plataforma requerido'})
       : current==='trabajos' ? queue&&context.managed ? jobs() : EmptyState({title:'Selecciona una empresa administrada'})
         : current==='scoped' ? branchStock()
-          : [identity(),!ref&&context.platform&&Button({label:'Plataforma',href:'#/plataforma'}),onboarding(),ref&&company()]);
+          : [identity(),!ref&&context.platform&&Button({label:'Plataforma',href:'#/plataforma'}),!context.demo&&onboarding(),ref&&company()]);
   }
   return {
     mount(next,mode) {

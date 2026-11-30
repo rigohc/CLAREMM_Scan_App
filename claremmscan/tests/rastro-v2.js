@@ -86,7 +86,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-function stubSupabase() {
+function stubSupabase(userId = 'test-user') {
   const now = new Date().toISOString();
   const state = { requests: [], receipts: [], auth: null, role: 'operator', company: 'test-company', name: 'Cuenta de pruebas', style: '000034' };
   window.fixture = state;
@@ -104,7 +104,7 @@ function stubSupabase() {
     id: 'm1', branch_id: 'j', operation: 'add', created_at: now, quantity: 4, previous_quantity: 0, new_quantity: 4,
     reason: 'Captura scanner', product_variants: { size: '21.0', products: { estilo: '000034', color: 'NEGRO' } },
   }];
-  const session = { user: { id: 'test-user', email: 'pruebas@example.invalid' } };
+  const session = { user: { id: userId, email: 'pruebas@example.invalid' } };
   state.session = session;
   window.supabase = { createClient: () => ({
     auth: {
@@ -191,10 +191,12 @@ async function run() {
     await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
     const pending = new Map();
     const exceptions = [];
+    const traffic = [];
     let count = 0;
     socket.onmessage = event => {
       const message = JSON.parse(event.data);
       if (message.method === 'Runtime.exceptionThrown') exceptions.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+      if (message.method === 'Network.requestWillBeSent') traffic.push(message.params.request.url);
       const command = pending.get(message.id);
       if (!command) return;
       pending.delete(message.id);
@@ -220,6 +222,11 @@ async function run() {
     await send('Runtime.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['https://*'] });
+    if (process.env.RASTRO_PRODUCT_ACCEPTANCE==='1') {
+      await require('./rastro-product-acceptance.js')({send,evaluate,go,click,until,viewport,screenshotsDir,traffic});
+      assert.deepEqual(exceptions,[]);
+      return;
+    }
     if (saasFixture) {
       const sdk=await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_SDK,'utf8');
       await require('./rastro-saas-browser.js')({send,evaluate,go,click,until,viewport,screenshotsDir,fixture:saasFixture,sdk});
@@ -302,14 +309,14 @@ async function run() {
     }
     await evaluate("location.hash='#/movimientos'");
     await ready('Movimientos');
-    await evaluate("const filter=document.querySelector('#movement-filter');filter.value='COS901';filter.dispatchEvent(new Event('input'))");
-    assert.equal(await evaluate("document.querySelectorAll('.table-action').length"), 1);
-    await click('.table-action');
-    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Cantidad nueva')"));
+    await evaluate("{const filter=document.querySelector('#ops-query');filter.value='COS901';filter.dispatchEvent(new Event('input'));filter.form.requestSubmit();}");
+    await until(() => evaluate("document.querySelectorAll('.operations-table tbody button').length===1"));
+    await click('.operations-table tbody button');
+    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Existencia posterior')"));
     await click('dialog .overlay-heading button');
     await viewport(390);
     await click('#more-menu');
-    assert.equal(await evaluate("document.querySelectorAll('dialog nav a').length"), 9);
+    assert.equal(await evaluate("document.querySelectorAll('dialog nav a').length"), 11);
     await click('dialog a[href="#/inicio"]');
     await ready('Resumen de inventario');
     await click('#mobile-filters');
@@ -383,6 +390,8 @@ async function run() {
     }
     await click('#product-content-photos');
     assert.ok(await evaluate("document.querySelector('.product-tab-panel').textContent.includes('Fotografía de producto')"));
+    await choose('#product-run', 'cos-niñas');
+    await choose('#product-branch', 'demo-jrz');
     await click('#product-content-history');
     await until(() => evaluate("document.querySelector('.product-tab-panel').textContent.includes('Captura de muestra')"));
     await click('.product-breadcrumb a');
@@ -500,7 +509,10 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('.demo-note') && document.querySelector('.metric-value').textContent !== '—'"));
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
-    await evaluate("location.hash='#/escaner'");
+    const cameraScript = await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: '(' + stubSupabase.toString() + ')("camera-test-user")',
+    });
+    await go('/v2/?scan-pilot=1#/escaner');
     await ready('Escáner');
     await until(() => evaluate("document.querySelector('#scan-new-room')"));
     await evaluate(`{ for (const [id, value] of Object.entries({ room: '01', zone: 'Botas', shelf: 'A3' })) {
@@ -520,8 +532,8 @@ async function run() {
       const c = canvas.getContext('2d');
       c.fillStyle = '#594f38'; c.fillRect(0,0,480,320);
       c.fillStyle = '#eee9df'; c.fillRect(58,44,364,224);
-      c.fillStyle = '#20251d'; c.font = 'bold 29px sans-serif'; c.fillText('COS901  NEGRO', 87, 105);
-      c.font = 'bold 52px sans-serif'; c.fillText('17.5', 87, 177);
+      c.fillStyle = '#20251d'; c.font = 'bold 29px sans-serif'; c.fillText('000034  NEGRO', 87, 105);
+      c.font = 'bold 52px sans-serif'; c.fillText('21.0', 87, 177);
       for (let x=89;x<310;x+=6) c.fillRect(x,204,x%4===0?2:3,30);
       const blob = await new Promise(resolve => canvas.toBlob(resolve));
       const transfer = new DataTransfer();
@@ -541,7 +553,7 @@ async function run() {
     }
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Leer a mano').click()");
     await evaluate(`{
-      for (const [id, value] of Object.entries({ style:'COS901', color:'NEGRO', size:'17.5' })) {
+      for (const [id, value] of Object.entries({ style:'000034', color:'NEGRO', size:'21.0' })) {
         const field = document.getElementById('scan-manual-'+id);
         field.value = value;
         field.dispatchEvent(new Event('input'));
@@ -551,7 +563,7 @@ async function run() {
     await waitForReview();
     async function waitForReview() {
       await ready('Centro de revisión');
-      await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'COS901'"));
+      await until(() => evaluate("document.querySelector('#scan-review-style')?.value === '000034'"));
     }
     await click('.scan-detail form button[type=submit]');
     await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Lista para confirmar')"));
@@ -571,6 +583,7 @@ async function run() {
       ? await evaluate("import('../tests/rastro-scanner-browser.mjs').then(m=>m.scannerBenchmark())") : null;
     if (scanBenchmark) console.log(JSON.stringify({ scanBenchmark }));
 
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: cameraScript.identifier });
     const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + stubSupabase.toString() + ')()' });
     await viewport(1440);
     await go('/v2/#/inicio');

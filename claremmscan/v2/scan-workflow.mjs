@@ -28,7 +28,7 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, clou
   const cancel = new AbortController();
   const signal = cancel.signal;
   const sharedAudit = Boolean(cloud || context.offlineScanCloud);
-  const canCapture = context.demo || context.canOperate;
+  const canCapture = context.canOperate;
   let processing;
   let syncing;
   let retryTimer;
