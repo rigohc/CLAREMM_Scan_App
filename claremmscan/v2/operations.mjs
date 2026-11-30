@@ -152,7 +152,7 @@ export function createOperationsView({ service, context, onBranch }) {
 
   function branchField(required = false) {
     return Select({ id: 'ops-branch', label: 'Sucursal', current: branch, disabled: busy,
-      values: [{ id: 'all', name: required ? 'Selecciona una sucursal' : 'Todas las sucursales' }, ...context.branches],
+      values: context.scoped ? context.branches : [{ id: 'all', name: required ? 'Selecciona una sucursal' : 'Todas las sucursales' }, ...context.branches],
       onChange: onBranch });
   }
 
@@ -243,18 +243,20 @@ export function createOperationsView({ service, context, onBranch }) {
   function fileDialog() {
     const cut = isCut();
     const chosen = activeBranch();
+    const maySet = !context.managed || context.features?.legacySet && chosen?.code === 'NUEVO_LEON';
+    const selectedMode = maySet ? mode : 'sum';
     const blocked = !cut && (chosen?.code === 'JUAREZ' || context.managed && !context.features?.bulk);
     const ready = chosen && !blocked && fileRead && (cut ? cutoff : validateMapping(fileRead.headers, mapping));
     return h('section', { class: 'panel operations-panel' },
       h('div', { class: 'operations-fields' }, branchField(true),
         cut ? Input({ id: 'ops-cutoff', label: 'Fecha y hora del corte', type: 'datetime-local', value: cutoff,
           disabled: busy, onInput: value => { cutoff = value; element.querySelector('#ops-prepare').disabled = !value || !fileRead || !mayWrite(); } })
-          : Select({ id: 'ops-mode', label: 'Modo de carga', current: mode, disabled: busy,
-            values: options(context.managed ? [['sum','Agregar cantidades']] : [['sum','Agregar cantidades'],['set','Establecer saldo objetivo']]),
+          : Select({ id: 'ops-mode', label: 'Modo de carga', current: selectedMode, disabled: busy,
+            values: options(maySet ? [['sum','Agregar cantidades'],['set','Establecer saldo objetivo']] : [['sum','Agregar cantidades']]),
             onChange: value => { mode = value; render(); } })),
       blocked && h('p', { class: 'operations-message' }, chosen?.code==='JUAREZ'
         ? 'JUÁREZ admite capturas individuales autorizadas. Usa el Escáner para esas entradas.' : 'La empresa tiene deshabilitada la carga masiva.'),
-      !cut && h('p', { class: 'operations-muted' }, mode === 'sum'
+      !cut && h('p', { class: 'operations-muted' }, selectedMode === 'sum'
         ? 'Cada cantidad se suma al saldo oficial de su talla.'
         : 'Cada cantidad reemplaza el saldo de esa talla. Un cero explícito establece saldo cero. Las tallas ausentes conservan su saldo.'),
       cut && h('p', { class: 'operations-muted' }, 'Compara el archivo con el saldo actual y guarda un corte para revisión. La fecha y hora se interpretan en la zona de este equipo.'),
@@ -275,11 +277,11 @@ export function createOperationsView({ service, context, onBranch }) {
       h('div', { class: 'operations-actions' },
         Button({ id: 'ops-prepare', label: cut ? 'Comparar corte' : 'Validar y previsualizar', kind: 'primary', disabled: !ready || !mayWrite(),
           onClick: () => run(async sig => {
-            const rows = await files.run(cut ? 'cut' : 'stock', { branch: chosen, mapping, mode });
+            const rows = await files.run(cut ? 'cut' : 'stock', { branch: chosen, mapping, mode: selectedMode });
             sig.throwIfAborted();
             const meta = { file: selection.file, hash: selection.hash, sheet: worksheet };
             const batch = cut ? await integration.prepare('saz', branch, { ...meta, cutoff: new Date(cutoff).toISOString() }, rows, sig)
-              : await service.prepare(branch, { ...meta, mode, kind: 'import', mapping }, rows, sig);
+              : await service.prepare(branch, { ...meta, mode: selectedMode, kind: 'import', mapping }, rows, sig);
             sig.throwIfAborted();
             location.hash = batchHref(batch);
           }) }),

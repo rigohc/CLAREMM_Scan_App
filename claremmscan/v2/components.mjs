@@ -91,8 +91,8 @@ export function Select({ id, label, values, current, icon, onChange, compact, di
     h('div', { class: 'select-input' }, icon && Icon(icon, 17), control, Icon('chevron', 14)));
 }
 
-export function BranchSelector({ branches, current, onChange, compact = true, id = 'active-branch' }) {
-  return Select({ id, label: 'Sucursal activa', icon: 'store', values: [{ id: 'all', name: 'Todas las sucursales' }, ...branches],
+export function BranchSelector({ branches, current, onChange, compact = true, allowAll = true, id = 'active-branch' }) {
+  return Select({ id, label: 'Sucursal activa', icon: 'store', values: allowAll ? [{ id: 'all', name: 'Todas las sucursales' }, ...branches] : branches,
     current, onChange, compact, disabled: !branches.length });
 }
 
@@ -252,7 +252,7 @@ export function Topbar({ title, context, state, onBranch, onFilters, onAccount }
     h('a', { class: 'brand topbar-brand', href: '#/inicio' }, h('img', { src: './icon.svg', width: 34, height: 34, alt: '' }), h('span', {}, 'Rastro')),
     h('p', { class: 'topbar-title' }, title),
     h('div', { class: 'topbar-actions' },
-      h('div', { class: 'topbar-branch' }, BranchSelector({ branches: context.branches, current: state.branch, onChange: onBranch })),
+      h('div', { class: 'topbar-branch' }, BranchSelector({ branches: context.branches, current: state.branch, onChange: onBranch, allowAll: !context.scoped })),
       Button({ id: 'mobile-filters', label: 'Filtros y sucursal', icon: 'filters', iconOnly: true, onClick: onFilters }),
       SyncIndicator({ online: state.online, busy: state.loading, demo: context.demo, compact: true }),
       h('button', { class: 'account', type: 'button', id: 'account-button', onclick: onAccount, 'aria-label': 'Cuenta y estado' },

@@ -22,6 +22,27 @@ module.exports=async ({send,evaluate,go,until,viewport,screenshotsDir,fixture,sd
     }
   };
   const offline=value=>send('Network.emulateNetworkConditions',{offline:value,latency:0,downloadThroughput:value?0:-1,uploadThroughput:value?0:-1});
+  if(fixture.scoped){
+    const hook=await inject(fixture.session);
+    try {
+      await go(entry+'#/inventario');
+      await until(()=>contains('main','Existencias de la sucursal'));
+      await until(()=>contains('main','000034'));
+      assert.equal(await evaluate('Boolean(document.querySelector("#active-branch option[value=all]"))'),false);
+      await screen(375,'rc-inventario-sucursal-mobile.png');
+      await evaluate("location.hash='#/escaner'");
+      await until(()=>contains('main','Captura manual'));
+      await screen(768,'rc-escaner-sucursal-tablet.png');
+      await evaluate("location.hash='#/etiquetas'");
+      await until(()=>contains('main','Etiquetas'));
+      assert.ok(!(await contains('main','Esta membresía usa el inventario acotado')));
+      await evaluate("location.hash='#/movimientos'");
+      await until(()=>contains('main','000034'));
+      await screen(1440,'rc-movimientos-sucursal-desktop.png');
+      console.log(JSON.stringify({browser:'inventario, escáner, etiquetas y movimientos por sucursal',widths:[375,768,1440]}));
+    } finally { await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:hook.identifier}); }
+    return;
+  }
   const run=async()=>{
     let hook=await inject(fixture.session);
     await go(entry+'#/configuracion');

@@ -1,0 +1,115 @@
+name: Rastro CI
+on:
+  pull_request:
+    paths: ['claremmscan/**', 'docs/**', '.github/workflows/rastro-*']
+  push:
+    branches: ['feat/rastro-v2-shell']
+    paths: ['claremmscan/**', '.github/workflows/rastro-*']
+  workflow_dispatch:
+    inputs:
+      capacity:
+        description: Medir hasta 50 000 filas en Supabase local
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      capacity:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Syntax, lint and domain contracts
+        run: |
+          git ls-files -z 'claremmscan/*.js' 'claremmscan/*.mjs' | xargs -0 -n1 node --check
+          npx --yes oxlint@1.28.0 claremmscan/v2 claremmscan/api claremmscan/scripts --ignore-pattern vendor
+          for file in inventory-search branch-upload-core corridas-core saz-reconcile saz-prep-excel relational-stock-cutover api-catalog api-corridas rastro-ocr rastro-rc-config; do
+            node "claremmscan/tests/$file.js"
+          done
+          node claremmscan/tests/rastro-inventory.mjs
+          node claremmscan/scripts/rastro-stage-migrations.mjs
+      - name: Locked runtime and dependency audit
+        run: |
+          npm ci --prefix claremmscan/worker --ignore-scripts
+          npm audit --prefix claremmscan/worker --omit=dev --audit-level=high
+          docker build -t rastro-worker:ci -f claremmscan/worker/Dockerfile claremmscan
+      - name: Scan changes for secrets
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+        run: |
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then range="$BASE..HEAD"; else range="HEAD^..HEAD"; fi
+          if [ "$BASE" = "$(git rev-parse HEAD)" ]; then range="HEAD^..HEAD"; fi
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.24.3 git /repo --redact --no-banner --log-opts="$range"
+
+  integration:
+    needs: quick
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SUPABASE_TELEMETRY_DISABLED: '1'
+      RASTRO_CHROME: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Install isolated test tooling
+        run: |
+          npm install --prefix "$RUNNER_TEMP/rastro-deps" --no-fund --save-exact supabase@3.4.0 @supabase/supabase-js@2.119.2 pg@8.23.1 https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
+          echo "$RUNNER_TEMP/rastro-deps/node_modules/.bin" >> "$GITHUB_PATH"
+          {
+            echo "RASTRO_TEST_DEPS=$RUNNER_TEMP/rastro-deps"
+            echo "RASTRO_TEST_PG_DEPS=$RUNNER_TEMP/rastro-deps"
+            echo "RASTRO_SUPABASE_STATUS_FILE=$RUNNER_TEMP/rastro-local.env"
+            echo "RASTRO_TEST_QUEUE_URL_FILE=$RUNNER_TEMP/rastro-worker.url"
+            echo "RASTRO_CLOUD_BROWSER_SDK=$RUNNER_TEMP/rastro-deps/node_modules/@supabase/supabase-js/dist/umd/supabase.js"
+            echo "RASTRO_OPERATIONS_BROWSER_XLSX=$RUNNER_TEMP/rastro-deps/node_modules/xlsx/dist/xlsx.full.min.js"
+          } >> "$GITHUB_ENV"
+      - name: Phase 7 baseline and versioned upgrade
+        run: |
+          node claremmscan/scripts/rastro-local-config.mjs "$RUNNER_TEMP/rastro" rastro-rc-ci 57321
+          node claremmscan/scripts/rastro-stage-migrations.mjs "$RUNNER_TEMP/rastro" 20261129000013
+          supabase start --workdir "$RUNNER_TEMP/rastro" > "$RUNNER_TEMP/rastro-start.log" 2>&1
+          node claremmscan/scripts/rastro-stage-migrations.mjs "$RUNNER_TEMP/rastro"
+          supabase migration up --workdir "$RUNNER_TEMP/rastro"
+          docker exec -i supabase_db_rastro-rc-ci psql -U postgres -v ON_ERROR_STOP=1 < claremmscan/supabase/rastro-inventory-read-pilot.sql
+          umask 077
+          supabase status --workdir "$RUNNER_TEMP/rastro" -o env > "$RASTRO_SUPABASE_STATUS_FILE"
+          node claremmscan/tests/rastro-rc-worker-login.mjs
+      - name: SQL audit and two-company release journey
+        run: |
+          node claremmscan/tests/rastro-rc-audit.mjs
+          RASTRO_RC_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-rc-e2e.mjs
+          node claremmscan/tests/rastro-rc-adoption.mjs
+          node claremmscan/tests/rastro-rc-worker-recovery.mjs
+          RASTRO_SAAS_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-v2.js entregables/rastro-ci
+      - name: PWA and prior phase regression
+        run: |
+          mkdir -p entregables/rastro-ci
+          RASTRO_TEST_SCAN=1 RASTRO_TEST_SCAN_CLOUD=1 RASTRO_TEST_LABELS=1 RASTRO_TEST_OPERATIONS=1 RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" node claremmscan/tests/rastro-supabase-http.mjs
+          node claremmscan/tests/rastro-operations.mjs entregables/rastro-ci
+          node claremmscan/tests/rastro-labels.mjs entregables/rastro-ci
+          command -v pdftoppm >/dev/null || (sudo apt-get update && sudo apt-get install -y poppler-utils)
+          pdftoppm -png -r 576 -f 1 -l 1 -singlefile entregables/rastro-ci/rastro-etiquetas-prueba.pdf entregables/rastro-ci/rastro-decoder-prueba
+          RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" RASTRO_TEST_LABELS=1 RASTRO_TEST_OPERATIONS=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci
+      - name: Optional capacity benchmark
+        if: inputs.capacity == true
+        run: RASTRO_SAAS_SCALE=1 RASTRO_SAAS_METRICS=entregables/rastro-ci/mediciones.json node claremmscan/tests/rastro-saas-http.mjs
+      - name: Stop synthetic services
+        if: always()
+        run: supabase stop --project-id rastro-rc-ci --workdir "$RUNNER_TEMP/rastro" --no-backup

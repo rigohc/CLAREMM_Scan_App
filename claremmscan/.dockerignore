@@ -1,0 +1,6 @@
+**
+!worker/
+!worker/package.json
+!worker/package-lock.json
+!scripts/
+!scripts/rastro-job-worker.mjs

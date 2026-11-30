@@ -98,10 +98,11 @@ export function pendingCaptures(userId, storage = localStorage) {
 }
 
 export function rememberedBranch(context) {
+  const fallback = context.scoped ? context.branches[0]?.id || ALL_BRANCHES : ALL_BRANCHES;
   try {
     const value = localStorage.getItem(CONTEXT_KEY + context.user.id + ':' + context.organization.id);
-    return context.branches.some(branch => branch.id === value) ? value : ALL_BRANCHES;
-  } catch { return ALL_BRANCHES; }
+    return context.branches.some(branch => branch.id === value) ? value : fallback;
+  } catch { return fallback; }
 }
 
 export function rememberBranch(context, branch) {
@@ -178,29 +179,32 @@ export async function connect() {
   });
   const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
   const isolated = loopback(location.hostname) && loopback(new URL(settings.url).hostname);
-  const catalogWrites = settings.rastroCatalogWrites === true && isolated;
+  const staging = !isolated && location.protocol==='https:' && new URL(settings.url).protocol==='https:' && settings.staging;
+  const permittedTenants = staging && Array.isArray(staging.organizations) ? staging.organizations : null;
+  const stageAllows = capability => Boolean(permittedTenants?.length && staging.capabilities?.includes(capability));
+  const catalogWrites = isolated && settings.rastroCatalogWrites === true || stageAllows('catalog');
   const normalizedKeys = isolated && (catalogWrites || settings.rastroInventoryKeys === true);
-  return { client, catalogWrites, normalizedKeys, scanWrites: isolated && settings.rastroScanWrites === true,
-    tenantPilot: isolated && settings.rastroTenantPilot === true, legacyOrganization: settings.rastroLegacyOrganization,
+  const scanCloud = isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true || stageAllows('scan');
+  return { client, catalogWrites, normalizedKeys, permittedTenants, scanWrites: isolated && settings.rastroScanWrites === true || scanCloud,
+    tenantPilot: isolated && settings.rastroTenantPilot === true || Boolean(permittedTenants?.length), legacyOrganization: settings.rastroLegacyOrganization,
     authStorageKey: 'sb-' + new URL(settings.url).hostname.split('.')[0] + '-auth-token',
-    operationsPilot: isolated && settings.rastroOperationsPilot === true,
-    scanCloud: isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true,
-    labelPilot: isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true && settings.rastroLabelPilot === true };
+    operationsPilot: isolated && settings.rastroOperationsPilot === true || stageAllows('operations'), scanCloud,
+    labelPilot: scanCloud && (isolated && settings.rastroLabelPilot === true || stageAllows('labels')) };
 }
 
-export async function loadContext(client, session, signal, organizationId, { tenantPilot = false, legacyOrganization } = {}) {
+export async function loadContext(client, session, signal, organizationId, { tenantPilot = false, legacyOrganization, permittedTenants } = {}) {
   const user = session?.user;
   if (!user) return null;
   if (tenantPilot) {
     const account = await tenantRpc(client,'rastro_tenant_context',{},signal);
-    const organizations = account.organizations || [];
+    const organizations = (account.organizations || []).filter(item=>!permittedTenants || item.managed && permittedTenants.includes(item.id));
     const selected = selectTenant(organizations,organizationId,legacyOrganization);
     const organization = selected?.active ? {id:selected.id,name:selected.name,currency:selected.currency,timezone:selected.timezone} : null;
-    return { user, organization, organizations, tenantPilot, platform:account.platform, mayCreate:account.mayCreate,
+    return { user, organization, organizations, tenantPilot, platform:account.platform, mayCreate:!permittedTenants && account.mayCreate,
       managed:!!selected?.managed, scoped:!!selected?.scoped, suspended:!!selected && !selected.active,
-      features:{bulk:selected?.bulk,saz:selected?.saz},
+      features:{bulk:selected?.bulk,saz:selected?.saz,legacySet:selected?.legacySet},
       selection:selected?.id || null, role:selected?.role, branches:organization ? selected.branches : [],
-      canOperate:!!organization && !selected.scoped && ['admin','editor','operator'].includes(selected.role) };
+      canOperate:!!organization && selected.branches.length>0 && ['admin','editor','operator'].includes(selected.role) };
   }
   const memberships = await rows(withSignal(client.from('organization_members')
     .select('role,is_default,organizations(id,name)').eq('user_id', user.id), signal));

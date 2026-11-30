@@ -1,0 +1,45 @@
+name: Rastro staging candidate
+on:
+  workflow_dispatch:
+    inputs:
+      approval_phrase:
+        description: Escribe preparar-staging para iniciar la promoción
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  confirm:
+    if: inputs.approval_phrase == 'preparar-staging' && github.ref_name == 'feat/rastro-v2-shell'
+    uses: ./.github/workflows/rastro-ci.yml
+
+  stage-package:
+    needs: confirm
+    runs-on: ubuntu-24.04
+    environment: rastro-staging
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Prepare staging package after approval
+        if: vars.RASTRO_STAGING_RELEASE_ENABLED == '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/stage"
+          docker build -t "rastro-worker:rc-$GITHUB_SHA" -f claremmscan/worker/Dockerfile claremmscan
+          docker save "rastro-worker:rc-$GITHUB_SHA" | gzip -n > "$RUNNER_TEMP/stage/worker.tar.gz"
+          node claremmscan/scripts/rastro-stage-migrations.mjs "$RUNNER_TEMP/stage/db"
+          git archive --format=tar HEAD:claremmscan | gzip -n > "$RUNNER_TEMP/stage/source.tar.gz"
+          cd "$RUNNER_TEMP/stage"
+          sha256sum worker.tar.gz source.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: vars.RASTRO_STAGING_RELEASE_ENABLED == '1'
+        with:
+          name: rastro-staging-${{ github.sha }}
+          path: ${{ runner.temp }}/stage
+          retention-days: 7

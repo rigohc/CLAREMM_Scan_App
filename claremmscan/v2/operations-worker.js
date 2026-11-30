@@ -11,7 +11,7 @@ let file;
 let hash;
 
 function excel() {
-  if (!self.XLSX) importScripts('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+  if (!self.XLSX) importScripts('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
   return self.XLSX;
 }
 
@@ -39,7 +39,11 @@ self.onmessage = async event => {
           const headers = [...new Set(json.slice(0, 100).flatMap(row => Object.keys(row || {})))];
           matrix = [headers, ...json.map(row => headers.map(key => row?.[key] ?? ''))];
         } else {
-          matrix = ClaremmWorkbookReader.sheetRows(workbook, excel(), args.sheet, { header: 1, range: 0, raw: args.cut, blankrows: true });
+          const sdk = excel();
+          const sheet = workbook.Sheets[args.sheet];
+          const range = sheet?.['!ref'] && sdk.utils.decode_range(sheet['!ref']);
+          if (!range || range.e.r > domain.MAX_OPERATION_ROWS || range.e.c >= 256) throw Error('La hoja debe contener hasta 50 000 filas de datos y 256 columnas.');
+          matrix = ClaremmWorkbookReader.sheetRows(workbook, sdk, args.sheet, { header: 1, range: 0, raw: args.cut, blankrows: true });
         }
         if (!matrix.length || !matrix[0]?.some(Boolean)) throw Error('La primera fila debe contener los encabezados.');
         if (matrix.length - 1 > domain.MAX_OPERATION_ROWS) throw Error('La hoja excede los 50 000 registros.');

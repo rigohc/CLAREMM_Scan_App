@@ -79,6 +79,9 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
   const organization = context.organization.id;
   const branches = context.branches.map(branch => branch.id);
   const products = columns => client.from('products').select(columns).eq('organization_id', organization).eq('activo', true);
+  const scopedCatalog = (args, signal) => request(client.rpc('rastro_branch_catalog', {
+    p_org: organization, p_style: null, p_ids: null, ...args,
+  }), signal);
   const scope = (query, branch, prefix = 'variants.levels') => {
     const field = prefix ? prefix + '.branch_id' : 'branch_id';
     return branch === 'all' ? query.in(field, branches) : query.eq(field, branch);
@@ -123,8 +126,9 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     },
 
     async labelFacts(ids, signal) {
+      const groupSize = context.scoped ? MAX_RESULTS : 60;
       const fetchGroups = async (values, load) => {
-        const groups = Array.from({ length: Math.ceil(values.length / 60) }, (_, page) => values.slice(page * 60, page * 60 + 60));
+        const groups = Array.from({ length: Math.ceil(values.length / groupSize) }, (_, page) => values.slice(page * groupSize, (page + 1) * groupSize));
         const result = [];
         for (let index = 0; index < groups.length; index += 4) {
           signal?.throwIfAborted();
@@ -133,6 +137,10 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         }
         return result;
       };
+      if (context.scoped) {
+        const rows = await fetchGroups(ids, group => scopedCatalog({ p_ids: group }, signal));
+        return new Map(rows.map(({ product, runs }) => [product.id, { ...product, runs }]));
+      }
       const records = await fetchGroups(ids, group => request(
         products('id,estilo,color,marca,linea,corrida,precio,codigo_barras').in('id', group), signal));
       const styles = [...new Set(records.map(row => runStyleKey(row.estilo)))];
@@ -150,6 +158,12 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     },
 
     async captureLookup(style, keys, signal) {
+      if (context.scoped) {
+        const rows = await scopedCatalog({ p_style: style }, signal);
+        const runs = new Map(rows.flatMap(row => row.runs).map(run => [run.id, run]));
+        return { products: rows.slice(0, MAX_RESULTS).map(row => row.product), runs: [...runs.values()].slice(0, MAX_RESULTS),
+          complete: rows.length <= MAX_RESULTS && runs.size <= MAX_RESULTS };
+      }
       const base = products(BASE_COLUMNS);
       const query = normalizedKeys ? base.eq('rastro_inventory_style', style) : base.in('estilo', keys);
       const [rows, links] = await Promise.all([

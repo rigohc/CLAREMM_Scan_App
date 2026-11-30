@@ -7,7 +7,7 @@ export function operationsService(client, context, { storage = globalThis.localS
   const key = 'rastro-operations-v1:' + JSON.stringify([org, context.user.id]);
   const activeBranch = branch => context.branches.some(item => item.id === branch);
   const scope = (branch, any = true) => {
-    if (any && (!branch || branch === 'all')) return null;
+    if (any && (!branch || branch === 'all')) return context.scoped ? context.branches[0]?.id || null : null;
     if (!activeBranch(branch)) throw Error('Selecciona una sucursal autorizada.');
     return branch;
   };

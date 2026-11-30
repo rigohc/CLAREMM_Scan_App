@@ -73,6 +73,7 @@ let operationsPilot = false;
 let operationsView;
 let tenantView;
 let tenantPilot = false;
+let permittedTenants;
 let legacyOrganization;
 let authStorageKey;
 const operationsRoutes = ['movimientos', 'integraciones', 'reportes'];
@@ -128,7 +129,7 @@ function repositoryFor(view) {
       ? scanCloudSource(client, view.context) : null;
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
       writer: !view.demo && !view.context.offline && catalogWrites &&
-        (!view.context.managed || ['admin','editor'].includes(view.context.role)) ? rpcCatalogWriter(client) : null,
+        !view.context.scoped && (!view.context.managed || ['admin','editor'].includes(view.context.role)) ? rpcCatalogWriter(client) : null,
       onChange: () => {
         catalogChannel?.postMessage({ organization: view.context.organization.id });
         invalidateDashboard();
@@ -250,7 +251,7 @@ async function refreshDashboard({ force = false, notify = false } = {}) {
 
 function setBranch(branch) {
   const { context, branch: current } = state.get();
-  if (current === branch || branch !== ALL_BRANCHES && !context.branches.some(item => item.id === branch)) return;
+  if (current === branch || (branch === ALL_BRANCHES ? context.scoped : !context.branches.some(item => item.id === branch))) return;
   dashboardRequest?.abort();
   rememberBranch(context, branch);
   state.set({ branch, dashboard: null, loading: false, error: '' });
@@ -285,7 +286,7 @@ function filters() {
   }
   const drawer = Drawer({ title: 'Filtros del inventario',
     content: h('div', { class: 'filter-fields' },
-      BranchSelector({ branches: view.context.branches, current: view.branch, compact: false,
+      BranchSelector({ branches: view.context.branches, current: view.branch, compact: false, allowAll: !view.context.scoped,
         id: 'drawer-branch', onChange: branch => { drawer.close(); setBranch(branch); } }),
       Select({ id: 'drawer-range', label: 'Período de captura', current: String(view.days),
         values: [{ id: '7', name: 'Últimos 7 días' }, { id: '14', name: 'Últimos 14 días' }],
@@ -377,7 +378,7 @@ function screen(view) {
     PageHeader({title:view.route.label}),EmptyState({title:'Inicia sesión en el piloto SaaS'}));
   if (view.context.tenantPilot && view.context.user && !view.context.organization && client) return tenantScreen(view,'configuracion');
   if (view.context.scoped && view.route.key==='inventario' && client) return tenantScreen(view,'scoped');
-  if (view.context.scoped && view.route.key!=='inicio') return h('div',{class:'module-page'},PageHeader({title:view.route.label}),
+  if (view.context.scoped && !view.context.canOperate && ['escaner','revision','etiquetas'].includes(view.route.key)) return h('div',{class:'module-page'},PageHeader({title:view.route.label}),
     EmptyState({title:'Consulta por sucursal',description:'Esta membresía usa el inventario acotado y los reportes de su sucursal.',
       actions:[Button({label:'Abrir inventario',href:'#/inventario'}),Button({label:'Ver trabajos',href:'#/trabajos'})]}));
   if (view.route.key === 'inicio') return Dashboard({ state: view, context: view.context, handlers });
@@ -532,7 +533,7 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
     if (tenantPilot && !requestedOrganization) {
       try { requestedOrganization=sessionStorage.getItem('rastro-selected-company:'+userId); } catch { /* Storage is optional. */ }
     }
-    const verified = await loadContext(client, session, request.signal, requestedOrganization,{tenantPilot,legacyOrganization});
+    const verified = await loadContext(client, session, request.signal, requestedOrganization,{tenantPilot,legacyOrganization,permittedTenants});
     const context = { ...verified, scanCloud: scanCloud && verified.canOperate, labelPilot: labelPilot && verified.canOperate, operationsPilot };
     if (request.signal.aborted) return;
     requestedOrganization = context.selection || context.organization?.id || null;
@@ -573,7 +574,7 @@ async function initialize() {
   initializing = true;
   try {
     ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, labelPilot, operationsPilot,
-      tenantPilot,legacyOrganization,authStorageKey } = await connect());
+      tenantPilot,legacyOrganization,authStorageKey,permittedTenants } = await connect());
     client.auth.onAuthStateChange((event, session) => {
       const version = ++authEventVersion;
       if (!session) { void useSession(session); return; }

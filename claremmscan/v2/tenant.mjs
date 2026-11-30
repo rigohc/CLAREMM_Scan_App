@@ -91,10 +91,16 @@ export function createTenantView({client,context,onSelect,refresh}) {
     if (['branch','branch_name','profile','policy'].includes(action)) refresh();
   },'Configuración guardada.');
   function memberEdit(member) {
-    return h('details',{},h('summary',{},'Cambiar acceso'),form('member-'+member.actor,[
-      field('role','Rol',member.role,values(roleNames)),field('branch','Alcance',member.branch || '',[
-        {id:'',name:'Toda la empresa'},...context.branches]),
-    ],submit('member',draft=>({...draft,actor:member.actor,branch:draft.branch||null}))),
+    const assigned=member.branches || (member.branch ? [member.branch] : []);
+    const fields=[field('role','Rol',member.role,values(roleNames)),
+      field('scope','Alcance',assigned.length ? 'branches' : 'whole',values({branches:'Sucursales seleccionadas',whole:'Toda la empresa'})),
+      ...context.branches.map(branch=>field(branch.id,branch.name,assigned.includes(branch.id)?'yes':'no',values({yes:'Asignada',no:'Sin acceso'})))];
+    return h('details',{},h('summary',{},'Cambiar acceso'),form('member-'+member.actor,fields,draft=>run(async sig=>{
+      const whole=draft.scope==='whole';
+      await request('tenant_member_branches',{p_org:ref,p_actor:member.actor,p_role:draft.role,p_whole:whole,
+        p_branches:whole ? [] : context.branches.filter(branch=>draft[branch.id]==='yes').map(branch=>branch.id)},sig);
+      await reloadDetails(sig);
+    },'Acceso actualizado.')),
     Button({label:'Revocar acceso',onClick:()=>ConfirmDialog({title:'Revocar membresía',description:member.email,confirmLabel:'Revocar',
       destructive:true,onConfirm:()=>submit('remove_member')({actor:member.actor})})}));
   }
@@ -128,7 +134,7 @@ export function createTenantView({client,context,onSelect,refresh}) {
         field('saz','Conciliación SAZ',String(profile.saz),values({true:'Habilitada',false:'Deshabilitada'})),field('reason','Motivo')],
       submit('policy',draft=>({version:profile.policy_version,bulk:draft.bulk==='true',saz:draft.saz==='true',reason:draft.reason}))));
     const users=isAdmin && panel('Usuarios e invitaciones',
-      items(members,member=>h('li',{},h('strong',{},member.email),h('small',{},roleNames[member.role]+(member.branch?' · Una sucursal':' · Toda la empresa')),
+      items(members,member=>h('li',{},h('strong',{},member.email),h('small',{},roleNames[member.role]+(member.branches?.length?` · ${member.branches.length} sucursal(es)`:' · Toda la empresa')),
         member.actor!==context.user.id && memberEdit(member)),'Sin miembros.'),
       form('tenant-invite',[field('email','Correo'),field('role','Rol','viewer',values(roleNames)),
         field('branch','Alcance','',[{id:'',name:'Toda la empresa'},...context.branches])],

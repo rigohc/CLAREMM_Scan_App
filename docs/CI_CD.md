@@ -1,0 +1,7 @@
+# Integración y preparación continua
+
+`rastro-ci.yml` separa la validación rápida de las pruebas de integración. La primera comprueba sintaxis, lint, reglas de dominio, manifiesto, dependencias y secretos. La segunda crea un proyecto Supabase local, actualiza el baseline, verifica permisos y contratos HTTP, ejecuta los recorridos de las dos empresas y comprueba la PWA en Chromium. La opción manual de capacidad repite hasta 50 000 filas. Usa credenciales efímeras creadas por el propio runner.
+
+`rastro-staging.yml` exige una petición manual desde la rama de la candidata, ejecución previa de CI y aprobación en el entorno protegido `rastro-staging`. El administrador del repositorio debe configurar reviewers, impedir autoaprobación y habilitar `RASTRO_STAGING_RELEASE_ENABLED` en ese entorno. El flujo genera la imagen del trabajador, un paquete fuente y las migraciones verificadas. Los checksums identifican el artefacto a aplicar en staging. Las credenciales de despliegue y la aplicación remota se gestionan por el procedimiento autorizado. [Protecciones de entorno en GitHub](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
+Los workflows nunca apuntan a producción. Conservar en el expediente el SHA, resultado de las pruebas, versión de imagen y manifiesto, aprobación y procedimiento de reversión. La promoción y su política de aprobadores requieren verificación en GitHub.

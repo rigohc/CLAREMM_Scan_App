@@ -64,7 +64,7 @@ async function run() {
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Network.enable');
-    await send('Network.setBlockedURLs', { urls: ['https://cdn.jsdelivr.net/*'] });
+    await send('Network.setBlockedURLs', { urls: ['https://cdn.jsdelivr.net/*','https://cdn.sheetjs.com/*'] });
     await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 1400, deviceScaleFactor: 2, mobile: true });
     await send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
     await pause(1200);

@@ -204,7 +204,8 @@ function restClient(session) {
     const raw = await response.text();
     let data = null;
     try { data = raw ? JSON.parse(raw) : null; } catch { data = { message: raw }; }
-    if (!response.ok) throw fail(502, 'supabase_error', data?.message || data?.details || raw || response.status, { resource });
+    if (!response.ok) throw Object.assign(fail(502, 'supabase_error', data?.message || data?.details || raw || response.status, { resource }),
+      { databaseCode: data?.code });
     return data;
   }
   async function allRows(resource, pageSize = 1000) {
@@ -226,14 +227,23 @@ async function loadOrg(db) {
       !configured && saas) {
     throw fail(503, 'org_not_configured', 'Configura el UUID de la empresa del agente histórico.');
   }
-  if (saas && await db.rest('rpc/rastro_legacy_writable', {method:'POST',body:{p_org:configured}}) !== true) {
-    throw fail(503, 'managed_org', 'El agente histórico requiere una empresa fuera del piloto SaaS.');
+  async function verifyLegacy(id) {
+    const writable = await db.rest('rpc/rastro_legacy_writable', {method:'POST',body:{p_org:id}}).catch(error=>{
+      // Compatibilidad con instalaciones históricas anteriores a Fase 7.
+      if (!saas && !configured && process.env.RASTRO_ENVIRONMENT !== 'staging' && error.databaseCode === 'PGRST202') return true;
+      throw error;
+    });
+    if (writable !== true) throw fail(503, 'managed_org', 'El agente histórico requiere una empresa fuera de la administración SaaS.');
   }
-  if (orgCache.value && orgCache.organizationConfig === configured && Date.now() - orgCache.at < 60_000) return orgCache.value;
+  if (orgCache.value && orgCache.organizationConfig === configured && Date.now() - orgCache.at < 60_000) {
+    await verifyLegacy(orgCache.value.organization.id);
+    return orgCache.value;
+  }
   const organizations = await db.allRows('organizations?select=id,name' + (configured ? '&id=eq.' + configured : ''));
   const approved = organizations.filter(row => configured ? row.id === configured : core.normalize(row.name) === ORG_NAME);
   if (approved.length !== 1) throw fail(503, 'org_missing', 'El agente requiere una empresa histórica identificada de forma inequívoca.');
   const [organization] = approved;
+  await verifyLegacy(organization.id);
   const branches = await db.allRows(`branches?select=id,code,name,active&organization_id=eq.${organization.id}`);
   orgCache.value = { organization, branches: branches.filter(row => row.active !== false) };
   orgCache.at = Date.now();
