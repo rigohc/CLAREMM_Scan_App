@@ -34,9 +34,14 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Content-Type', 'text/javascript');
     return res.end(await fs.readFile(testWorkbook));
   }
-  if (pathname === '/v2') {
-    res.writeHead(308, { Location: '/v2/' + new URL(req.url, 'http://127.0.0.1').search });
+  if (/^\/rastro\/?$/.test(pathname)) {
+    res.writeHead(307, { Location: '/' + url.search });
     return res.end();
+  }
+  if (process.env.RASTRO_CUTOVER_ACCEPTANCE === '1' && url.searchParams.get('fixture') === 'before' &&
+      (pathname === '/sw.js' || pathname === '/v2/sw.js')) {
+    res.setHeader('Content-Type', 'text/javascript');
+    return res.end("self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));");
   }
   if (pathname === '/api/supabase-config') {
     const scanPilot = req.headers.referer?.includes('scan-pilot=1');
@@ -62,7 +67,12 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404);
     return res.end();
   }
-  const filename = path.join(scanner, pathname.endsWith('/') ? pathname + 'index.html' : pathname);
+  const sections = /^(inicio|inventario|escaner|revision|etiquetas|movimientos|integraciones|reportes|configuracion|empresa|trabajos|plataforma)(\/|$)/;
+  const shell = /^\/(login|platform)\/?$|^\/demo(?:\/|$)|^\/app\/?$/.test(pathname) ||
+    pathname.startsWith('/app/') && sections.test(pathname.slice(5));
+  const formerShell = /^\/v2\/?$/.test(pathname) || pathname.startsWith('/v2/') && sections.test(pathname.slice(4));
+  const filename = path.join(scanner, shell ? '/app/index.html' : formerShell ? '/v2/index.html' :
+    pathname.endsWith('/') ? pathname + 'index.html' : pathname);
   const mime = {
     '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css',
     '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml',
@@ -75,10 +85,11 @@ const server = http.createServer(async (req, res) => {
   }
   try {
     let body = await fs.readFile(filename);
-    if (testWorkbook && pathname === '/v2/operations-worker.js') {
+    if (testWorkbook && pathname === '/app/operations-worker.js') {
       body = body.toString().replace("'use strict';", "'use strict';\nimportScripts('/operations-test-xlsx.js');");
     }
     res.setHeader('Content-Type', contentType);
+    if (pathname === '/sw.js' || pathname === '/v2/sw.js') res.setHeader('Cache-Control', 'no-cache');
     return res.end(body);
   } catch {
     res.writeHead(404);
@@ -104,11 +115,15 @@ function stubSupabase(userId = 'test-user') {
     id: 'm1', branch_id: 'j', operation: 'add', created_at: now, quantity: 4, previous_quantity: 0, new_quantity: 4,
     reason: 'Captura scanner', product_variants: { size: '21.0', products: { estilo: '000034', color: 'NEGRO' } },
   }];
-  const session = { user: { id: userId, email: 'pruebas@example.invalid' } };
+  const session = { user: { id: userId, email: 'pruebas@example.invalid' },expires_at:Math.floor(Date.now()/1000)+3600 };
   state.session = session;
-  window.supabase = { createClient: () => ({
+  window.supabase = { createClient: url => ({
     auth: {
-      getSession: async () => ({ data: { session } }),
+      getSession: async () => {
+        localStorage.setItem('sb-'+new URL(url).hostname.split('.')[0]+'-auth-token',JSON.stringify(session));
+        return { data: { session } };
+      },
+      getUser: async () => ({ data: { user: state.session.user } }),
       onAuthStateChange: listener => { state.auth = listener; },
     },
     rpc(name, { p_intent: intent }) {
@@ -222,6 +237,12 @@ async function run() {
     await send('Runtime.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['https://*'] });
+    if (process.env.RASTRO_CUTOVER_ACCEPTANCE === '1') {
+      const sdk = cloudFixture && await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_SDK, 'utf8');
+      await require('./rastro-cutover-browser.js')({ send,evaluate,go,until,viewport,screenshotsDir,traffic,sdk,fixture:cloudFixture });
+      assert.deepEqual(exceptions, []);
+      return;
+    }
     if (process.env.RASTRO_COMMERCIAL_ACCEPTANCE === '1') {
       await require('./rastro-commercial-browser.js')({ send, evaluate, go, click, until, viewport, screenshotsDir, traffic });
       assert.deepEqual(exceptions, []);
@@ -230,6 +251,13 @@ async function run() {
     if (process.env.RASTRO_PRODUCT_ACCEPTANCE==='1') {
       await require('./rastro-product-acceptance.js')({send,evaluate,go,click,until,viewport,screenshotsDir,traffic});
       assert.deepEqual(exceptions,[]);
+      return;
+    }
+    if (process.env.RASTRO_CLOUD_ACCEPTANCE_ONLY === '1') {
+      assert.ok(cloudFixture);
+      await require('./rastro-scan-cloud-browser.js')({ send,evaluate,go,click,until,viewport,screenshotsDir,fixture:cloudFixture,
+        sdk:await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_SDK,'utf8') });
+      assert.deepEqual(exceptions, []);
       return;
     }
     if (saasFixture) {
@@ -246,7 +274,7 @@ async function run() {
         '\nif(location.search.includes("operator=operations"))localStorage.setItem(' + JSON.stringify(storageKey) + ',' +
         JSON.stringify(JSON.stringify(sessionAuthor)) + ');' });
       try {
-        await require('./rastro-operations-browser.js')({ entry: '/v2/?scan-cloud=1&operator=operations',
+        await require('./rastro-operations-browser.js')({ entry: '/app/?scan-cloud=1&operator=operations',
           send, evaluate, go, click, until, fixture: cloudFixture, viewport, screenshotsDir });
       } finally { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
     }
@@ -262,7 +290,7 @@ async function run() {
       await send('Page.addScriptToEvaluateOnNewDocument', { source: sdk +
         '\nif(location.search.includes("scan-cloud=1"))localStorage.setItem(' + JSON.stringify(storageKey) + ',' +
         JSON.stringify(JSON.stringify(sessionPeer)) + ');' });
-      await require('./rastro-labels-browser.js')({ entry: '/v2/?scan-cloud=1',
+      await require('./rastro-labels-browser.js')({ entry: '/app/?scan-cloud=1',
         send, evaluate, go, click, until, fixture: cloudFixture, viewport, screenshotsDir });
       assert.deepEqual(exceptions, []);
       return;
@@ -322,7 +350,7 @@ async function run() {
     await viewport(390);
     await click('#more-menu');
     assert.equal(await evaluate("document.querySelectorAll('dialog nav a').length"), 11);
-    await click('dialog a[href="#/inicio"]');
+    await click('dialog a[href="/demo"]');
     await ready('Resumen de inventario');
     await click('#mobile-filters');
     assert.ok(await evaluate("document.querySelector('dialog #drawer-branch')"));
@@ -415,24 +443,29 @@ async function run() {
 
     await send('Emulation.setCPUThrottlingRate', { rate: 4 });
     const mobileInventory = await evaluate(`(async () => {
-      const { demoProducts, memoryInventorySource } = await import('/v2/inventory-demo.mjs');
-      const { createInventoryRepository } = await import('/v2/inventory-repository.mjs');
-      const { createInventoryView } = await import('/v2/inventory.mjs');
-      const { ProductDetail } = await import('/v2/product.mjs');
-      const { demoContext } = await import('/v2/demo.mjs');
+      const { demoProducts, memoryInventorySource } = await import('/app/inventory-demo.mjs');
+      const { createInventoryRepository } = await import('/app/inventory-repository.mjs');
+      const { createInventoryView } = await import('/app/inventory.mjs');
+      const { ProductDetail } = await import('/app/product.mjs');
+      const { demoContext } = await import('/app/demo.mjs');
       const reports = [];
       const host = document.createElement('div');
       host.className = 'mobile-perf-fixture';
       host.style.cssText = 'position:fixed;inset:0;background:white;z-index:99;overflow:auto';
       document.body.append(host);
       const price = (amount) => Number(amount.toFixed(2));
-      const measure = (trigger, verify) => new Promise((resolve) => {
+      const measure = (label, trigger, verify) => new Promise((resolve, reject) => {
         const start = performance.now();
         const observer = new MutationObserver(() => {
           if (!verify()) return;
           observer.disconnect();
+          clearTimeout(timeout);
           resolve(price(performance.now() - start));
         });
+        const timeout = setTimeout(() => {
+          observer.disconnect();
+          reject(Error('Medición sin resultado: ' + label + ' · ' + host.textContent.slice(0,160)));
+        }, 10000);
         observer.observe(host, { childList: true, subtree: true });
         trigger();
       });
@@ -442,11 +475,11 @@ async function run() {
         const repository = createInventoryRepository({ source:data, context:demoContext, isOnline:()=>true });
         const inventoryView = createInventoryView({ repository, context:demoContext, isOnline:()=>true });
         const view = { route:{key:'inventario'}, online:true, branch:'all' };
-        const load = await measure(() => host.replaceChildren(inventoryView.mount(view)), () => host.querySelectorAll('.inventory-card').length === 20);
+        const load = await measure('carga '+count, () => host.replaceChildren(inventoryView.mount(view)), () => host.querySelectorAll('.inventory-card').length === 20);
         const search = async value => {
           const input = host.querySelector('input[type=search]');
           const expected = value === '000034' ? '034' : 'MIR808';
-          return measure(() => {
+          return measure(value+' '+count, () => {
             input.value = value;
             input.dispatchEvent(new Event('input'));
             input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
@@ -454,9 +487,9 @@ async function run() {
         };
         const exact = await search('000034');
         const text = await search('MIRLO ROJO');
-        const branch = await measure(() => inventoryView.mount({...view, branch:'demo-jrz'}), () => Boolean(host.querySelector('.inventory-card')));
+        const branch = await measure('sucursal '+count, () => inventoryView.mount({...view, branch:'demo-jrz'}), () => Boolean(host.querySelector('.inventory-card')));
         const reading = new AbortController();
-        const detail = await measure(() => host.replaceChildren(ProductDetail({ id:'cos901-negro', repository, context:demoContext,
+        const detail = await measure('ficha '+count, () => host.replaceChildren(ProductDetail({ id:'cos901-negro', repository, context:demoContext,
           branch:'all', signal:reading.signal, isOnline:()=>true })), () => Boolean(host.querySelector('.size-matrix table')));
         reports.push({ records:count, loadMs:load, exactMs:exact, textMs:text, branchMs:branch, detailMs:detail });
         reading.abort();
@@ -469,10 +502,10 @@ async function run() {
     console.log(JSON.stringify({ mobile390CPU4: mobileInventory }));
 
     await evaluate(`(async () => {
-      const { demoProducts, memoryInventorySource } = await import('/v2/inventory-demo.mjs');
-      const { createInventoryRepository } = await import('/v2/inventory-repository.mjs');
-      const { ProductDetail } = await import('/v2/product.mjs');
-      const { demoContext } = await import('/v2/demo.mjs');
+      const { demoProducts, memoryInventorySource } = await import('/app/inventory-demo.mjs');
+      const { createInventoryRepository } = await import('/app/inventory-repository.mjs');
+      const { ProductDetail } = await import('/app/product.mjs');
+      const { demoContext } = await import('/app/demo.mjs');
       let rows = demoProducts();
       const source = memoryInventorySource({ catalog: () => rows });
       const context = { ...demoContext, demo:false, canOperate:true };
@@ -506,9 +539,9 @@ async function run() {
     await until(() => evaluate("document.querySelector('#editor-fixture .product-price strong')?.textContent.includes('679')"));
     await evaluate('window.closeEditorFixture()');
 
-    await until(() => evaluate("navigator.serviceWorker.controller?.scriptURL.endsWith('/v2/sw.js')"));
+    await until(() => evaluate("navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js')"));
     await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
-    await go('/v2/?demo=1&offline=1#/inicio');
+    await go('/app/?demo=1&offline=1#/inicio');
     await ready('Resumen de inventario');
     assert.ok(await evaluate("!navigator.onLine && new URLSearchParams(location.search).has('offline')"));
     assert.ok(await evaluate("document.querySelector('.demo-note') && document.querySelector('.metric-value').textContent !== '—'"));
@@ -517,7 +550,7 @@ async function run() {
     const cameraScript = await send('Page.addScriptToEvaluateOnNewDocument', {
       source: '(' + stubSupabase.toString() + ')("camera-test-user")',
     });
-    await go('/v2/?scan-pilot=1#/escaner');
+    await go('/app/?scan-pilot=1#/escaner');
     await ready('Escáner');
     await until(() => evaluate("document.querySelector('#scan-new-room')"));
     await evaluate(`{ for (const [id, value] of Object.entries({ room: '01', zone: 'Botas', shelf: 'A3' })) {
@@ -572,7 +605,7 @@ async function run() {
     }
     await click('.scan-detail form button[type=submit]');
     await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Lista para confirmar')"));
-    assert.ok(await evaluate(`document.querySelector('.scan-detail a[href^="#/inventario/"]') !== null`));
+    assert.ok(await evaluate(`document.querySelector('.scan-detail a[href^="/app/inventario/"]') !== null`));
     for (const width of [320, 375, 414, 768, 1440]) {
       await viewport(width);
       await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
@@ -591,7 +624,7 @@ async function run() {
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: cameraScript.identifier });
     const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + stubSupabase.toString() + ')()' });
     await viewport(1440);
-    await go('/v2/#/inicio');
+    await go('/app/#/inicio');
     await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '12'"));
     assert.equal(await evaluate("document.querySelectorAll('.metric-value')[2].textContent"), '2');
     assert.ok(await evaluate("document.body.textContent.includes('Cuenta de pruebas') && !document.querySelector('.demo-note')"));
@@ -639,7 +672,7 @@ async function run() {
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
     // The loopback fixture exercises the app wiring and reloads through the V2 service worker.
-    await go('/v2/?scan-pilot=1#/escaner');
+    await go('/app/?scan-pilot=1#/escaner');
     await until(() => evaluate("document.querySelector('#scan-new-room')"));
     await click('.scan-side form button[type=submit]');
     await until(() => evaluate("document.querySelector('#scan-open-camera')?.disabled === false"));
@@ -687,10 +720,10 @@ async function run() {
     });
     if (cloudFixture?.north && process.env.RASTRO_TEST_OPERATIONS === '1') await operationsBrowser();
     await go('/');
-    await until(() => evaluate("document.querySelector('h1')?.textContent.includes('CLAREMM Scan')"));
-    assert.ok(await evaluate("document.getElementById('scanCard') && document.getElementById('inventoryCard')"));
+    await until(() => evaluate("document.querySelector('#hero-title')?.textContent.includes('Bajo control.')"));
+    assert.ok(await evaluate("document.querySelector('.header-actions a[href=\"/login\"]')"));
     assert.deepEqual(exceptions, []);
-    console.log(JSON.stringify({ widths: sizes, screenshots: [...screenshots], routes: 9, liveAdapter: 'fixture read-only', pwaOffline: true, v1: true }));
+    console.log(JSON.stringify({ widths: sizes, screenshots: [...screenshots], routes: 9, liveAdapter: 'fixture read-only', pwaOffline: true, commercialRoot: true }));
   } finally {
     socket?.close();
     const stopped = new Promise(resolve => chrome.once('exit', resolve));
@@ -703,7 +736,7 @@ async function run() {
 
 if (serve) {
   const port = Number(process.env.RASTRO_PORT || 8765);
-  server.listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${port}/v2/?demo=1`));
+  server.listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${port}/demo`));
 } else {
   run().catch(error => { console.error(error); process.exitCode = 1; });
 }

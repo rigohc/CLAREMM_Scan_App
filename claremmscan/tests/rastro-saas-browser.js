@@ -4,7 +4,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 
 module.exports=async ({send,evaluate,go,until,viewport,screenshotsDir,fixture,sdk})=>{
-  const entry='/v2/?saas-pilot=1';
+  const entry='/app/?saas-pilot=1';
   const authKey='sb-'+new URL(fixture.url).hostname.split('.')[0]+'-auth-token';
   const inject=session=>send('Page.addScriptToEvaluateOnNewDocument',{source:sdk+
     '\nif(location.search.includes("saas-pilot=1"))localStorage.setItem('+JSON.stringify(authKey)+','+
@@ -66,7 +66,7 @@ module.exports=async ({send,evaluate,go,until,viewport,screenshotsDir,fixture,sd
     await evaluate('localStorage.setItem('+JSON.stringify(authKey)+', JSON.stringify({user:{id:"otra-cuenta-local"},expires_at:Math.floor(Date.now()/1000)+3600}))');
     await offline(true);
     await send('Page.reload');
-    await until(()=>contains('main','Inicia sesión en el piloto SaaS'));
+    await until(()=>contains('main','Inicia sesión en Rastro'));
     assert.ok(!(await contains('main','Confirmación de existencias')));
     await offline(false);
 

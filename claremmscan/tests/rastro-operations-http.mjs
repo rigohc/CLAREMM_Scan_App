@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { loadContext } from '../v2/data.mjs';
-import { operationsService } from '../v2/operations-service.mjs';
-import { movementFilters } from '../v2/operations-domain.mjs';
+import { loadContext } from '../app/data.mjs';
+import { operationsService } from '../app/operations-service.mjs';
+import { movementFilters } from '../app/operations-domain.mjs';
 
 const signal = () => AbortSignal.timeout(30_000);
 const meta = (file, mode = 'sum') => ({ kind:'import', file, hash:'a'.repeat(64), mode });

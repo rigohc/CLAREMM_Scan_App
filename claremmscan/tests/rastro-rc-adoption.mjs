@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join,resolve } from 'node:path';
 import { jpeg } from './rastro-scan-cloud-http.mjs';
-import { sha256 } from '../v2/recognition.mjs';
-import { scanCloudSource } from '../v2/scan-cloud.mjs';
+import { sha256 } from '../app/recognition.mjs';
+import { scanCloudSource } from '../app/scan-cloud.mjs';
 const raw=await readFile(process.env.RASTRO_SUPABASE_STATUS_FILE,'utf8');
 const env=Object.fromEntries(raw.split('\n').filter(line=>/^[A-Z0-9_]+=/.test(line))
  .map(line=>[line.slice(0,line.indexOf('=')),line.slice(line.indexOf('=')+1).replace(/^"|"$/g,'')]));

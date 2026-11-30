@@ -101,6 +101,12 @@ export function rememberedBranch(context) {
   const fallback = context.scoped ? context.branches[0]?.id || ALL_BRANCHES : ALL_BRANCHES;
   try {
     const value = localStorage.getItem(CONTEXT_KEY + context.user.id + ':' + context.organization.id);
+    if (value == null && context.organization.name?.trim().toUpperCase() === 'CLAREMM' &&
+        localStorage.getItem('claremmscan-cloud-owner-v1') === context.user.id) {
+      const previous = window.ClaremmInventorySearch.normalize(localStorage.getItem('claremmscan-active-branch-v1'));
+      const tail = previous.match(/(?:^|[ _])(JUAREZ|NUEVO[ _]LEON)$/)?.[1]?.replace(' ', '_');
+      return context.branches.find(branch => branch.code === tail)?.id || fallback;
+    }
     return context.branches.some(branch => branch.id === value) ? value : fallback;
   } catch { return fallback; }
 }
@@ -153,7 +159,9 @@ function sdkScript() {
   return new Promise((resolve, reject) => {
     const script = document.createElement('script');
     const timeout = setTimeout(() => { script.remove(); reject(new Error('La biblioteca de sesión no respondió.')); }, 8000);
-    script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+    script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js';
+    script.integrity = 'sha384-A97u3Qnt9GZHURO9YJZRe7VQgGUeFzcv6I1oIGnUTxQrCxnpQMwR0/G8F2zt9abZ';
+    script.crossOrigin = 'anonymous';
     script.onload = () => {
       clearTimeout(timeout);
       if (window.supabase?.createClient) resolve(window.supabase);
@@ -169,30 +177,35 @@ function sdkScript() {
 }
 
 export async function connect() {
-  const response = await fetch('../api/supabase-config', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+  const response = await fetch('/api/supabase-config', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error('Esta instalación no tiene una conexión de inventario disponible.');
   const settings = await response.json();
   if (!settings.url || !settings.publishableKey) throw new Error('La conexión de inventario está incompleta.');
   const sdk = await sdkScript();
   const client = sdk.createClient(settings.url, settings.publishableKey, {
-    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: location.pathname === '/login' },
   });
   const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
   const isolated = loopback(location.hostname) && loopback(new URL(settings.url).hostname);
-  const staging = !isolated && location.protocol==='https:' && new URL(settings.url).protocol==='https:' && settings.staging;
-  const permittedTenants = staging && Array.isArray(staging.organizations) ? staging.organizations : null;
-  const stageAllows = capability => Boolean(permittedTenants?.length && staging.capabilities?.includes(capability));
-  const catalogWrites = isolated && settings.rastroCatalogWrites === true || stageAllows('catalog');
-  const normalizedKeys = isolated && (catalogWrites || settings.rastroInventoryKeys === true);
-  const scanCloud = isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true || stageAllows('scan');
-  return { client, catalogWrites, normalizedKeys, permittedTenants, scanWrites: isolated && settings.rastroScanWrites === true || scanCloud,
+  const remote = !isolated && location.protocol === 'https:' && new URL(settings.url).protocol === 'https:';
+  const staging = remote && settings.staging;
+  const pilot = remote && settings.pilot;
+  const onlyOrganization = pilot?.organization || null;
+  const permittedTenants = staging && Array.isArray(staging.organizations) ? staging.organizations : pilot?.managed ? [onlyOrganization] : null;
+  const allows = capability => Boolean(permittedTenants?.length && staging?.capabilities?.includes(capability) ||
+    onlyOrganization && pilot.capabilities?.includes(capability));
+  const catalogWrites = isolated && settings.rastroCatalogWrites === true || allows('catalog');
+  const normalizedKeys = isolated && (catalogWrites || settings.rastroInventoryKeys === true) || allows('normalized');
+  const scanCloud = isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true || allows('scan');
+  return { client, catalogWrites, normalizedKeys, permittedTenants, onlyOrganization, workerReady:pilot ? pilot.workerReady : undefined,
+    scanWrites: isolated && settings.rastroScanWrites === true || scanCloud,
     tenantPilot: isolated && settings.rastroTenantPilot === true || Boolean(permittedTenants?.length), legacyOrganization: settings.rastroLegacyOrganization,
     authStorageKey: 'sb-' + new URL(settings.url).hostname.split('.')[0] + '-auth-token',
-    operationsPilot: isolated && settings.rastroOperationsPilot === true || stageAllows('operations'), scanCloud,
-    labelPilot: scanCloud && (isolated && settings.rastroLabelPilot === true || stageAllows('labels')) };
+    operationsPilot: isolated && settings.rastroOperationsPilot === true || allows('operations'), scanCloud,
+    labelPilot: scanCloud && (isolated && settings.rastroLabelPilot === true || allows('labels')) };
 }
 
-export async function loadContext(client, session, signal, organizationId, { tenantPilot = false, legacyOrganization, permittedTenants } = {}) {
+export async function loadContext(client, session, signal, organizationId, { tenantPilot = false, legacyOrganization, permittedTenants, onlyOrganization } = {}) {
   const user = session?.user;
   if (!user) return null;
   if (tenantPilot) {
@@ -200,7 +213,7 @@ export async function loadContext(client, session, signal, organizationId, { ten
     const organizations = (account.organizations || []).filter(item=>!permittedTenants || item.managed && permittedTenants.includes(item.id));
     const selected = selectTenant(organizations,organizationId,legacyOrganization);
     const organization = selected?.active ? {id:selected.id,name:selected.name,currency:selected.currency,timezone:selected.timezone} : null;
-    return { user, organization, organizations, tenantPilot, platform:account.platform, mayCreate:!permittedTenants && account.mayCreate,
+    return { user, organization, organizations, tenantPilot, platform:onlyOrganization ? null : account.platform, mayCreate:!permittedTenants && account.mayCreate,
       managed:!!selected?.managed, scoped:!!selected?.scoped, suspended:!!selected && !selected.active,
       features:{bulk:selected?.bulk,saz:selected?.saz,legacySet:selected?.legacySet},
       selection:selected?.id || null, role:selected?.role, branches:organization ? selected.branches : [],
@@ -208,7 +221,7 @@ export async function loadContext(client, session, signal, organizationId, { ten
   }
   const memberships = await rows(withSignal(client.from('organization_members')
     .select('role,is_default,organizations(id,name)').eq('user_id', user.id), signal));
-  const known = memberships.filter(item => item.organizations?.id);
+  const known = memberships.filter(item => item.organizations?.id && (!onlyOrganization || item.organizations.id === onlyOrganization));
   const membership = known.find(item => item.organizations.id === organizationId) || known.find(item => item.organizations.id === legacyOrganization)
     || known.find(item => item.is_default) || known[0];
   if (!membership) throw new Error('La cuenta no tiene una empresa asignada.');

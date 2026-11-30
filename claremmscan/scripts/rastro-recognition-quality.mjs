@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { styleKey, colorKey, sizeKey } from '../v2/inventory-domain.mjs';
+import { styleKey, colorKey, sizeKey } from '../app/inventory-domain.mjs';
 
 const require = createRequire(import.meta.url);
 globalThis.ClaremmInventorySearch ||= require('../inventory-search.js');

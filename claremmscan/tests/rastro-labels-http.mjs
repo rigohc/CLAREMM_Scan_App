@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { loadContext } from '../v2/data.mjs';
-import { createInventoryRepository, supabaseInventorySource } from '../v2/inventory-repository.mjs';
-import { scanCloudSource } from '../v2/scan-cloud.mjs';
-import { labelSource } from '../v2/labels-repository.mjs';
-import { templates } from '../v2/labels-domain.mjs';
+import { loadContext } from '../app/data.mjs';
+import { createInventoryRepository, supabaseInventorySource } from '../app/inventory-repository.mjs';
+import { scanCloudSource } from '../app/scan-cloud.mjs';
+import { labelSource } from '../app/labels-repository.mjs';
+import { templates } from '../app/labels-domain.mjs';
 
 const signal = () => AbortSignal.timeout(25_000);
 const rpc = (account, org, branch, command, event = randomUUID()) => account.client.rpc('rastro_label_command',

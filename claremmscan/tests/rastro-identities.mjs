@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { colorKey, fieldsForQuery, identitySpellings, matchKey, runKey, runStyleKey, sazRegistryKey, sizeKey, styleKey } from '../v2/inventory-domain.mjs';
+import { colorKey, fieldsForQuery, identitySpellings, matchKey, runKey, runStyleKey, sazRegistryKey, sizeKey, styleKey } from '../app/inventory-domain.mjs';
 
 const require = createRequire(import.meta.url);
 globalThis.ClaremmInventorySearch = require('../inventory-search.js');

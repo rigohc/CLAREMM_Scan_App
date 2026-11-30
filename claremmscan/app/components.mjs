@@ -1,3 +1,4 @@
+import { routeHref } from './navigation.mjs';
 const icons = {
   home: 'M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z',
   scan: 'M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3m-8 0H5a1 1 0 0 1-1-1v-3m0-4h16',
@@ -40,6 +41,7 @@ export function h(tag, attributes = {}, ...children) {
   for (const [name, value] of Object.entries(attributes)) {
     if (value === false || value == null) continue;
     if (name === 'class') el.className = value;
+    else if (name === 'href' && typeof value === 'string' && value.startsWith('#/')) el.setAttribute(name, routeHref(value));
     else if (name.startsWith('on') && typeof value === 'function') el.addEventListener(name.slice(2), value);
     else el.setAttribute(name, value === true ? '' : value);
   }
@@ -235,21 +237,19 @@ export function Sidebar({ routes, current, context, collapsed, onToggle }) {
   const groups = ['Operación', 'Gestión', 'Sistema'];
   return h('aside', { class: 'sidebar', 'aria-label': 'Barra lateral' },
     h('div', { class: 'sidebar-brand' },
-      h('a', { href: '#/inicio', class: 'brand' }, h('img', { src: './icon.svg', width: 38, height: 38, alt: '' }), h('span', {}, 'Rastro')),
+      h('a', { href: '#/inicio', class: 'brand' }, h('img', { src: '/app/icon.svg', width: 38, height: 38, alt: '' }), h('span', {}, 'Rastro')),
       Button({ id: 'sidebar-toggle', label: collapsed ? 'Expandir menú' : 'Contraer menú', icon: 'collapse', iconOnly: true,
         kind: 'quiet', pressed: collapsed, onClick: onToggle })),
     h('div', { class: 'workspace' }, h('span', { class: 'workspace-mark' }, Icon('store', 16)),
       h('div', {}, h('strong', {}, context.organization?.name || 'Espacio de trabajo'), h('small', {}, context.demo ? 'Demostración' : 'Inventario'))),
     h('nav', { class: 'sidebar-nav', 'aria-label': 'Navegación principal' },
       groups.map(group => h('div', { class: 'nav-group' }, h('p', {}, group),
-        routes.filter(route => route.group === group).map(route => navLink(route, current))))),
-    !context.demo && !context.managed && h('div', { class: 'sidebar-footer' }, h('a', { class: 'nav-link', href: '../#cloudCard', title: 'Abrir CLAREMM Scan' },
-      Icon('arrow', 19), h('span', {}, 'CLAREMM Scan'))));
+        routes.filter(route => route.group === group).map(route => navLink(route, current))))));
 }
 
 export function Topbar({ title, context, state, onBranch, onFilters, onAccount }) {
   return h('header', { class: 'topbar' },
-    h('a', { class: 'brand topbar-brand', href: '#/inicio' }, h('img', { src: './icon.svg', width: 34, height: 34, alt: '' }), h('span', {}, 'Rastro')),
+    h('a', { class: 'brand topbar-brand', href: '#/inicio' }, h('img', { src: '/app/icon.svg', width: 34, height: 34, alt: '' }), h('span', {}, 'Rastro')),
     h('p', { class: 'topbar-title' }, title),
     h('div', { class: 'topbar-actions' },
       h('div', { class: 'topbar-branch' }, BranchSelector({ branches: context.branches, current: state.branch, onChange: onBranch, allowAll: !context.scoped })),

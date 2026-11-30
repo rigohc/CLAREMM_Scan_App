@@ -15,6 +15,9 @@ export function operationsService(client, context, { storage = globalThis.localS
     if (!context.canOperate || !isOnline()) throw Error('Esta operación requiere conexión y permisos vigentes.');
     return scope(branch, false);
   };
+  const requireWorker = () => {
+    if (queue && context.workerReady === false) throw Error('El procesador de trabajos aún no está habilitado para el piloto.');
+  };
   const read = suffix => {
     try { return JSON.parse(storage?.getItem(key + suffix) || 'null'); } catch { return null; }
   };
@@ -40,6 +43,7 @@ export function operationsService(client, context, { storage = globalThis.localS
     const job = pending();
     if (!job) return null;
     writeBranch(job.branch);
+    if (job.action === 'commit') requireWorker();
     const transport = queue && job.action === 'commit'
       ? queue.enqueue(job.jobId,job.branch,'commit',{batch:job.id,reason:job.note},signal).then(state=>awaitJob(queue,state,signal))
       : call(job.action, job.branch, { p_id: job.id, [job.action === 'review' ? 'p_note' : 'p_reason']: job.note }, signal);
@@ -59,6 +63,7 @@ export function operationsService(client, context, { storage = globalThis.localS
 
   function confirmation(action, branch, id, note, signal) {
     writeBranch(branch);
+    if (action === 'commit') requireWorker();
     const job = pending();
     if (job && (job.id !== id || job.branch !== branch || job.note !== note || job.action !== action)) {
       throw Error('Recupera la confirmación pendiente antes de registrar otra.');
@@ -72,6 +77,7 @@ export function operationsService(client, context, { storage = globalThis.localS
     pending, recover,
     async prepare(branch, meta, rows, signal) {
       writeBranch(branch);
+      requireWorker();
       const fingerprint = JSON.stringify([branch, meta]);
       const old = read(':preview');
       const id = old?.fingerprint === fingerprint ? old.id : crypto.randomUUID();

@@ -1,3 +1,4 @@
+import { loginHref } from './navigation.mjs';
 import { h, Icon, Button, PageHeader, MetricCard, Tabs, Tooltip, DataTable, EmptyState,
   ErrorState, Skeleton, SyncIndicator, StatusBadge, Drawer, SearchInput } from './components.mjs';
 import { productHref } from './inventory-repository.mjs';
@@ -20,7 +21,7 @@ export const metrics = [
   { key: 'branches', label: 'Sucursales activas', detail: 'En la empresa', icon: 'store',
     method: 'Sucursales activas accesibles para la empresa, independiente del filtro de inventario.' },
   { key: 'reviews', label: 'Fichas por revisar', detail: 'Cola de catálogo', icon: 'review',
-    method: 'Fichas activas con revisión registrada como pendiente. Los borradores OCR abiertos en CLAREMM Scan no integran este conteo.' },
+    method: 'Fichas activas con revisión registrada como pendiente. Los borradores OCR aún sin confirmar quedan en el Centro de revisión.' },
   { key: 'saz', label: 'Pendientes SAZ', detail: 'Estados del catálogo · Juárez', icon: 'plug',
     method: 'Fichas activas del maestro marcadas Pendiente en SAZ o Precargado sin stock. Disponible para Juárez y Todas las sucursales.' },
 ];
@@ -168,12 +169,12 @@ export function Dashboard({ state, context, handlers }) {
     !context.organization && !state.loading ? (state.error
       ? h('section', { class: 'panel connect-panel' },
         EmptyState({ title: 'Conecta tu inventario', description: state.error, icon: 'wifi', actions: [
-          Button({ label: 'Abrir sesión', href: '../#cloudCard', kind: 'primary', trailing: 'arrow' }),
+          Button({ label: 'Abrir sesión', href: loginHref(), kind: 'primary', trailing: 'arrow' }),
           Button({ label: 'Ver demostración', onClick: handlers.enterDemo }),
         ] }))
       : h('section', { class: 'panel connect-panel' },
-        EmptyState({ title: 'Inicia sesión para ver tus datos', description: 'Rastro usa la sesión de CLAREMM Scan para consultar tu empresa y sucursales.',
-          icon: 'store', actions: [Button({ label: 'Abrir sesión', href: '../#cloudCard', kind: 'primary', trailing: 'arrow' }),
+        EmptyState({ title: 'Inicia sesión para ver tus datos', description: 'Inicia sesión en Rastro para consultar tu empresa y sucursales.',
+          icon: 'store', actions: [Button({ label: 'Abrir sesión', href: loginHref(), kind: 'primary', trailing: 'arrow' }),
             Button({ label: 'Ver demostración', onClick: handlers.enterDemo })] })))
       : h('div', { class: 'dashboard-data' },
         h('div', { class: 'metrics-topline' }, h('h2', {}, 'Inventario al corte'),

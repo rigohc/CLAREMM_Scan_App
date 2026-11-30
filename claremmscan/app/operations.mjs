@@ -1,3 +1,4 @@
+import { navigate } from './navigation.mjs';
 import { Button, ConfirmDialog, Dialog, EmptyState, Input, PageHeader, Select, StatusBadge, h, replaceContents } from './components.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { batchRows, columnNames, movementFilters, movementRows, operationNames, origins, PAGE_SIZE,
@@ -73,6 +74,7 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
   const screen = () => view.route.operationPage || (isCut() ? 'integrations' : view.route.key === 'reportes' ? 'reports' : 'history');
   const activeBranch = () => context.branches.find(item => item.id === branch);
   const mayWrite = () => context.canOperate && view.online && !busy;
+  const maySubmit = () => mayWrite() && (!context.managed || context.workerReady !== false);
   const signal = () => AbortSignal.any([life.signal, AbortSignal.timeout(210_000)]);
   const reportPage = (cursor, sig, limit) => report === 'registry' ? service.registry(branch, cursor, sig, limit)
     : service.stock(branch, cursor, sig, limit, report === 'pending');
@@ -251,7 +253,7 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
     return h('section', { class: 'panel operations-panel' },
       h('div', { class: 'operations-fields' }, branchField(true),
         cut ? Input({ id: 'ops-cutoff', label: 'Fecha y hora del corte', type: 'datetime-local', value: cutoff,
-          disabled: busy, onInput: value => { cutoff = value; element.querySelector('#ops-prepare').disabled = !value || !fileRead || !mayWrite(); } })
+          disabled: busy, onInput: value => { cutoff = value; const button = element.querySelector('#ops-prepare'); if (button) button.disabled = !value || !fileRead || !maySubmit(); } })
           : Select({ id: 'ops-mode', label: 'Modo de carga', current: selectedMode, disabled: busy,
             values: options(maySet ? [['sum','Agregar cantidades'],['set','Establecer saldo objetivo']] : [['sum','Agregar cantidades']]),
             onChange: value => { mode = value; render(); } })),
@@ -262,10 +264,10 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
         : 'Cada cantidad reemplaza el saldo de esa talla. Un cero explícito establece saldo cero. Las tallas ausentes conservan su saldo.'),
       cut && h('p', { class: 'operations-muted' }, 'Compara el archivo con el saldo actual y guarda un corte para revisión. La fecha y hora se interpretan en la zona de este equipo.'),
       context.demo ? Button({id:'ops-demo-example',label:cut?'Usar corte de muestra':'Usar carga de muestra',kind:'primary',
-        disabled:!chosen||blocked||!mayWrite(),onClick:()=>run(async()=>{location.hash=batchHref(await service.example(branch,cut));})}) :
+        disabled:!chosen||blocked||!mayWrite(),onClick:()=>run(async()=>{navigate(batchHref(await service.example(branch,cut)));})}) :
       h('div', { class: 'field operations-file' }, h('label', { for: 'ops-file' }, cut ? 'Reporte de existencias SAZ' : 'Archivo de existencias'),
         h('input', { id: 'ops-file', class: 'field-control', type: 'file',
-          accept: cut ? '.xls,.xlsx' : '.xlsx,.xls,.csv,.json', disabled: !chosen || blocked || !mayWrite(),
+          accept: cut ? '.xls,.xlsx' : '.xlsx,.xls,.csv,.json', disabled: !chosen || blocked || !maySubmit(),
           onchange: event => openFile(event.target.files[0]) })),
       selection && h('div', { class: 'operations-file-summary' },
         h('p', {}, h('strong', {}, selection.file), fileRead ? ' · ' + fileRead.length.toLocaleString('es-MX') + ' filas' : ''),
@@ -278,7 +280,7 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
           onChange: value => { mapping[key] = value; render(); },
         })))),
       h('div', { class: 'operations-actions' },
-        !context.demo && Button({ id: 'ops-prepare', label: cut ? 'Comparar corte' : 'Validar y previsualizar', kind: 'primary', disabled: !ready || !mayWrite(),
+        !context.demo && Button({ id: 'ops-prepare', label: cut ? 'Comparar corte' : 'Validar y previsualizar', kind: 'primary', disabled: !ready || !maySubmit(),
           onClick: () => run(async sig => {
             const rows = await files.run(cut ? 'cut' : 'stock', { branch: chosen, mapping, mode: selectedMode });
             sig.throwIfAborted();
@@ -286,7 +288,7 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
             const batch = cut ? await integration.prepare('saz', branch, { ...meta, cutoff: new Date(cutoff).toISOString() }, rows, sig)
               : await service.prepare(branch, { ...meta, mode: selectedMode, kind: 'import', mapping }, rows, sig);
             sig.throwIfAborted();
-            location.hash = batchHref(batch);
+            navigate(batchHref(batch));
           }) }),
         !cut && Button({ label: 'Entrada individual', href: path('escaner') })));
   }
@@ -373,7 +375,7 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
           Input({ id: 'ops-reason', label: cut ? 'Nota de revisión' : 'Motivo de la carga', value: reason, disabled: !mayWrite(),
             onInput: value => { reason = value; } }),
           Button({ label: cut ? 'Marcar revisado' : 'Confirmar carga', id: 'ops-confirm', kind: 'primary',
-            disabled: !mayWrite() || Boolean(service.pending()), onClick: confirmation })),
+            disabled: !(cut ? mayWrite() : maySubmit()) || Boolean(service.pending()), onClick: confirmation })),
         h('div', { class: 'operations-actions' },
           Button({ label: 'Descargar control CSV', disabled: busy, onClick: () => downloadBatch('control') }),
           summary.issues > 0 && Button({ label: 'Incidencias CSV', disabled: busy, onClick: () => downloadBatch('issues') }),
@@ -473,12 +475,14 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
           ['Cargar existencias',path('movimientos','carga'),'create'],['Lotes',path('movimientos','lotes'),'imports']],
         current === 'batch' ? 'imports' : current),
       !view.online && h('p', { class: 'operations-message', role: 'status' }, 'Conéctate para consultar o registrar operaciones.'),
+      context.managed && context.workerReady === false &&
+        h('p', { class: 'operations-message', role: 'status' }, 'El procesador está pendiente de habilitar para preparar archivos y confirmar cargas.'),
       busy && h('p', { class: 'operations-progress', role: 'status' }, 'Procesando…'),
       issue && h('p', { class: 'operations-message operations-message--error', role: 'alert' }, issue),
       notice && h('p', { class: 'operations-message operations-message--ok', role: 'status' }, notice),
       service.pending() && h('div', { class: 'operations-actions operations-message' },
         h('span', {}, 'Hay una confirmación pendiente de recuperar.'),
-        Button({ label: 'Recuperar confirmación', disabled: !mayWrite(), onClick: () => run(async sig => {
+        Button({ label: 'Recuperar confirmación', disabled: !mayWrite() || (service.pending().action === 'commit' && !maySubmit()), onClick: () => run(async sig => {
           await service.recover(sig); await load(sig);
         }, 'Confirmación recuperada.') })),
       ({ history, create: fileDialog, imports: batches, cuts: batches, batch: detail, reports, integrations })[current]());

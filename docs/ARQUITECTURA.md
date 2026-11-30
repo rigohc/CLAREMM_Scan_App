@@ -20,6 +20,8 @@ No recomendamos event sourcing completo el día uno (caro de operar). Sí **even
 
 No recomendamos DDD ceremonial. Sí **bounded contexts** claros: Catálogo, Inventario, Caja, Sync.
 
+Durante el corte, el documento de [arquitectura final de Rastro](RASTRO_FINAL_ARCHITECTURE.md) define las rutas, persistencia y worker actuales. Las reglas de dominio y el diseño POS de este documento siguen como referencia.
+
 ## Hexágono
 
 ```
@@ -59,9 +61,9 @@ No recomendamos DDD ceremonial. Sí **bounded contexts** claros: Catálogo, Inve
 
 **Adaptadores actuales**
 
-- UI: `claremmscan/app.js`, `branch-stock.js`, `review-queue.js`
-- Persistencia nube: `supabase-sync.js`, tablas relacionales
-- Persistencia local: `localStorage` + IndexedDB imágenes (evoluciona a SQLite/OPFS)
+- UI: `claremmscan/app/app.mjs`, ficha compartida, revisión y operaciones.
+- Persistencia nube: repositorios de Rastro, tablas relacionales y RPC autorizadas.
+- Persistencia local: IndexedDB de escáner y evidencia, cola durable y recuperación por cuenta.
 - API agentes: `claremmscan/api/v1/[...path].js`
 
 ## Eventos de dominio
@@ -122,7 +124,8 @@ La búsqueda en el aparato usa el **índice local** (`createLocalIndex`). La nub
 
 ## Stack para presentar el proyecto
 
-**Hoy (producción)**  
+**Infraestructura del piloto**
+
 PWA estática en Vercel · `claremmscan/` · Supabase (Auth, RLS, Storage, Postgres) · API `X-API-Key` para agentes.
 
 **Dominio a extraer (TypeScript)**  

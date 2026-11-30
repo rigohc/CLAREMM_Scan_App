@@ -32,4 +32,4 @@ Eres un agente o ingeniero en el inventario y futuro POS de Zapatería CLAREMM. 
 5. Verifica en el cliente si cambia UI.
 6. Si toca corridas, conserva medios números, valida contra `corridas` y no cambies existencias al relacionar un estilo.
 
-El escáner PWA (`claremmscan/`) es el producto actual. El POS se diseña contra los mismos puertos; no se mezcla en `app.js`.
+Rastro (`claremmscan/app/`) es la PWA principal. El POS se diseña contra los mismos puertos y conserva su propia composición.

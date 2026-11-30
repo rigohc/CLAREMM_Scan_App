@@ -4,12 +4,13 @@ const handler=require('../api/supabase-config.js');
 const id='60000000-0000-4000-8000-000000000001';
 
 async function test(){
- const keys=['RASTRO_ENVIRONMENT','SUPABASE_URL','SUPABASE_PUBLISHABLE_KEY','RASTRO_STAGING_SUPABASE_HOST','RASTRO_STAGING_ORGANIZATIONS','RASTRO_STAGING_CAPABILITIES'];
+ const keys=['RASTRO_ENVIRONMENT','SUPABASE_URL','SUPABASE_PUBLISHABLE_KEY','RASTRO_STAGING_SUPABASE_HOST','RASTRO_STAGING_ORGANIZATIONS','RASTRO_STAGING_CAPABILITIES',
+  'RASTRO_PILOT_SUPABASE_HOST','RASTRO_PILOT_ORGANIZATION_ID','RASTRO_PILOT_SCHEMA_READY','RASTRO_PILOT_ADOPTED','RASTRO_PILOT_CAPABILITIES','RASTRO_PILOT_WORKER_READY'];
  const initial=keys.map(key=>process.env[key]);
- const config=(environment,url,host,organizations)=>{
+ const config=(environment,url,host,organizations,expected=200)=>{
   Object.assign(process.env,{RASTRO_ENVIRONMENT:environment,SUPABASE_URL:url,SUPABASE_PUBLISHABLE_KEY:'public-fixture',
     RASTRO_STAGING_SUPABASE_HOST:host,RASTRO_STAGING_ORGANIZATIONS:organizations,RASTRO_STAGING_CAPABILITIES:'scan,operations,bogus'});
-  return handler({method:'GET'},{setHeader(){},status(value){assert.equal(value,200);return this;},json(payload){return payload;}});
+  return handler({method:'GET'},{setHeader(){},status(value){assert.equal(value,expected);return this;},json(payload){return payload;}});
  };
  try {
   for(const environment of ['development','demo','production']){
@@ -21,6 +22,15 @@ async function test(){
   assert.equal((await config('staging','https://pilot.example.test','pilot.example.test','bad-id')).staging,undefined);
   assert.deepEqual((await config('staging','https://pilot.example.test','pilot.example.test',id)).staging,
     {organizations:[id],capabilities:['scan','operations']});
+  Object.assign(process.env,{RASTRO_PILOT_SUPABASE_HOST:'pilot.example.test', RASTRO_PILOT_ORGANIZATION_ID:id,
+    RASTRO_PILOT_SCHEMA_READY:'0',RASTRO_PILOT_ADOPTED:'1',RASTRO_PILOT_CAPABILITIES:'scan,operations,otra',RASTRO_PILOT_WORKER_READY:'1'});
+  assert.equal((await config('pilot','https://otro.example.test','pilot.example.test',id,503)).error,'pilot_not_configured');
+  assert.deepEqual((await config('pilot','https://pilot.example.test','pilot.example.test',id)).pilot,
+    {organization:id,capabilities:[],managed:false,workerReady:false});
+  process.env.RASTRO_PILOT_SCHEMA_READY='1';
+  assert.deepEqual((await config('pilot','https://pilot.example.test','pilot.example.test',id)).pilot,
+    {organization:id,capabilities:['scan','operations'],managed:true,workerReady:true});
+  assert.equal((await config('production','https://pilot.example.test','pilot.example.test',id)).pilot,undefined);
   console.log('Configuración RC por entorno, host y empresas verificada.');
  } finally {
   keys.forEach((key,index)=>{ if(initial[index]===undefined) delete process.env[key]; else process.env[key]=initial[index]; });

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
-import { buildSizeMatrix, productPresentation } from '../v2/inventory-domain.mjs';
-import { demoProducts, memoryInventorySource } from '../v2/inventory-demo.mjs';
-import { PHOTO_CACHE_MS, createInventoryRepository, supabaseInventorySource } from '../v2/inventory-repository.mjs';
+import { buildSizeMatrix, productPresentation } from '../app/inventory-domain.mjs';
+import { demoProducts, memoryInventorySource } from '../app/inventory-demo.mjs';
+import { PHOTO_CACHE_MS, createInventoryRepository, supabaseInventorySource } from '../app/inventory-repository.mjs';
 
 const require = createRequire(import.meta.url);
 globalThis.ClaremmInventorySearch = require('../inventory-search.js');

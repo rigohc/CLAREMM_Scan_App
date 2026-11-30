@@ -56,7 +56,7 @@ module.exports=async ({send,evaluate,go,click,until,viewport,screenshotsDir,traf
   const pictures=[], measurements=[], layoutChecks=[], accessibility=[];
   const axe=process.env.RASTRO_AXE_SCRIPT;
   if(axe) await send('Page.addScriptToEvaluateOnNewDocument',{source:await fs.readFile(axe,'utf8')});
-  const entry=(role,route)=>'/v2/?demo=1&rol='+role+'#/'+route;
+  const entry=(role,route)=>'/app/?demo=1&rol='+role+'#/'+route;
   const seen=selector=>evaluate('Boolean(document.querySelector('+JSON.stringify(selector)+'))');
   const title=heading=>until(()=>evaluate('document.querySelector("h1")?.textContent==='+JSON.stringify(heading)));
   const route=async(page,heading)=>{await evaluate('location.hash='+JSON.stringify('#/'+page));await title(heading);};

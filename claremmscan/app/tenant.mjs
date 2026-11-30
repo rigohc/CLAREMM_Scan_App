@@ -168,9 +168,10 @@ export function createTenantView({client,demoSource,context,onSelect,refresh}) {
   }
   function jobs() {
     return panel('Trabajos de la empresa',
+      context.workerReady === false && h('p', { class:'tenant-muted' }, 'El procesador de trabajos está pendiente de habilitar. Puedes consultar reportes ya preparados.'),
       ownBranch() && h('p',{class:'tenant-muted'},'Sucursal del reporte · ',context.branches.find(branch=>branch.id===ownBranch())?.name),
       h('div',{class:'tenant-actions'},Button({label:'Actualizar',disabled:busy,onClick:()=>run(loadJobs)}),
-        Button({label:'Preparar reporte de sucursal',disabled:!ownBranch()||busy,onClick:()=>run(async sig=>{
+        Button({label:'Preparar reporte de sucursal',disabled:!ownBranch()||busy||context.workerReady===false,onClick:()=>run(async sig=>{
           await queue.enqueue(crypto.randomUUID(),ownBranch(),'stock_report',{},sig);await loadJobs(sig);
         },context.demo?'Reporte de muestra listo.':'Reporte en cola.')})),
       items(list,job=>h('li',{},h('strong',{},kinds[job.kind]),h('small',{},date(job.created_at),' · ',job.input_rows==null?'':number.format(job.input_rows)+' filas · ',

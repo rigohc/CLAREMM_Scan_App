@@ -1,0 +1,8 @@
+.env
+.env.*
+.hallmark/
+tests/
+scripts/
+supabase/
+worker/
+README.md

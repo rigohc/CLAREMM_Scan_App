@@ -18,18 +18,18 @@ if (values.index && !origin) throw Error('Para activar indexación indica --orig
 const contact = values.contact;
 if (contact && !/^[a-z0-9._+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(contact)) throw Error('El correo comercial no es válido.');
 
-const landing = join(root, 'rastro/index.html');
+const landing = join(root, 'index.html');
 let html = await readFile(landing, 'utf8');
 const marker = '<!-- commercial metadata -->';
 const robots = '<meta name="robots" content="noindex, nofollow">';
 if (!html.includes(marker) || !html.includes(robots)) throw Error('Usa una copia sin configurar de la landing.');
 const robotsPath = join(root, 'robots.txt');
 const rules = await readFile(robotsPath, 'utf8');
-const privateApp = await readFile(join(root, 'v2/index.html'), 'utf8');
-if (!privateApp.includes(robots)) throw Error('El artefacto debe conservar noindex en Rastro V2.');
+const privateApp = await readFile(join(root, 'app/index.html'), 'utf8');
+if (!privateApp.includes(robots)) throw Error('El artefacto debe conservar noindex en la aplicación.');
 
 if (origin) {
-  const canonical = new URL('/rastro/', origin).href;
+  const canonical = new URL('/', origin).href;
   const image = new URL('/rastro/media/inicio.webp', origin).href;
   const metadata = [
     ...(values.index ? [`<link rel="canonical" href="${canonical}">`] : []),
@@ -44,8 +44,8 @@ if (origin) {
     html = html.replace(robots, '<meta name="robots" content="index, follow">');
     const sitemap = '<?xml version="1.0" encoding="UTF-8"?>\n' +
       `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${canonical}</loc></url></urlset>\n`;
-    await writeFile(join(root, 'rastro/sitemap.xml'), sitemap);
-    await writeFile(robotsPath, rules.trimEnd() + '\n\nSitemap: ' + new URL('/rastro/sitemap.xml', origin).href + '\n');
+    await writeFile(join(root, 'sitemap.xml'), sitemap);
+    await writeFile(robotsPath, rules.trimEnd() + '\n\nSitemap: ' + new URL('/sitemap.xml', origin).href + '\n');
   }
 }
 if (contact) {

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { collectPages } from '../v2/operations-service.mjs';
+import { collectPages } from '../app/operations-service.mjs';
 
 const dep = path => createRequire(join(resolve(path), 'package.json'));
 const { createClient } = dep(process.env.RASTRO_TEST_DEPS || '.')('@supabase/supabase-js');

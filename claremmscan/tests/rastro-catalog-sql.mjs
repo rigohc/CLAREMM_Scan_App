@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { catalogIntent, createInventoryRepository, rpcCatalogWriter } from '../v2/inventory-repository.mjs';
+import { catalogIntent, createInventoryRepository, rpcCatalogWriter } from '../app/inventory-repository.mjs';
 
 import { installRastroFixture } from './rastro-sql-fixture.mjs';
 import { verifyIdentities } from './rastro-identities.mjs';

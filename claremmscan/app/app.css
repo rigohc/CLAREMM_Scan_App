@@ -263,3 +263,11 @@ label{font-size:var(--text-sm);font-weight:650}
   .demo-note .field{flex:1 1 13rem;min-width:0}
   .scan-camera-actions>.button,.scan-camera-actions .scan-file>.button{min-height:2.75rem}
 }
+
+.login-main { min-height: 100dvh; display: grid; place-items: center; padding: var(--space-lg); }
+.login-panel { width: min(100%, 30rem); padding: clamp(var(--space-lg), 4vw, var(--space-2xl)); }
+.login-panel .brand { width: fit-content; margin-bottom: var(--space-md); }
+.login-panel h1 { margin-block: 0 var(--space-xs); font-size: var(--text-title); }
+.login-panel > p { margin-block: var(--space-xs) var(--space-md); color: var(--color-muted); }
+.login-form { display: grid; gap: var(--space-md); }
+.login-actions { display: flex; gap: var(--space-xs); flex-wrap: wrap; }

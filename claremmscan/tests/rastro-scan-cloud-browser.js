@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 
 module.exports = async function cloudBrowser({ send, evaluate, go, click, until, fixture, sdk, viewport, screenshotsDir }) {
   const { url, publishableKey, product, capture, movement, organization, sessionAuthor, sessionPeer } = fixture;
-  const entry = '/v2/?scan-cloud=1';
+  const entry = '/app/?scan-cloud=1';
   const storageKey = 'sb-' + new URL(url).hostname.split('.')[0] + '-auth-token';
   const auth = session => send('Page.addScriptToEvaluateOnNewDocument', { source: sdk +
     '\nif (location.search.includes("scan-cloud=1")) localStorage.setItem(' + JSON.stringify(storageKey) + ',' +
@@ -14,7 +14,7 @@ module.exports = async function cloudBrowser({ send, evaluate, go, click, until,
   await go(entry + '#/inventario/' + product);
   await until(() => evaluate("[...document.querySelectorAll('[role=tab]')].some(el=>el.textContent==='Trazabilidad')"));
   await evaluate("[...document.querySelectorAll('[role=tab]')].find(el=>el.textContent==='Trazabilidad').click()");
-  const evidenceSelector = '.product-tab-content a[href="#/revision/' + capture + '"]';
+  const evidenceSelector = '.product-tab-content a[href^="/app/revision/' + capture + '?"]';
   await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(evidenceSelector) + '))'));
   assert.ok(await evaluate("document.querySelector('.product-tab-content').textContent.includes('Sin fotografía registrada')"));
   await click(evidenceSelector);
@@ -24,7 +24,7 @@ module.exports = async function cloudBrowser({ send, evaluate, go, click, until,
   await evaluate("location.hash='#/inventario/" + product + "'");
   await until(() => evaluate("[...document.querySelectorAll('[role=tab]')].some(el=>el.textContent==='Historial')"));
   await evaluate("[...document.querySelectorAll('[role=tab]')].find(el=>el.textContent==='Historial').click()");
-  const movementSelector = '.product-tab-content a[href="#/revision/movimiento/' + movement + '"]';
+  const movementSelector = '.product-tab-content a[href^="/app/revision/movimiento/' + movement + '?"]';
   await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(movementSelector) + '))'));
   await click(movementSelector);
   await until(() => evaluate("document.querySelector('.scan-detail img')?.naturalWidth > 0"));
@@ -34,6 +34,7 @@ module.exports = async function cloudBrowser({ send, evaluate, go, click, until,
   await until(() => evaluate("[...document.querySelectorAll('button')].some(el=>el.textContent==='Nueva sesión')"));
   await evaluate("[...document.querySelectorAll('button')].find(el=>el.textContent==='Nueva sesión').click()");
   await evaluate(`{const room=document.querySelector('#scan-new-room');room.value='Recarga 4.1';room.dispatchEvent(new Event('input'))}`);
+  const scopePresentAtDisconnect = await evaluate("Boolean(localStorage.getItem('rastro-verified-scan-scope-v1'))");
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await click('.scan-side form button[type=submit]');
   await until(() => evaluate("document.querySelector('#scan-open-camera')?.disabled === false"));
@@ -57,17 +58,30 @@ module.exports = async function cloudBrowser({ send, evaluate, go, click, until,
     await click('.scan-detail form button[type=submit]');
     await until(() => evaluate("document.querySelector('.scan-feedback')?.textContent.includes('Lectura cotejada') && !document.querySelector('.scan-detail form button[type=submit]')?.disabled"));
   }
+  const scopePresentBeforeReload = await evaluate("Boolean(localStorage.getItem('rastro-verified-scan-scope-v1'))");
   await send('Page.reload');
-  await until(() => evaluate("document.querySelector('.scan-list')?.textContent.includes('000034')"));
+  try {
+    await until(() => evaluate("document.querySelector('.scan-list')?.textContent.includes('000034')"));
+  } catch (error) {
+    error.details = await evaluate(`(()=>{
+      const saved=JSON.parse(localStorage.getItem('rastro-verified-scan-scope-v1')||'null');
+      const session=JSON.parse(localStorage.getItem(saved?.authStorageKey)||'null');
+      return { path:location.pathname, online:navigator.onLine, cachedScope:Boolean(saved), cachedToken:Boolean(session),
+        matchingActor:session?.user?.id===saved?.context?.user?.id, expiresIn:Number(session?.expires_at)*1000-Date.now(),
+        age:Date.now()-saved?.checkedAt, page:document.querySelector('main')?.innerText.slice(0,380) };
+    })()`);
+    Object.assign(error.details,{scopePresentAtDisconnect,scopePresentBeforeReload});
+    throw error;
+  }
   assert.ok(await evaluate("document.querySelector('.scan-feedback').textContent.includes('Sin conexión')"));
   await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await evaluate("location.hash='#/escaner'");
   await until(() => evaluate("document.querySelector('.scan-history')?.textContent.includes('Evidencia respaldada')"), 25_000);
 
   const recovered = await evaluate(`(async()=>{
-    const {openScanStore}=await import('./scan-store.mjs');
-    const {createScanCloud,scanCloudSource}=await import('./scan-cloud.mjs');
-    const {stockIntent}=await import('./scan-domain.mjs');
+    const {openScanStore}=await import('/app/scan-store.mjs');
+    const {createScanCloud,scanCloudSource}=await import('/app/scan-cloud.mjs');
+    const {stockIntent}=await import('/app/scan-domain.mjs');
     const cfg=${JSON.stringify({ url, publishableKey, organization })};
     const auth=window.supabase.createClient(cfg.url,cfg.publishableKey);
     const {data:{session}}=await auth.auth.getSession();

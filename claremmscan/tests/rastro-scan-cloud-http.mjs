@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { EVIDENCE_BUCKET, scanCloudSource } from '../v2/scan-cloud.mjs';
-import { sha256 } from '../v2/recognition.mjs';
+import { EVIDENCE_BUCKET, scanCloudSource } from '../app/scan-cloud.mjs';
+import { sha256 } from '../app/recognition.mjs';
 
 const id = randomUUID;
 // Synthetic JPEG fixture. The upload checks MIME, declared length, signature and digest.
@@ -150,7 +150,13 @@ export async function cloudTests({ service, operator, viewer, outsider, valid, u
   await assert.rejects(b.commit(firstBox.id, reviewed.version, request()), { code: '42501' });
   assert.ok((await teammate.client.storage.from(EVIDENCE_BUCKET).createSignedUrl(backed.object_path, 2)).error);
   assert.equal(await valid(teammate.client.rpc('rastro_scan_ocr_admit', { p_org: org, p_branch: branch })), false);
-  assert.ok((await fetch(url.signedUrl)).status >= 400);
+  const expiryDeadline = Date.now() + 5_000;
+  let signedStatus;
+  do {
+    signedStatus = (await fetch(url.signedUrl)).status;
+    if (signedStatus < 400) await new Promise(resolve => setTimeout(resolve, 200));
+  } while (signedStatus < 400 && Date.now() < expiryDeadline);
+  assert.ok(signedStatus >= 400);
   assert.equal((await a.trace([product], branch, request())).filter(item => item.receipt).length, 4);
   const prior = makeCapture(null, 1, { state: 'confirmed', sequence: 6 });
   const oldIntent = {

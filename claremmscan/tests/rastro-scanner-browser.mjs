@@ -1,7 +1,7 @@
-import { classify, labelQueue } from '../v2/scan-domain.mjs';
-import { localLabels, prepareEvidence, recognitionService, similarFingerprint } from '../v2/recognition.mjs';
-import { openScanStore } from '../v2/scan-store.mjs';
-import { scanWorkflow } from '../v2/scan-workflow.mjs';
+import { classify, labelQueue } from '../app/scan-domain.mjs';
+import { localLabels, prepareEvidence, recognitionService, similarFingerprint } from '../app/recognition.mjs';
+import { openScanStore } from '../app/scan-store.mjs';
+import { scanWorkflow } from '../app/scan-workflow.mjs';
 
 const assert = (condition, message) => { if (!condition) throw Error(message || 'Falló la aserción del escáner.'); };
 const reading = { style: 'RI-380', color: 'NEGRO', size: '21,00' };

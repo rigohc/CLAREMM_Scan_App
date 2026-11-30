@@ -1,4 +1,4 @@
-import { h, Icon, AppShell, BranchSelector, EmptyState, PageHeader, Button, StatusBadge, Drawer, Dialog, ConfirmDialog,
+import { h, AppShell, BranchSelector, EmptyState, PageHeader, Button, Drawer, Dialog, ConfirmDialog,
   Select, SyncIndicator, MenuLinks, Toast } from './components.mjs';
 import { connect, createStore, loadContext, loadDashboard, pendingCaptures, rememberedBranch, rememberBranch, ALL_BRANCHES } from './data.mjs';
 import { createDemo, demoRoles } from './demo.mjs';
@@ -16,6 +16,10 @@ import { createOperationsView } from './operations.mjs';
 import { operationsService } from './operations-service.mjs';
 import { createTenantView, tenantChooser } from './tenant.mjs';
 
+import { goTo, isDemo, loginHref, loginReturn, normalizeRoute, routeFragment, routeHref } from './navigation.mjs';
+import { Login } from './login.mjs';
+import { legacyRecovery } from './legacy-recovery.mjs';
+
 const routes = [
   { key: 'inicio', label: 'Inicio', icon: 'home', group: 'Operación' },
   { key: 'escaner', label: 'Escanear', icon: 'scan', group: 'Operación', description: 'Lee etiquetas con cámara o abre una captura manual.' },
@@ -28,11 +32,13 @@ const routes = [
   { key: 'configuracion', label: 'Configuración', icon: 'settings', group: 'Sistema', description: 'Consulta la cuenta, la sincronización y las fuentes de los indicadores.' },
 ];
 const emptyContext = { user: null, organization: null, role: null, branches: [], canOperate: false };
-function routeFromHash() {
-  if (location.hash==='#/empresa') return {key:'empresa',label:'Administración de empresa',icon:'settings'};
-  if (location.hash==='#/plataforma') return {key:'plataforma',label:'Plataforma',icon:'settings'};
-  if (location.hash==='#/trabajos') return {key:'trabajos',label:'Trabajos',icon:'report'};
-  const operation = location.hash.match(/^#\/(movimientos|integraciones)\/(carga|lotes|nuevo|cortes|recibo|corte)(?:\/([a-f0-9-]{36}))?$/i);
+function currentRoute() {
+  const fragment = routeFragment(new URL(location.href));
+  if (fragment === '#/login') return {key:'login',label:'Iniciar sesión'};
+  if (fragment==='#/empresa') return {key:'empresa',label:'Administración de empresa',icon:'settings'};
+  if (fragment==='#/plataforma') return {key:'plataforma',label:'Plataforma',icon:'settings'};
+  if (fragment==='#/trabajos') return {key:'trabajos',label:'Trabajos',icon:'report'};
+  const operation = fragment.match(/^#\/(movimientos|integraciones)\/(carga|lotes|nuevo|cortes|recibo|corte)(?:\/([a-f0-9-]{36}))?$/i);
   if (operation) {
     const [, key, action, batchId] = operation;
     const pages = key === 'movimientos' ? { carga: 'create', lotes: 'imports', recibo: 'batch' }
@@ -41,20 +47,21 @@ function routeFromHash() {
       return { ...routes.find(route => route.key === key), operationPage: pages[action], batchId };
     }
   }
-  if (location.hash === '#/reportes/saz') return { ...routes.find(route => route.key === 'reportes'), report: 'saz' };
-  const session = location.hash.match(/^#\/escaner\/sesion\/([a-f0-9-]{36})$/i);
+  if (fragment === '#/reportes/saz') return { ...routes.find(route => route.key === 'reportes'), report: 'saz' };
+  const session = fragment.match(/^#\/escaner\/sesion\/([a-f0-9-]{36})$/i);
   if (session) return { ...routes.find(route => route.key === 'escaner'), sessionId: session[1] };
-  const revision = location.hash.match(/^#\/revision\/(?:(movimiento)\/)?([a-z0-9-]{1,80})$/i);
+  const revision = fragment.match(/^#\/revision\/(?:(movimiento)\/)?([a-z0-9-]{1,80})$/i);
   if (revision) return { ...routes.find(route => route.key === 'revision'),
     ...(revision[1] ? { movementId: revision[2] } : { captureId: revision[2] }) };
-  const match = location.hash.match(/^#\/inventario\/([A-Za-z0-9-]{1,80})$/);
+  const match = fragment.match(/^#\/inventario\/([A-Za-z0-9-]{1,80})$/);
   if (match) return { ...routes.find(route => route.key === 'inventario'), productId: match[1] };
-  return routes.find(route => '#/' + route.key === location.hash) || routes[0];
+  return routes.find(route => '#/' + route.key === fragment) || routes[0];
 }
+normalizeRoute();
 const settings = new URL(location.href);
-const demo = settings.searchParams.get('demo') === '1';
+const demo = isDemo(settings);
 const commercialDemo = demo && settings.searchParams.get('origen') === 'comercial';
-const commercialReturn = '../rastro/#recorridos';
+const commercialReturn = '/#recorridos';
 const demoRole = demoRoles.find(role=>role.id===settings.searchParams.get('rol'))?.id || 'admin';
 const sample = demo ? createDemo(demoRole) : null;
 let sampleReady = !sample;
@@ -62,7 +69,7 @@ let sampleError;
 const readSidebar = () => { try { return localStorage.getItem('rastro-v2-sidebar') === 'compact'; } catch { return false; } };
 const root = document.getElementById('app');
 const state = createStore({
-  route: routeFromHash(), context: sample?.context || emptyContext, demo, branch: sample?.context.scoped ? sample.context.branches[0].id : ALL_BRANCHES, days: 7,
+  route: currentRoute(), context: sample?.context || emptyContext, demo, branch: sample?.context.scoped ? sample.context.branches[0].id : ALL_BRANCHES, days: 7,
   distribution: 'brands', online: demo || navigator.onLine, collapsed: readSidebar(),
   pending: null, loading: !demo, dashboard: sample?.dashboard(ALL_BRANCHES, 7) || null, error: '',
 });
@@ -85,6 +92,8 @@ let operationsView;
 let tenantView;
 let tenantPilot = false;
 let permittedTenants;
+let onlyOrganization;
+let workerReady;
 let legacyOrganization;
 let authStorageKey;
 const operationsRoutes = ['movimientos', 'integraciones', 'reportes'];
@@ -122,8 +131,8 @@ function inventoryScreen(view) {
   if (!view.context.organization) {
     return h('div', { class: 'module-page' }, PageHeader({ title: 'Inventario' }),
       h('section', { class: 'panel' }, EmptyState({ title: view.loading ? 'Validando sesión…' : 'Inicia sesión para consultar el inventario',
-        description: view.error || 'Usa tu cuenta de CLAREMM Scan para consultar tu catálogo.',
-        actions: view.loading ? [] : [Button({ label: 'Abrir sesión', href: '../#cloudCard', kind: 'primary' }),
+        description: view.error || 'Inicia sesión en Rastro para consultar tu catálogo.',
+        actions: view.loading ? [] : [Button({ label: 'Abrir sesión', href: loginHref(), kind: 'primary' }),
           Button({ label: 'Ver demostración', onClick: () => switchDemo(true) })] })));
   }
   const repository = repositoryFor(view);
@@ -168,7 +177,7 @@ function startScanner(view) {
         store, source: scanCloudSource(client, context), context, isOnline, onReceipt: invalidateStock,
       }) : null;
       const workflow = scanWorkflow({ store, context, isOnline, cloud, lookup: repository.captureLookup,
-        recognition: view.demo ? sample.recognition : recognitionService({ remote: !context.offline, isOnline,
+        recognition: view.demo ? sample.recognition : recognitionService({ remote: !context.offline && (!onlyOrganization || scanCloud), isOnline,
           authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token }),
         allowConfirmation: context.canOperate && (view.demo || (context.managed ? scanCloud || context.offlineScanCloud
           : scanWrites || context.offlineScanWrites === true)),
@@ -192,7 +201,7 @@ function scannerScreen(view) {
   if (!context.organization) return h('div', { class: 'module-page' }, PageHeader({ title: view.route.label }),
     h('section', { class: 'panel' }, EmptyState({ title: view.loading ? 'Validando sesión…' : 'Inicia sesión en Rastro',
       description: view.error || 'Usa tu cuenta para abrir las sesiones de inventario.',
-      actions: view.loading ? [] : [Button({ label: 'Abrir sesión', href: '../#cloudCard', kind: 'primary' }),
+      actions: view.loading ? [] : [Button({ label: 'Abrir sesión', href: loginHref(), kind: 'primary' }),
         Button({ label: 'Ver demostración', onClick: () => switchDemo(true) })] })));
   if (scanView) return scanView.mount(view);
   startScanner(view);
@@ -279,10 +288,7 @@ function switchDemo(enabled) {
     location.assign(commercialReturn);
     return;
   }
-  const url = new URL(location.href);
-  if (enabled) url.searchParams.set('demo', '1');
-  else url.searchParams.delete('demo');
-  location.assign(url);
+  location.assign(routeHref('#/inicio', new URL(location.href), enabled));
 }
 
 function toggleSidebar() {
@@ -321,7 +327,8 @@ function account() {
       !view.demo && view.context.tenantPilot && view.online && tenantChooser(view.context,chooseOrganization,'account-tenant-picker'),
       SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo })),
     actions: view.demo ? [Button({ label: 'Salir de demo', onClick: handlers.exitDemo })]
-      : [Button({ label: 'Abrir sesión', href: '../#cloudCard', trailing: 'arrow' })],
+      : view.context.user ? [Button({ label: 'Cerrar sesión', onClick: signOut })]
+      : [Button({ label: 'Iniciar sesión', href: loginHref(), trailing: 'arrow' })],
   });
 }
 
@@ -350,25 +357,42 @@ const handlers = {
     confirmLabel: 'Salir de demo', onConfirm: () => switchDemo(false) }),
 };
 
-const bridges = {
-  movimientos: { title: 'Carga por sucursal', description: 'El registro de nuevas entradas y la carga masiva siguen disponibles en la vista vigente.',
-    links: [['Abrir carga', '../#branchStockOpen']], write: true },
-  integraciones: { title: 'SAZ', description: 'En la vista vigente puedes elegir un Excel, comparar existencias y revisar las diferencias del corte.',
-    links: [['Abrir conciliación', '../#sazReconcileOpen']], write: true },
-  reportes: { title: 'Exportar datos', description: 'La vista vigente ofrece Excel, CSV y JSON de existencias, fichas por preparar y ZIP de imágenes.',
-    links: [['Ver exportaciones', '../#inventoryCard']] },
+const pendingOperations = {
+  movimientos: 'La carga por sucursal se habilita al verificar las dependencias del piloto.',
+  integraciones: 'La conciliación SAZ se habilita tras validar los contratos de inventario del piloto.',
+  reportes: 'Los reportes se habilitan tras validar las consultas y los permisos del piloto.',
 };
 
-function moduleBridge(route, context) {
-  const bridge = bridges[route.key];
-  const readOnly = bridge.write && context.user && !context.demo && !context.canOperate;
-  return h('section', { class: 'panel bridge-panel' },
-    StatusBadge({ label: bridge.pending ? 'En preparación' : 'Vista vigente', tone: bridge.pending ? 'neutral' : 'info', dot: false }),
-    h('div', { class: 'bridge-description' }, h('div', { class: 'bridge-icon' }, Icon(route.icon, 25)),
-      h('div', {}, h('h2', {}, bridge.title), h('p', {}, bridge.description))),
-    readOnly ? h('p', { class: 'panel-unavailable' }, 'Tu cuenta tiene permisos de consulta.') :
-      h('div', { class: 'bridge-actions' }, bridge.links.map(([label, href], index) =>
-        Button({ label, href, trailing: index === 0 ? 'arrow' : null, kind: index === 0 ? 'primary' : 'secondary' }))));
+async function signOut() {
+  if (!client) {
+    Toast({ message:'Conéctate para cerrar tu sesión.' });
+    return;
+  }
+  try {
+    const { error } = await client.auth.signOut({ scope:'local' });
+    if (error) throw error;
+    await useSession(null);
+    location.assign('/login');
+  } catch {
+    Toast({ message:'No se pudo cerrar la sesión. Revisa la conexión.' });
+  }
+}
+
+function recoveryPanel(view) {
+  if (!view.context.user || view.demo) return null;
+  const owner = view.context.user.id;
+  const groups = legacyRecovery(owner);
+  if (!groups.length) return null;
+  return h('section',{class:'panel bridge-panel'},h('h2',{},'Capturas del dispositivo para conciliar'),
+    h('p',{},'Descarga las capturas anteriores de esta cuenta. El equipo debe comparar los identificadores con los movimientos confirmados antes de dar de alta pares.'),
+    Button({label:'Descargar capturas pendientes',icon:'download',onClick:()=>{
+      const rows = legacyRecovery(owner);
+      if (!rows.length || state.get().context.user?.id !== owner) return;
+      const blob = new Blob([JSON.stringify({schema:'rastro-capturas-anteriores-v1',exportedAt:new Date(),owner,groups:rows})],{type:'application/json'});
+      const href = URL.createObjectURL(blob);
+      h('a',{href,download:'rastro-capturas-por-conciliar.json'}).click();
+      setTimeout(()=>URL.revokeObjectURL(href),1000);
+    }}));
 }
 
 function configuration(view) {
@@ -377,7 +401,8 @@ function configuration(view) {
       view.context.user ? h('p', {}, view.context.user.email) : h('p', {}, 'Sesión pendiente.'),
       view.context.role && !view.demo && h('p', {}, `Permiso de la empresa · ${({ admin: 'Administración', editor: 'Edición', operator: 'Operación', viewer: 'Consulta' })[view.context.role] || 'Consulta'}`),
       view.demo ? Button({ label: 'Administración de empresa', href: '#/empresa', trailing: 'arrow' }) :
-        Button({ label: 'Cuenta en CLAREMM Scan', href: '../#cloudCard', trailing: 'arrow' })),
+        (view.context.user ? Button({ label: 'Cerrar sesión', onClick: signOut }) :
+          Button({ label: 'Iniciar sesión', href: loginHref(), trailing: 'arrow' }))),
     h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Datos y conexión'),
       SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo }),
       view.dashboard?.readAt && h('p', {}, 'Última consulta · ' + formatReadAt(view.dashboard.readAt)),
@@ -392,9 +417,13 @@ function screen(view) {
   if (view.demo && ['empresa','trabajos','plataforma'].includes(view.route.key)) return tenantScreen(view,view.route.key==='empresa'?'configuracion':view.route.key);
   if (view.demo && demoRole==='platform' && view.route.key!=='plataforma') return tenantScreen(view,'plataforma');
   if (view.context.tenantPilot && view.context.user && client &&
-    ['configuracion','plataforma','trabajos'].includes(view.route.key)) return tenantScreen(view,view.route.key);
+    ['configuracion','empresa','plataforma','trabajos'].includes(view.route.key)) {
+    const company = ['empresa','configuracion'].includes(view.route.key);
+    return company ? [tenantScreen(view,'configuracion'), recoveryPanel(view)] : tenantScreen(view,view.route.key);
+  }
   if (['plataforma','trabajos'].includes(view.route.key)) return h('div',{class:'module-page'},
-    PageHeader({title:view.route.label}),EmptyState({title:'Inicia sesión en el piloto SaaS'}));
+    PageHeader({title:view.route.label}),EmptyState({title:view.context.user?'Capacidad pendiente de habilitar':'Inicia sesión en Rastro',
+      actions:view.context.user?[]:[Button({ label:'Iniciar sesión',href:loginHref() })]}));
   if (view.context.tenantPilot && view.context.user && !view.context.organization && client) return tenantScreen(view,'configuracion');
   if (view.context.scoped && view.route.key==='inventario' && (client || view.demo && !view.route.productId)) return tenantScreen(view,'scoped');
   if (view.context.scoped && !view.context.canOperate && ['escaner','revision','etiquetas'].includes(view.route.key)) return h('div',{class:'module-page'},PageHeader({title:view.route.label}),
@@ -421,21 +450,27 @@ function screen(view) {
     return operationsView.mount(view);
   }
   if (view.context.managed && operationsRoutes.includes(view.route.key)) return h('div',{class:'module-page'},PageHeader({title:view.route.label}),
-    EmptyState({title:'Operaciones del piloto',actions:[Button({label:'Trabajos',href:'#/trabajos'})]}));
-  const body = view.route.key === 'configuracion' ? configuration(view)
-    : view.route.key === 'movimientos' ? [Movements({ state: view, handlers }), moduleBridge(view.route, view.context)]
-      : moduleBridge(view.route, view.context);
+    EmptyState({title:'Capacidad pendiente de habilitar',description:pendingOperations[view.route.key]}));
+  const body = view.route.key === 'configuracion' ? [configuration(view), recoveryPanel(view)] : [
+    view.route.key === 'movimientos' && view.context.organization && Movements({ state: view, handlers }),
+    EmptyState({title:'Capacidad pendiente de habilitar',description:pendingOperations[view.route.key]}),
+  ];
   return h('div', { class: 'module-page' }, PageHeader({ title: view.route.label, description: view.route.description }), body);
 }
 
 function render(view) {
+  if (view.route.key === 'login') {
+    root.replaceChildren(Login(view, { client, signOut, destination:loginReturn() }));
+    document.title = 'Rastro · Iniciar sesión';
+    return;
+  }
   const active = document.activeElement;
   const id = active?.id;
   const activeHref = active?.closest('.nav-link,.mobile-link')?.getAttribute('href');
   const banner=view.demo && h('div',{class:'demo-note'},h('div',{},h('strong',{},'Modo demostración'),
     h('span',{},'Datos de ejemplo. Los cambios se reinician al recargar.')),
     Select({id:'demo-role',label:'Rol de demostración',current:demoRole,values:demoRoles,onChange:role=>{
-      const url=new URL(location.href);url.searchParams.set('rol',role);url.hash=role==='platform'?'#/plataforma':'#/inicio';location.assign(url);
+      const url=new URL(location.href);url.searchParams.set('rol',role);location.assign(routeHref(role==='platform'?'#/plataforma':'#/inicio',url,true));
     }}),commercialDemo ? h('a',{class:'text-link',href:commercialReturn},'Volver al sitio') :
       h('button',{type:'button',class:'text-link',onclick:handlers.exitDemo},'Salir de demo'));
   root.replaceChildren(AppShell({ routes:navigation(view), route: view.route, context: view.context, state: view, handlers, content:[banner,screen(view)] }));
@@ -448,8 +483,9 @@ render(state.get());
 if (sample) void sample.seed().then(()=>{sampleReady=true;render(state.get());return refreshDashboard();})
   .catch(error=>{sampleError=error.message;render(state.get());});
 
-window.addEventListener('hashchange', () => {
-  const route = routeFromHash();
+function changeRoute() {
+  normalizeRoute();
+  const route = currentRoute();
   const previous = state.get().route;
   if (route.key === previous.key && route.productId === previous.productId &&
     route.captureId === previous.captureId && route.movementId === previous.movementId && route.sessionId === previous.sessionId &&
@@ -462,6 +498,17 @@ window.addEventListener('hashchange', () => {
   window.scrollTo({ top: 0 });
   document.getElementById('rastro-main')?.focus({ preventScroll: true });
   void refreshDashboard();
+}
+window.addEventListener('hashchange', changeRoute);
+window.addEventListener('popstate', changeRoute);
+document.addEventListener('click', event => {
+  if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest('a[href]');
+  if (!link || link.target || link.hasAttribute('download')) return;
+  const url = new URL(link.href, location.origin);
+  if (url.origin !== location.origin || !/^\/(?:app|demo)(?:\/|$)|^\/platform$/.test(url.pathname) || isDemo(url) !== demo || state.get().route.key === 'login') return;
+  event.preventDefault();
+  goTo(url.pathname + url.search + url.hash);
 });
 document.querySelector('.skip-link').addEventListener('click', event => {
   event.preventDefault();
@@ -475,6 +522,7 @@ window.addEventListener('online', () => {
 window.addEventListener('offline', () => {
   if (demo) return;
   dashboardRequest?.abort();
+  sessionRequest?.abort();
   state.set({ online: false, loading: false });
 });
 window.addEventListener('storage', () => {
@@ -521,12 +569,12 @@ function cacheVerifiedScope(context) {
 function offlineScope() {
   try {
     const saved = JSON.parse(localStorage.getItem(verifiedScopeKey));
-    if (saved?.context?.tenantPilot) {
-      const session=JSON.parse(localStorage.getItem(saved.authStorageKey)||'null');
-      if (!saved.authStorageKey || session?.user?.id!==saved.context.user.id || Number(session?.expires_at)*1000<=Date.now()
-        || !Number.isFinite(Number(session?.expires_at)) || Date.now()-saved.checkedAt>=3_600_000) return null;
+    if (!saved?.authStorageKey || !saved.context?.user?.id) return null;
+    const session=JSON.parse(localStorage.getItem(saved.authStorageKey)||'null');
+    const age = Date.now() - saved.checkedAt;
+    if (session?.user?.id === saved.context.user.id && Number(session.expires_at)*1000 > Date.now() && age >= 0 && age < 3_600_000) {
+      return saved.context;
     }
-    if (saved?.context?.user?.id && Date.now() - saved.checkedAt < 86_400_000) return saved.context;
   } catch { /* A previously verified scope is required. */ }
   return null;
 }
@@ -563,8 +611,13 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
     if (tenantPilot && !requestedOrganization) {
       try { requestedOrganization=sessionStorage.getItem('rastro-selected-company:'+userId); } catch { /* Storage is optional. */ }
     }
-    const verified = await loadContext(client, session, request.signal, requestedOrganization,{tenantPilot,legacyOrganization,permittedTenants});
-    const context = { ...verified, scanCloud: scanCloud && verified.canOperate, labelPilot: labelPilot && verified.canOperate, operationsPilot };
+    const identity = await client.auth.getUser(session.access_token);
+    if (identity.error || identity.data?.user?.id !== userId) throw Error('La sesión ya no está disponible.');
+    request.signal.throwIfAborted();
+    const verified = await loadContext(client, session, request.signal, requestedOrganization,
+      { tenantPilot, legacyOrganization, permittedTenants, onlyOrganization });
+    const context = { ...verified, scanCloud: scanCloud && verified.canOperate, labelPilot: labelPilot && verified.canOperate,
+      operationsPilot, workerReady };
     if (request.signal.aborted) return;
     requestedOrganization = context.selection || context.organization?.id || null;
     cacheVerifiedScope(context);
@@ -576,7 +629,7 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
     if (scanWrites && context.canOperate) startScanner(state.get());
     await refreshDashboard();
   } catch {
-    if (!request.signal.aborted) {
+    if (!request.signal.aborted && navigator.onLine) {
       cacheVerifiedScope(null);
       clearSessionViews(userId, 'No se pudo validar una empresa para esta cuenta.');
     }
@@ -604,7 +657,7 @@ async function initialize() {
   initializing = true;
   try {
     ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, labelPilot, operationsPilot,
-      tenantPilot,legacyOrganization,authStorageKey,permittedTenants } = await connect());
+      tenantPilot,legacyOrganization,authStorageKey,permittedTenants,onlyOrganization,workerReady } = await connect());
     client.auth.onAuthStateChange((event, session) => {
       const version = ++authEventVersion;
       if (!session) { void useSession(session); return; }
@@ -627,4 +680,22 @@ async function initialize() {
 }
 
 void initialize();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').then(async registration => {
+    const next = registration.installing || registration.waiting || registration.active;
+    if (next?.scriptURL !== new URL('/sw.js', location.origin).href) return;
+    if (!['activated','redundant'].includes(next.state)) {
+      await new Promise(resolve => next.addEventListener('statechange', function activated() {
+        if (!['activated','redundant'].includes(next.state)) return;
+        next.removeEventListener('statechange',activated);
+        resolve();
+      }));
+    }
+    if (next.state !== 'activated') return;
+    const old = await navigator.serviceWorker.getRegistration('/v2/');
+    const worker = old?.active || old?.waiting || old?.installing;
+    if (old?.scope === new URL('/v2/', location.origin).href && worker && new URL(worker.scriptURL).pathname === '/v2/sw.js') {
+      await old.unregister();
+    }
+  }).catch(() => {});
+}

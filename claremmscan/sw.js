@@ -1,1 +1,39 @@
-const CACHE='claremmscan-v58-release';const ASSETS=['./','./index.html','./tokens.css?v=49-busqueda-supabase','./saz-catalog.js?v=49-busqueda-supabase','./saz-catalog/product-option-values.json','./saz-catalog/provider-option-values.json','./inventory-search.js?v=54','./saz-prep-excel.js?v=56','./saz-reconcile.js?v=50-estados-saz','./app.js?v=55-ocr-auth','./supabase-sync.js?v=57-tenant-auth','./lib/corridas-core.js?v=53','./lib/workbook-reader.js','./branch-stock.js?v=56','./review-queue.js?v=49-busqueda-supabase','./saz-reconcile-ui.js?v=51-relacional','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./icons/apple-touch-icon.png'];self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting()))});self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('claremmscan-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});self.addEventListener('fetch',e=>{if(e.request.method!=='GET'||new URL(e.request.url).origin!==self.location.origin)return;e.respondWith(fetch(e.request).catch(()=>caches.match(e.request)))});
+const CACHE = 'rastro-shell-1';
+const entry = '/app/index.html';
+const assetPaths = [
+  '/', entry, '/manifest.webmanifest', '/rastro/commercial.css', '/rastro/media/inicio.webp',
+  '/rastro/media/inicio-movil.webp', '/rastro/media/escaner.webp',
+  ...[
+    'tokens.css', 'app.css', 'components.mjs', 'data.mjs', 'demo.mjs', 'dashboard.mjs', 'app.mjs',
+    'navigation.mjs', 'legacy-entry.mjs', 'legacy-recovery.mjs', 'login.mjs',
+    'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/inter.woff2', 'fonts/manrope.woff2',
+    'inventory.css', 'inventory.mjs', 'inventory-domain.mjs', 'inventory-repository.mjs', 'inventory-demo.mjs', 'product.mjs',
+    'scanner.css', 'scanner.mjs', 'scan-domain.mjs', 'scan-store.mjs', 'scan-workflow.mjs', 'scan-cloud.mjs', 'recognition.mjs',
+    'labels.mjs', 'labels.css', 'labels-domain.mjs', 'labels-symbols.mjs', 'labels-render.mjs',
+    'labels-export.mjs', 'labels-repository.mjs', 'labels-worker.mjs', 'tenant.mjs', 'tenant-service.mjs', 'tenant.css',
+    'operations.mjs', 'operations.css', 'operations-domain.mjs', 'operations-service.mjs', 'operations-files.mjs',
+    'operations-worker.js', 'integration-service.mjs', 'sheet-export.mjs',
+  ].map(asset => '/app/' + asset),
+  '/lib/workbook-reader.js', '/saz-reconcile.js?v=50-estados-saz', '/inventory-search.js?v=54',
+  '/saz-prep-excel.js?v=56', '/lib/corridas-core.js?v=53',
+];
+const staticAssets = new Set(assetPaths.map(path => new URL(path, self.location.origin).href));
+
+self.addEventListener('install', event => {
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(assetPaths)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', event => {
+  event.waitUntil(caches.keys().then(keys => Promise.all(keys
+    .filter(key => key !== CACHE && (/^claremmscan-v\d+(?:-release)?$/.test(key) || /^rastro-(?:v2-)?shell-\d+$/.test(key)))
+    .map(key => caches.delete(key)))).then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', event => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (event.request.mode === 'navigate' && /^\/(?:$|index\.html$|login\/?$|platform\/?$|(?:app|demo)(?:\/|$))/.test(url.pathname)) {
+    const fallback = /^(\/|\/index\.html)$/.test(url.pathname) ? '/' : entry;
+    event.respondWith(fetch(event.request).catch(async () => (await caches.open(CACHE)).match(fallback)));
+  } else if (staticAssets.has(url.href)) {
+    event.respondWith(caches.open(CACHE).then(async cache => (await cache.match(event.request)) || fetch(event.request)));
+  }
+});

@@ -1,494 +1,216 @@
 <!doctype html>
-<html lang="es">
+<html lang="es-MX">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#0e2632">
-  <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="CLAREMM">
-  <title>CLAREMM Scan v17</title>
-  <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icons/icon-192.png">
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&amp;family=Space+Grotesk:wght@600;700&amp;display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="tokens.css?v=49-busqueda-supabase">
-  <style>
-    /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · genre: atmospheric · macrostructure: Workbench · theme: Midnight · enrichment: none · nav: N9 · footer: Ft2 · contrast: pass (40–41) · slop: pass (42–49) · mobile: pass (34,49–57) */
-    *,*::before,*::after{box-sizing:border-box}
-    html,body{overflow-x:clip}
-    html{background:var(--color-paper)}
-    body{margin:0;min-width:20rem;background:var(--color-paper);color:var(--color-ink);font-family:var(--font-body);font-size:var(--text-base);line-height:1.5;padding-bottom:max(var(--space-md),env(safe-area-inset-bottom))}
-    button,input,select,summary{font:inherit}
-    button,input,select{min-width:0}
-    [hidden]{display:none!important}
-    h1,h2,h3{margin:0;font-family:var(--font-display);font-style:normal;line-height:1.15;letter-spacing:-.025em;overflow-wrap:anywhere;min-width:0}
-    h1{font-size:clamp(var(--text-xl),6vw,var(--text-2xl))}
-    h2{font-size:clamp(var(--text-lg),4.8vw,var(--text-xl))}
-    p{margin-block:0 var(--space-md)}
-    small,.muted{color:var(--color-muted)}
-    strong{font-weight:600}
-    .appHeader{background:var(--color-paper-2);color:var(--color-ink);border-block-end:var(--rule-thin) solid var(--color-rule)}
-    .headerInner{width:min(100%,var(--page-max));margin-inline:auto;padding:var(--space-lg) max(var(--space-md),env(safe-area-inset-right)) var(--space-xl) max(var(--space-md),env(safe-area-inset-left));display:grid;gap:var(--space-lg)}
-    .headerTop{display:flex;flex-direction:column;align-items:stretch;justify-content:space-between;gap:var(--space-md)}
-    .headerActions{display:flex;flex-wrap:wrap;gap:var(--space-xs)}
-    .headerActions button{flex:1 1 auto}
-    .brandLine{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--space-xs) var(--space-md);min-width:0}
-    .brandLine h1 span{color:var(--color-ai)}
-    .tagline{color:var(--color-muted);font-size:var(--text-sm)}
-    #installHelp{display:block;margin-block-start:var(--space-xs);max-width:56ch;color:var(--color-neutral)}
-    .metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-xs)}
-    .metric{padding:var(--space-sm) var(--space-md);border-radius:var(--radius-input);background:var(--color-paper-3);color:var(--color-ink);min-width:0}
-    .metric span{display:block;color:var(--color-muted);font-family:var(--font-display);font-size:var(--text-xs);font-weight:700;letter-spacing:.08em;text-transform:uppercase}
-    .metric strong{display:block;font-family:var(--font-display);font-size:clamp(var(--text-md),5.5vw,var(--text-lg));font-variant-numeric:tabular-nums;letter-spacing:-.02em;white-space:nowrap}
-    main{width:min(100%,var(--page-max));margin-inline:auto;padding:var(--space-md) max(var(--space-md),env(safe-area-inset-right)) var(--space-2xl) max(var(--space-md),env(safe-area-inset-left))}
-    .workspace{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"scan" "review" "manual" "inventory";gap:var(--space-md);align-items:start}
-    .card{min-width:0;background:var(--color-paper-2);color:var(--color-ink);border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-card);padding:var(--space-lg)}
-    .cardHead{display:flex;align-items:center;justify-content:space-between;gap:var(--space-md);margin-block-end:var(--space-lg)}
-    .cardToggle{display:none}
-    .scanPanel{grid-area:scan}.manualPanel{grid-area:manual}.inventoryPanel{grid-area:inventory}#reviewCard{grid-area:review}
-    #cloudCard{margin-block-end:var(--space-md);padding:var(--space-md)}
-    #cloudCard .cardHead{margin-block-end:var(--space-md)}
-    #cloudCard h2{font-size:var(--text-md)}
-    .cloudAuth{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-sm);align-items:end}
-    .cloudSession{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-sm)}
-    #cloudStatus{margin-block:var(--space-sm) var(--space-xs);padding:var(--space-sm);border-radius:var(--radius-sm);background:var(--color-field);color:var(--color-neutral)}
-    #cloudStatus.ok{background:var(--color-success-surface);color:var(--color-success)}
-    #cloudStatus.warn{background:var(--color-warning-surface);color:var(--color-warning);font-weight:600}
-    label{display:grid;gap:var(--space-xs);font-family:var(--font-display);font-size:var(--text-sm);font-weight:600;color:var(--color-neutral)}
-    input,select{width:100%;height:var(--control-height);padding-inline:var(--space-sm);border:var(--rule-thin) solid var(--color-rule-strong);outline:2px solid transparent;outline-offset:1px;border-radius:var(--radius-input);background:var(--color-field);color:var(--color-ink);font-size:var(--text-base);transition:background-color var(--dur-short) var(--ease-out)}
-    input::placeholder{color:var(--color-muted);opacity:1}
-    input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}
-    input:disabled,select:disabled{opacity:.55;cursor:not-allowed;background:var(--color-paper-3)}
-    input[aria-invalid="true"],input:user-invalid,select[aria-invalid="true"]{border-color:var(--color-danger)}
-    input[data-state="success"],select[data-state="success"]{border-color:var(--color-success)}
-    button{min-height:var(--control-height);padding-inline:var(--space-md);border:var(--rule-thin) solid var(--color-accent);border-radius:var(--radius-input);background:var(--color-accent);color:var(--color-accent-ink);font-family:var(--font-display);font-weight:700;white-space:nowrap;cursor:pointer;transition:background-color var(--dur-short) var(--ease-out),transform var(--dur-micro) var(--ease-out)}
-    button.secondary{border-color:var(--color-rule-strong);background:var(--color-field);color:var(--color-ink)}
-    button.danger{border-color:var(--color-danger);background:var(--color-danger-surface);color:var(--color-danger)}
-    button.aiAction{border-color:var(--color-ai);background:var(--color-ai-surface);color:var(--color-ai)}
-    button:active{transform:translateY(1px)}
-    button:disabled{opacity:.48;cursor:not-allowed;transform:none;background:var(--color-paper-3);color:var(--color-muted);border-color:var(--color-rule)}
-    button[aria-busy="true"]{cursor:wait}
-    .toolbar{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-xs)}
-    .captureStage{position:relative;display:grid;place-items:center;width:100%;height:clamp(17rem,45vw,24rem);min-width:0;margin-block:var(--space-md);padding:var(--space-lg);border-radius:var(--radius-input);background:linear-gradient(var(--color-ai),var(--color-ai)) left top/2.5rem var(--space-2xs) no-repeat,linear-gradient(var(--color-ai),var(--color-ai)) left top/var(--space-2xs) 2.5rem no-repeat,linear-gradient(var(--color-ai),var(--color-ai)) right top/2.5rem var(--space-2xs) no-repeat,linear-gradient(var(--color-ai),var(--color-ai)) right top/var(--space-2xs) 2.5rem no-repeat,linear-gradient(var(--color-ai),var(--color-ai)) left bottom/2.5rem var(--space-2xs) no-repeat,linear-gradient(var(--color-ai),var(--color-ai)) left bottom/var(--space-2xs) 2.5rem no-repeat,linear-gradient(var(--color-ai),var(--color-ai)) right bottom/2.5rem var(--space-2xs) no-repeat,linear-gradient(var(--color-ai),var(--color-ai)) right bottom/var(--space-2xs) 2.5rem no-repeat,var(--color-field);overflow:clip}
-    .capturePlaceholder{max-width:30ch;text-align:center;color:var(--color-muted)}
-    .capturePlaceholder svg{width:3rem;height:3rem;margin-block-end:var(--space-sm);color:var(--color-ai)}
-    .captureStage:has(#preview[style*="block"]),.captureStage:has(#camera[style*="block"]){padding:var(--space-md)}
-    .captureStage:has(#preview[style*="block"]) .capturePlaceholder,.captureStage:has(#camera[style*="block"]) .capturePlaceholder{display:none}
-    #preview,#camera{position:absolute;inset:var(--space-md);z-index:var(--z-base);display:none;width:calc(100% - (var(--space-md) * 2));height:calc(100% - (var(--space-md) * 2));min-width:0;min-height:0;max-width:none;max-height:none;object-fit:contain;border-radius:var(--radius-sm);background:var(--color-paper)}
-    #captureCanvas{display:none}
-    #scan{width:100%;margin-block-start:var(--space-xs)}
-    #status{display:flex;align-items:center;gap:var(--space-xs);margin-block:var(--space-md);font-weight:600;color:var(--color-neutral)}
-    #status::before{content:"";width:var(--space-sm);height:var(--space-sm);border-radius:var(--radius-pill);background:var(--color-success);flex:0 0 auto}
-    .hint{margin:0;padding:var(--space-md);border-radius:var(--radius-input);background:var(--color-warning-surface);color:var(--color-neutral)}
-    details{margin-block-start:var(--space-md)}
-    summary{min-height:2.75rem;display:flex;align-items:center;color:var(--color-neutral);cursor:pointer;font-weight:600;white-space:nowrap}
-    #debug{max-height:14rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--space-sm);border-radius:var(--radius-sm);background:var(--color-paper);color:var(--color-neutral);font-size:var(--text-xs)}
-    .grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-md)}
-    .imageField{display:grid;gap:var(--space-sm)}
-    .imageActions,.formActions,.reviewActions,.exportActions,.inventoryPrimaryActions{display:flex;flex-wrap:wrap;gap:var(--space-xs);align-items:center}
-    #productImagePreview{display:block;max-width:100%;max-height:14rem;object-fit:contain;border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-input);background:var(--color-paper)}
-    #editNotice{display:block;margin-block-start:var(--space-sm);color:var(--color-ai)}
-    .tablewrap{min-width:0;max-width:100%;overflow:visible}
-    table,tbody,tr,td{display:block;width:100%}
-    table{border-collapse:collapse;white-space:normal}
-    thead{display:none}
-    tr{margin-block:var(--space-sm);padding:var(--space-md);border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-input);background:var(--color-field)}
-    td{min-width:0;padding-block:var(--space-xs);border:0;overflow-wrap:anywhere}
-    td::before{display:block;margin-block-end:var(--space-2xs);color:var(--color-muted);font-size:var(--text-xs);font-family:var(--font-display);font-weight:700;letter-spacing:.06em;text-transform:uppercase}
-    #reviewCard td:nth-child(1)::before{content:"Incluir"}#reviewCard td:nth-child(2)::before{content:"Estilo"}#reviewCard td:nth-child(3)::before{content:"Marca"}#reviewCard td:nth-child(4)::before{content:"Sucursal"}#reviewCard td:nth-child(5)::before{content:"Color"}#reviewCard td:nth-child(6)::before{content:"Línea"}#reviewCard td:nth-child(7)::before{content:"Talla"}#reviewCard td:nth-child(8)::before{content:"Cantidad"}#reviewCard td:nth-child(9)::before{content:"Material"}#reviewCard td:nth-child(10)::before{content:"Precio"}#reviewCard td:nth-child(11)::before{content:"Revisión"}
-    .inventoryPanel td:nth-child(1)::before{content:"Estilo"}.inventoryPanel td:nth-child(2)::before{content:"Marca"}.inventoryPanel td:nth-child(3)::before{content:"Sucursal"}.inventoryPanel td:nth-child(4)::before{content:"Color"}.inventoryPanel td:nth-child(5)::before{content:"Línea"}.inventoryPanel td:nth-child(6)::before{content:"Talla"}.inventoryPanel td:nth-child(7)::before{content:"Cantidad"}.inventoryPanel td:nth-child(8)::before{content:"Material"}.inventoryPanel td:nth-child(9)::before{content:"Precio"}.inventoryPanel td:nth-child(10)::before{content:"Imagen"}.inventoryPanel td:nth-child(11)::before{content:"Estado SAZ"}.inventoryPanel td:nth-child(12)::before{content:"Acciones"}
-    .inventoryPanel.isPrepView td:nth-child(1)::before{content:"Estilo"}.inventoryPanel.isPrepView td:nth-child(2)::before{content:"Color"}.inventoryPanel.isPrepView td:nth-child(3)::before{content:"Marca"}.inventoryPanel.isPrepView td:nth-child(4)::before{content:"Corrida"}.inventoryPanel.isPrepView td:nth-child(5)::before{content:"Precio"}.inventoryPanel.isPrepView td:nth-child(6)::before{content:"Pares"}.inventoryPanel.isPrepView td:nth-child(7)::before{content:"Imagen"}.inventoryPanel.isPrepView td:nth-child(8)::before{content:"Falta"}.inventoryPanel.isPrepView td:nth-child(9)::before{content:"Estado SAZ"}.inventoryPanel.isPrepView td:nth-child(10)::before{content:"Acciones"}
-    #reviewCard input{height:2.75rem}
-    #reviewCard input[type=checkbox]{width:2rem;height:2rem;accent-color:var(--color-accent)}
-    #reviewCard td:last-child{color:var(--color-warning);font-weight:600}
-    .inventoryPanel td:last-child{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-xs)}
-    .inventoryPanel td:last-child::before{grid-column:1/-1}
-    .inventoryPanel td:last-child button{width:100%;padding-inline:var(--space-xs)}
-    .sazStatus{display:inline-flex;align-items:center;min-height:2rem;margin-inline-end:var(--space-xs);padding:.25rem .65rem;border-radius:var(--radius-pill);font-size:var(--text-xs);font-weight:700}
-    .sazStatus.isPending{background:var(--color-warning-surface);color:var(--color-warning)}
-    .sazStatus.isLoaded{background:var(--color-success-surface);color:var(--color-success)}
-    .sazStatus.isPreloaded{background:var(--color-preloaded);color:var(--color-preloaded-ink);box-shadow:0 0 0 1px var(--color-preloaded)}
-    .sazStatus.isNew{background:var(--color-new);color:var(--color-new-ink);box-shadow:0 0 0 1px var(--color-new)}
-    .relationalResultCard.isPreloaded{border:2px solid var(--color-preloaded);background:var(--color-preloaded-surface);box-shadow:inset 0 0 0 1px color-mix(in oklch, var(--color-preloaded) 55%, transparent)}
-    .relationalResultCard.isNew{border:2px solid var(--color-new);background:var(--color-new-surface)}
-    .branchStockRecentItem.isNew,.catalogResult.isNew{border-color:var(--color-new);background:var(--color-new-surface)}
-    .branchStockRecentItem.noImage{border-color:var(--color-danger);background:var(--color-danger-surface);color:var(--color-danger)}
-    .branchStockRecentItem.noImage .branchStockRecentSizes{color:var(--color-danger)}
-    .sazStatus.isMissingImage{background:var(--color-danger);color:var(--color-accent-ink)}
-    .branchStockRecentItem strong .sazStatus,.catalogResult strong .sazStatus{margin-inline-start:var(--space-2xs);vertical-align:middle}
-    .sazToggle{min-height:2.25rem;padding-inline:var(--space-sm);font-size:var(--text-xs)}
-    .exportMenu{margin-block:0 var(--space-md)}
-    .exportMenu summary{width:max-content;max-width:100%;min-height:var(--control-height);padding-inline:var(--space-md);border:var(--rule-thin) solid var(--color-accent);border-radius:var(--radius-input);background:var(--color-accent);color:var(--color-accent-ink);font-family:var(--font-display);font-weight:700;list-style:none}
-    .exportMenu summary::-webkit-details-marker{display:none}
-    .exportActions{margin-block-start:var(--space-sm);padding:var(--space-sm);border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-input);background:var(--color-field)}
-    .inventoryPrimaryActions{margin-block-end:var(--space-md)}
-    .inventoryPrimaryActions button{width:100%}
-    .inventoryPrimaryActions small{flex:1 1 16rem}
-    dialog{width:min(calc(100% - (var(--space-md) * 2)),44rem);max-height:calc(100dvh - (var(--space-md) * 2));margin:auto;padding:0;overflow:auto;border:var(--rule-thin) solid var(--color-rule-strong);border-radius:var(--radius-card);background:var(--color-paper-2);color:var(--color-ink);box-shadow:0 1.5rem 4rem rgba(0,0,0,.45)}
-    dialog::backdrop{background:rgba(0,10,15,.78)}
-    .importDialogBody{display:grid;gap:var(--space-md);padding:var(--space-lg)}
-    .importDialogBody .cardHead{margin:0}
-    .importStats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-xs)}
-    .importStat{min-width:0;padding:var(--space-sm);border-radius:var(--radius-input);background:var(--color-paper-3)}
-    .importStat span{display:block;color:var(--color-muted);font-family:var(--font-display);font-size:var(--text-xs);font-weight:700;text-transform:uppercase}
-    .importStat strong{display:block;font-family:var(--font-display);font-size:var(--text-lg);overflow-wrap:anywhere}
-    .importMode{display:grid;gap:var(--space-xs);margin:0;padding:0;border:0}
-    .importMode legend{margin-block-end:var(--space-xs);font-family:var(--font-display);font-weight:700}
-    .importOption{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-sm);align-items:start;padding:var(--space-sm);border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-input);background:var(--color-field);cursor:pointer}
-    .importOption input{width:1.25rem;height:1.25rem;margin:.2rem 0 0;padding:0;accent-color:var(--color-accent)}
-    .importOption span{display:grid;gap:var(--space-2xs);color:var(--color-ink)}
-    .importOption small{font-family:var(--font-body);font-weight:400}
-    .importErrors{margin:0;padding:var(--space-sm);border-radius:var(--radius-input);background:var(--color-warning-surface)}
-    .importErrors summary{white-space:normal}
-    #importErrorList{max-height:10rem;margin:var(--space-xs) 0 0;padding-inline-start:var(--space-lg);overflow:auto;color:var(--color-neutral);font-size:var(--text-sm)}
-    .importDialogActions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--space-xs)}
-    .branchStockDialog{width:min(calc(100% - (var(--space-sm) * 2)),72rem)}
-    .branchStockBody{display:grid;gap:var(--space-lg);padding:var(--space-lg)}
-    .branchStockIntro{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-sm);padding:var(--space-md);border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-input);background:var(--color-field)}
-    .branchStockIntro p{margin:0;color:var(--color-neutral)}
-    .branchStockGate{padding:var(--space-md);border-radius:var(--radius-input);background:var(--color-warning-surface);color:var(--color-warning);font-weight:600}
-    .branchStockWorkspace{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-md)}
-    .branchStockPanel{min-width:0;padding:var(--space-md);border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-card);background:var(--color-paper-3)}
-    .branchStockPanel h3{margin-block-end:var(--space-xs);font-size:var(--text-md)}
-    .branchStockPanel>p{color:var(--color-neutral)}
-    .branchStockForm{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-sm)}
-    .catalogResults{display:grid;gap:var(--space-xs);max-height:18rem;margin-block:var(--space-sm);overflow:auto}
-    .catalogResult{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-xs);align-items:center;width:100%;height:auto;min-height:var(--control-height);padding:var(--space-sm);text-align:start;border-color:var(--color-rule-strong);background:var(--color-field);color:var(--color-ink);white-space:normal}
-    .catalogResult strong,.catalogResult small{display:block;overflow-wrap:anywhere}
-    .catalogResult small{color:var(--color-muted);font-family:var(--font-body);font-weight:400}
-    .catalogResult.isSelected{border-color:var(--color-ai);background:var(--color-ai-surface);color:var(--color-ai)}
-    .catalogResultMark{font-size:var(--text-xs);white-space:nowrap}
-    .branchStockActions{display:flex;flex-wrap:wrap;gap:var(--space-xs);align-items:center;margin-block-start:var(--space-sm)}
-    .branchStockActions button{flex:1 1 10rem}
-    .branchStockMode{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-xs)}
-    .branchStockMode label{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;padding:var(--space-sm);border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-input);background:var(--color-field)}
-    .branchStockMode input{width:1.25rem;height:1.25rem;padding:0;accent-color:var(--color-accent)}
-    .branchStockStats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-xs);margin-block:var(--space-sm)}
-    .branchStockStat{padding:var(--space-sm);border-radius:var(--radius-input);background:var(--color-field)}
-    .branchStockStat span{display:block;color:var(--color-muted);font-family:var(--font-display);font-size:var(--text-xs);font-weight:700;text-transform:uppercase}
-    .branchStockStat strong{display:block;font-family:var(--font-display);font-size:var(--text-lg)}
-    .branchStockUnknown{padding:var(--space-sm);border-radius:var(--radius-input);background:var(--color-warning-surface)}
-    .branchStockUnknown p{margin-block-end:var(--space-sm)}
-    .branchStockStatus{margin:0;padding:var(--space-sm);border-radius:var(--radius-input);background:var(--color-field);color:var(--color-neutral)}
-    .branchStockStatus.ok{background:var(--color-success-surface);color:var(--color-success)}
-    .branchStockStatus.warn{background:var(--color-warning-surface);color:var(--color-warning)}
-    .catalogReviewFilters{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-sm);margin-block:var(--space-sm)}
-    .catalogReviewFilters label{display:grid;gap:var(--space-2xs);min-width:0}
-    .catalogReviewTableWrap{max-height:min(70vh,40rem);overflow:auto}
-    .catalogReviewRowActions{display:flex;flex-wrap:wrap;gap:var(--space-2xs)}
-    .catalogReviewRowActions button{width:auto;min-height:2.5rem;padding-inline:var(--space-sm);font-size:var(--text-xs)}
-    .catalogReviewTableWrap small{color:var(--color-muted)}
-    @media (min-width:40rem){.catalogReviewFilters{grid-template-columns:repeat(2,minmax(0,1fr))}}
-    .branchStockRecentList{display:grid;gap:var(--space-2xs);max-height:22rem;margin:var(--space-sm) 0 0;padding:0;overflow:auto;list-style:none}
-    .branchStockRecentItem{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-xs);align-items:center;padding:var(--space-xs) var(--space-sm);border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-input);background:var(--color-field)}
-    .branchStockRecentItem strong{display:block;font-size:var(--text-sm)}
-    .branchStockRecentSizes{color:var(--color-neutral);font-variant-numeric:tabular-nums;text-align:end}
-    .branchStockRecentActions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:var(--space-2xs);align-items:center}
-    .branchStockRecentActions button{flex:1 1 7.5rem;width:auto;min-height:2.5rem;padding-inline:var(--space-sm);font-size:var(--text-xs)}
-    .branchStockRecentActions small{flex:1 1 100%;color:inherit}
-    .inventoryFilters{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-sm);margin-block:var(--space-md)}
-    .inventorySearchRow{display:grid;gap:var(--space-xs)}
-    .inventorySearchByPhoto{display:flex;flex-wrap:wrap;gap:var(--space-xs)}
-    .inventorySearchByPhoto button{flex:1 1 8rem;width:auto;min-height:2.75rem}
-    .inventoryResultInfo{margin-block:0 var(--space-sm);color:var(--color-neutral)}
-    .relationalResults{display:grid;gap:var(--space-sm);margin-block:var(--space-md);padding:var(--space-md);border:var(--rule-thin) solid var(--color-ai);border-radius:var(--radius-card);background:var(--color-ai-surface)}
-    .relationalResultsHead{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:var(--space-xs)}
-    .relationalResultsHead h3{font-size:var(--text-md)}
-    .relationalResultsHead p{margin:0;color:var(--color-neutral)}
-    .relationalResultGrid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-sm)}
-    .relationalResultCard{min-width:0;padding:var(--space-md);border:var(--rule-thin) solid var(--color-rule-strong);border-radius:var(--radius-input);background:var(--color-field)}
-    .relationalResultTitle{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:var(--space-xs)}
-    .relationalResultTitle strong{font-family:var(--font-display);font-size:var(--text-lg)}
-    .relationalLineage{display:flex;flex-wrap:wrap;gap:var(--space-xs) var(--space-md);margin:var(--space-2xs) 0 var(--space-xs);font-family:var(--font-display);font-size:var(--text-lg);font-weight:700;line-height:1.15;color:var(--color-ink)}
-    .relationalLineage span{min-width:0}
-    .relationalLineage button{width:auto;min-height:2.75rem;padding:.35rem .65rem;font-size:var(--text-sm);text-align:start}
-    .relationalLineage button[aria-pressed="true"]{border-color:var(--color-accent);background:var(--color-accent);color:var(--color-accent-ink)}
-    .relationalResultMeta{display:flex;flex-wrap:wrap;gap:var(--space-xs) var(--space-sm);margin-block:var(--space-xs);color:var(--color-neutral);font-size:var(--text-sm)}
-    .relationalBranchStocks{display:inline-flex;flex-wrap:wrap;gap:var(--space-xs) var(--space-sm)}
-    .relationalBranchStock{display:inline-flex;gap:.35rem;align-items:baseline}
-    .relationalFicha{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-xs) var(--space-sm);margin:var(--space-sm) 0;padding:0}
-    .relationalField{min-width:0;margin:0}
-    .relationalField dt{margin:0;color:var(--color-muted);font-family:var(--font-display);font-size:var(--text-xs);font-weight:700;letter-spacing:.04em;text-transform:uppercase}
-    .relationalField dd{margin:0}
-    .relationalField button,.relationalField input{width:100%;min-height:2.25rem;padding:.15rem .35rem;border:var(--rule-thin) solid transparent;border-radius:var(--radius-sm);background:transparent;color:inherit;font:inherit;text-align:start}
-    .relationalField button{cursor:text}
-    .relationalField.isEditing input,.relationalField input{border-color:var(--color-ai);background:var(--color-paper-3)}
-    .relationalEditHint{display:block;margin-block-end:var(--space-sm);color:var(--color-neutral);font-size:var(--text-xs)}
-    .stylePriceReview{display:grid;gap:var(--space-sm);margin-block-end:var(--space-md);padding:var(--space-sm);border:var(--rule-thin) solid var(--color-ai);border-radius:var(--radius-input);background:var(--color-paper-2)}
-    .stylePriceReview p{margin:0;color:var(--color-neutral)}
-    .stylePriceReview label{display:grid;gap:var(--space-2xs)}
-    .stylePriceReviewActions{display:flex;flex-wrap:wrap;gap:var(--space-xs)}
-    .stylePriceReviewActions button{width:auto;flex:1 1 8rem}
-    .productDuplicate{display:grid;gap:var(--space-sm);margin-block-end:var(--space-md);padding:var(--space-sm);border:var(--rule-thin) solid var(--color-ai);border-radius:var(--radius-input);background:var(--color-paper-2)}
-    .productDuplicate p{margin:0;color:var(--color-neutral)}
-    .productDuplicateForm{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-sm)}
-    .productDuplicateForm label{display:grid;gap:var(--space-2xs);min-width:0}
-    .productDuplicateForm .wide{grid-column:1/-1}
-    .productDuplicatePhoto{display:flex;flex-wrap:wrap;gap:var(--space-xs);align-items:center;grid-column:1/-1}
-    .productDuplicatePhoto button{width:auto;flex:1 1 8rem}
-    .productDuplicatePhoto small{flex:1 1 100%}
-    .productDuplicateActions{display:flex;flex-wrap:wrap;gap:var(--space-xs);grid-column:1/-1}
-    .productDuplicateActions button{width:auto;flex:1 1 8rem}
-    .relationalResultTitle .priceShift{color:var(--color-ai);font-weight:700}
-    .relationalField.isProposed dd button{color:var(--color-ai);font-weight:700}
-    .inventoryPanel.isRelationalPreview .tablewrap,.inventoryPanel.isRelationalPreview .inventoryPagination,.inventoryPanel.isRelationalPreview #inventoryResultInfo{display:none!important}
-    .inventoryPanel.isPrepCards .tablewrap{display:none!important}
-    .inventoryPanel.isPrepCards #relationalSearchPanel{margin-block:var(--space-sm)}
-    .relationalProductActions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-xs);margin-block:var(--space-sm)}
-    .relationalProductActions button{width:auto;min-height:2.5rem;padding-inline:var(--space-sm);font-size:var(--text-xs)}
-    .relationalProductActions small{flex:1 1 14rem}
-    .relationalSizes{display:flex;flex-wrap:wrap;gap:var(--space-xs)}
-    .relationalSize{display:inline-flex;align-items:center;gap:var(--space-2xs);min-height:2rem;padding:.25rem .65rem;border-radius:var(--radius-pill);background:var(--color-paper-3);color:var(--color-ink);font-size:var(--text-xs);font-weight:700;white-space:nowrap}
-    .relationalImage{display:grid;grid-template-columns:5rem minmax(0,1fr);gap:var(--space-sm);align-items:center;margin-block-start:var(--space-md);padding-block-start:var(--space-sm);border-block-start:var(--rule-thin) solid var(--color-rule)}
-    .relationalImagePreview{display:grid;place-items:center;width:5rem;aspect-ratio:1;overflow:hidden;border:var(--rule-thin) dashed var(--color-rule-strong);border-radius:var(--radius-input);background:var(--color-paper-3);color:var(--color-muted);font-size:var(--text-xs);text-align:center}
-    .relationalImagePreview img,.imageThumb img{width:100%;height:100%;object-fit:cover}
-    .imageThumb{display:block;width:100%;height:100%;padding:0;border:0;background:transparent;cursor:zoom-in}
-    #preview,#productImagePreview{cursor:zoom-in}
-    .fileCapture{position:fixed;inset:0 auto auto -100vw;width:1px;height:1px;opacity:0;overflow:hidden}
-    .imagePreviewDialog{z-index:80;max-width:min(96vw,42rem);padding:var(--space-md);border:var(--rule-thin) solid var(--color-rule);border-radius:var(--radius-input);background:var(--color-paper)}
-    .imagePreviewDialog::backdrop{background:rgb(0 0 0 / .72)}
-    .imagePreviewDialog img{display:block;width:100%;max-height:80vh;object-fit:contain;background:var(--color-paper-3);border-radius:var(--radius-input)}
-    .imagePreviewDialog button{margin-block-end:var(--space-sm)}
-    .relationalImageControls{display:flex;min-width:0;flex-wrap:wrap;gap:var(--space-xs);align-items:center}
-    .relationalImageControls button{width:auto;min-height:2.5rem;padding-inline:var(--space-sm);font-size:var(--text-xs)}
-    .relationalImageControls small{flex:1 1 100%;overflow-wrap:anywhere}
-    .inventoryPagination{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:var(--space-xs);margin-block-start:var(--space-md)}
-    .pageNumbers{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:var(--space-2xs)}
-    .inventoryPagination button{min-width:var(--control-height);padding-inline:var(--space-sm)}
-    .inventoryPagination button[aria-current="page"]{border-color:var(--color-ai);background:var(--color-ai-surface);color:var(--color-ai)}
-    .pageGap{display:grid;place-items:center;min-width:var(--space-lg);height:var(--control-height);color:var(--color-muted)}
-    .emptyRow{color:var(--color-muted);text-align:center}
-    .emptyRow::before{display:none!important}
-    .footLine{width:min(100%,var(--page-max));margin-inline:auto;padding-block:var(--space-lg);padding-inline:max(var(--space-md),env(safe-area-inset-left)) max(var(--space-md),env(safe-area-inset-right));border-block-start:var(--rule-thin) solid var(--color-rule);color:var(--color-muted);font-size:var(--text-sm)}
-    @media (hover:hover) and (pointer:fine){button:hover{background:var(--color-accent-hover);transform:translateY(-1px)}button.secondary:hover{background:var(--color-paper-3)}button.danger:hover{background:var(--color-danger-surface);color:var(--color-danger-hover)}button.aiAction:hover{background:var(--color-warning-surface)}input:hover,select:hover{background:var(--color-paper-3)}}
-    @media (max-width:59.999rem){.cardHead{flex-wrap:wrap;gap:var(--space-xs) var(--space-sm)}.cardHead h2{flex:1 1 10rem}.cardToggle{display:inline-flex;align-items:center;justify-content:center;min-height:2.5rem;margin-inline-start:auto;padding-inline:var(--space-sm);font-size:var(--text-xs)}.card.isCollapsed>.cardHead{margin-block-end:0}.card.isCollapsed>:not(.cardHead){display:none!important}}
-    @media (min-width:40rem){.headerInner{padding-block:var(--space-xl)}.headerTop{flex-direction:row;align-items:flex-start}.headerActions button{flex:0 0 auto}.metrics{grid-template-columns:repeat(4,minmax(0,10rem));gap:var(--space-sm)}.cloudAuth{grid-template-columns:repeat(2,minmax(0,1fr))}.cloudAuth button{width:100%}.toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.imageField{grid-column:1/-1}.inventoryPrimaryActions button{width:auto}.inventoryFilters{grid-template-columns:minmax(0,1fr) repeat(2,minmax(10rem,.35fr))}.tablewrap tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-sm)}#reviewCard td:nth-child(11),.inventoryPanel td:nth-child(12),.inventoryPanel.isPrepView td:nth-child(10){grid-column:1/-1}.card{padding:var(--space-xl)}.branchStockIntro{grid-template-columns:minmax(0,1fr) minmax(14rem,.5fr);align-items:end}.branchStockForm{grid-template-columns:repeat(2,minmax(0,1fr))}.branchStockForm .wide{grid-column:1/-1}.branchStockMode{grid-template-columns:repeat(2,minmax(0,1fr))}.branchStockStats{grid-template-columns:repeat(4,minmax(0,1fr))}}
-    @media (min-width:40rem){.inventorySearchRow{grid-column:1/-1;grid-template-columns:minmax(0,1fr) auto;align-items:end}.inventorySearchByPhoto button{flex:0 0 auto;width:auto}.productDuplicateForm{grid-template-columns:repeat(2,minmax(0,1fr))}}
-    @media (min-width:60rem){.relationalResultGrid{grid-template-columns:repeat(2,minmax(0,1fr))}.workspace{grid-template-columns:minmax(20rem,.82fr) minmax(0,1.45fr);grid-template-areas:"scan inventory" "review review" "manual .";gap:var(--space-lg)}.scanPanel{position:relative;top:auto}.cloudAuth{grid-template-columns:minmax(11rem,1fr) minmax(11rem,1fr) repeat(3,auto)}.tablewrap{overflow:auto;overscroll-behavior-inline:contain}table{display:table;width:100%;white-space:nowrap}#reviewCard table{min-width:70rem}.inventoryPanel table{min-width:72rem}thead{display:table-header-group}tbody{display:table-row-group}tr,.tablewrap tr{display:table-row;width:auto;margin:0;padding:0;border:0;background:transparent}th,td{display:table-cell;width:auto;padding:var(--space-sm);border-block-end:var(--rule-thin) solid var(--color-rule);text-align:start;vertical-align:middle}th{background:var(--color-paper-3);font-family:var(--font-display);font-size:var(--text-sm)}td::before{display:none!important}.inventoryPanel td:last-child{display:table-cell;white-space:nowrap}.inventoryPanel td:last-child button{width:auto}.inventoryPanel{min-height:38rem}#reviewCard{scroll-margin-block-start:var(--space-md)}}
-    @media (min-width:90rem){.workspace{grid-template-columns:minmax(24rem,.78fr) minmax(0,1.55fr)}.manualPanel .grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-    @media (pointer:coarse){button,input,select,summary{min-height:3rem}}
-    @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:150ms!important;animation-iteration-count:1!important;transition-duration:150ms!important;scroll-behavior:auto!important}}
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141714">
+  <title>Rastro · Tu inventario. Bajo control.</title>
+  <meta name="description" content="Captura etiquetas, consulta existencias por sucursal y sigue cada movimiento con Rastro. Explora la plataforma con un inventario de demostración.">
+  <!-- commercial metadata -->
+  <meta name="robots" content="noindex, nofollow">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rastro">
+  <meta property="og:locale" content="es_MX">
+  <meta property="og:title" content="Rastro · Tu inventario. Bajo control.">
+  <meta property="og:description" content="Del escáner al saldo por sucursal. Descubre cómo trabaja Rastro con un inventario de demostración.">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <script type="module" src="/app/legacy-entry.mjs"></script>
+  <link rel="icon" href="/app/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="/app/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/app/tokens.css">
+  <link rel="stylesheet" href="/rastro/commercial.css">
 </head>
-<body>
-  <header class="appHeader">
-    <div class="headerInner">
-      <div class="headerTop">
-        <div class="headerText">
-          <div class="brandLine"><h1>CLAREMM Scan <span>v51</span></h1><div class="tagline">Cámara · Lectura con IA · Revisión · Excel</div></div>
-          <small id="installHelp" hidden></small>
-        </div>
-        <div class="headerActions"><button id="catalogReviewOpen" type="button" class="secondary">Revisión pendiente</button><button id="branchStockOpen" type="button" class="secondary">Carga por sucursal</button><button id="installApp" type="button" class="secondary" hidden>Instalar app</button></div>
+<body id="inicio">
+  <a class="skip" href="#contenido">Saltar al contenido</a>
+  <header class="site-header dark">
+    <div class="wrap header-row">
+      <a class="brand" href="/"><img src="/app/icon.svg" width="38" height="38" alt="">Rastro</a>
+      <nav class="header-nav" aria-label="Principal">
+        <a href="#producto">Producto</a>
+        <a href="#capacidades">Capacidades</a>
+        <a href="#soluciones">Soluciones</a>
+      </nav>
+      <div class="header-actions">
+        <a class="plain" href="/login">Iniciar sesión</a>
+        <a class="button button-accent" href="#contacto">Solicitar demo</a>
       </div>
     </div>
   </header>
-  <main>
-    <section class="card" id="cloudCard">
-      <div class="cardHead"><h2>Inventario y sincronización</h2><small>Nube privada</small></div>
-      <div id="cloudSignedOut" class="cloudAuth">
-        <label for="cloudEmail">Correo electrónico<input id="cloudEmail" type="email" autocomplete="email" placeholder="nombre@empresa.com"></label>
-        <label for="cloudPassword">Contraseña<input id="cloudPassword" type="password" minlength="6" autocomplete="current-password" placeholder="6 caracteres o más"></label>
-        <button id="cloudLogin" type="button">Iniciar sesión</button>
-        <button id="cloudRegister" type="button" class="secondary">Crear cuenta</button>
-        <button id="cloudResend" type="button" class="secondary">Reenviar correo</button>
+
+  <main id="contenido" tabindex="-1">
+    <section class="hero dark" id="producto" aria-labelledby="hero-title">
+      <div class="wrap hero-layout">
+        <div class="hero-copy">
+          <p class="eyebrow" lang="en">Intelligent Inventory Platform</p>
+          <h1 id="hero-title">Tu inventario.<br><span>Bajo control.</span></h1>
+          <p class="hero-description">Captura etiquetas, consulta existencias por sucursal y rastrea cada movimiento hasta su origen.</p>
+          <div class="actions">
+            <a class="button button-accent" href="/demo?origen=comercial">Explorar la demo</a>
+            <a class="button button-outline" href="#recorridos">Ver recorridos</a>
+          </div>
+        </div>
+        <figure class="hero-proof">
+          <picture>
+            <source media="(max-width: 560px)" srcset="/rastro/media/inicio-movil.webp" width="390" height="695">
+            <img src="/rastro/media/inicio.webp" width="1440" height="945" fetchpriority="high" alt="Panel de Rastro con existencias, capturas y movimientos de Calzado Sendero">
+          </picture>
+          <figcaption>Vista de Rastro <span>Inventario de demostración</span></figcaption>
+        </figure>
       </div>
-      <div id="cloudSignedIn" class="cloudSession" hidden><strong id="cloudUser"></strong><button id="cloudSync" type="button">Sincronizar ahora</button><button id="cloudLogout" type="button" class="secondary">Cerrar sesión</button></div>
-      <p id="cloudStatus" class="muted" aria-live="polite">Comprobando Supabase…</p>
-      <small>Supabase guarda la existencia oficial. Las capturas sin conexión se envían al recuperar la red.</small>
     </section>
-    <div class="workspace">
-      <section class="card scanPanel" id="scanCard">
-        <div class="cardHead"><h2>1. Escanear etiquetas</h2><small>Lectura con IA</small></div>
-        <div class="captureStage">
-          <div class="capturePlaceholder" aria-hidden="true">
-            <svg viewBox="0 0 48 48" fill="none"><path d="M14 9H9v5M34 9h5v5M14 39H9v-5M34 39h5v-5M17 20h14v8H17z" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <strong>Encuadra la etiqueta de la caja</strong><br>La IA leerá estilo, marca, color y talla.
-          </div>
-          <video id="camera" autoplay playsinline muted></video>
-          <img id="preview" alt="Fotografía seleccionada">
+
+    <section class="benefit-band" aria-label="Beneficios">
+      <ul class="wrap benefit-list">
+        <li><strong>Existencias por sucursal</strong><span>Revisa el saldo por estilo, color y talla.</span></li>
+        <li><strong>Validación antes del alta</strong><span>Revisa la lectura antes de confirmar pares.</span></li>
+        <li><strong>Movimientos con evidencia</strong><span>Consulta el recibo y el origen de cada captura.</span></li>
+      </ul>
+    </section>
+
+    <section class="wrap section split workflow" id="flujo" aria-labelledby="workflow-title">
+      <figure class="proof">
+        <img src="/rastro/media/escaner.webp" width="1440" height="965" loading="lazy" decoding="async" alt="Escáner de Rastro con ubicación de la sesión y fotografía de una etiqueta de muestra">
+        <figcaption>Escáner <span>Sesión y foto sintéticas</span></figcaption>
+      </figure>
+      <div>
+        <p class="eyebrow">Cómo funciona</p>
+        <h2 id="workflow-title">De la etiqueta al inventario.</h2>
+        <ol class="steps">
+          <li><strong>Captura.</strong> Abre una sesión, registra la ubicación y agrega la etiqueta.</li>
+          <li><strong>Revisa.</strong> Valida estilo, color y talla antes de confirmar la lectura.</li>
+          <li><strong>Consulta.</strong> Revisa el saldo y abre el recibo del movimiento.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section capabilities" id="capacidades" aria-labelledby="capabilities-title">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="capabilities-title">Una plataforma para toda la operación.</h2>
+          <p>Seis capacidades para trabajar con el mismo catálogo, las mismas sucursales y los mismos movimientos.</p>
         </div>
-        <canvas id="captureCanvas"></canvas>
-        <div class="toolbar"><button id="openCamera">Abrir cámara</button><button id="choose" class="secondary">Cargar fotos</button><button id="take" disabled>Capturar foto</button><button id="closeCamera" class="secondary" disabled>Cerrar cámara</button></div>
-        <input id="photo" type="file" accept="image/*" multiple class="fileCapture">
-        <p id="fileInfo" class="muted"></p>
-        <button id="scan" class="aiAction">Leer etiquetas con IA</button>
-        <p id="status" role="status">Listo para capturar.</p>
-        <p class="hint">Gemini lee estilo, marca, color y talla; OpenAI y OCR local funcionan como respaldo. Verifica cada resultado antes de guardarlo.</p>
-        <details id="ocrDetails"><summary>Ver detalle del reconocimiento</summary><pre id="debug"></pre></details>
-      </section>
-      <section class="card" id="reviewCard" hidden>
-        <div class="cardHead"><h2>2. Revisar etiquetas <span id="pendingCount"></span></h2><small>Borradores</small></div>
-        <p>Corrige los campos y marca solamente las filas que quieras guardar.</p>
-        <div class="tablewrap"><table><thead><tr><th>Incluir</th><th>Estilo</th><th>Marca</th><th>Sucursal</th><th>Color</th><th>Línea</th><th>Talla</th><th>Cantidad</th><th>Material</th><th>Precio</th><th>Revisión</th></tr></thead><tbody id="pendingRows"></tbody></table></div>
-        <div class="reviewActions"><button id="importPending">Guardar seleccionados</button><button id="discardPending" class="secondary">Descartar lecturas</button></div>
-      </section>
-      <datalist id="lineOptions"><option value="Tenis"></option><option value="Zapato"></option><option value="Bota"></option><option value="Huarache"></option><option value="Sandalia"></option><option value="Otro"></option></datalist>
-      <datalist id="branchOptions"><option value="CLAREMM ZAPATERIA JUAREZ"></option><option value="Zapateria CLAREMM Nuevo Leon"></option></datalist>
-      <datalist id="sazColorOptions"></datalist>
-      <datalist id="sazMarcaOptions"></datalist>
-      <datalist id="sazLineaOptions"></datalist>
-      <datalist id="sazAcabadoOptions"></datalist>
-      <datalist id="sazTemporadaOptions"></datalist>
-      <datalist id="sazClasificacionOptions"></datalist>
-      <datalist id="sazSublineaOptions"></datalist>
-      <datalist id="sazProveedorOptions"></datalist>
-      <datalist id="sazCorridaOptions"></datalist>
-      <datalist id="sazDepartamentoOptions"></datalist>
-      <section class="card manualPanel" id="manualCard">
-        <div class="cardHead"><h2>3. Captura / edición manual</h2><small id="editNotice"></small></div>
-        <div class="grid">
-          <label for="estilo">Estilo alfanumérico<input id="estilo" placeholder="LAP603" aria-required="true"></label>
-          <label for="marca">Marca<input id="marca" list="sazMarcaOptions" placeholder="CLAREMM, RODRI SAN…"></label>
-          <label for="sucursal">Sucursal<input id="sucursal" list="branchOptions" value="CLAREMM ZAPATERIA JUAREZ" placeholder="CLAREMM ZAPATERIA JUAREZ" aria-required="true"><small>Se recuerda para las siguientes capturas.</small></label>
-          <label for="color">Color<input id="color" list="sazColorOptions" placeholder="NEGRO" aria-required="true"><small>Tal como lo registra SAZ. N/B se busca como NEGRO BLANCO.</small></label>
-          <label for="linea">Tipo de línea<input id="linea" list="lineOptions" placeholder="Tenis, bota…"></label>
-          <label for="talla">Talla<input id="talla" inputmode="decimal" placeholder="27.5" aria-required="true"></label>
-          <label for="material">Material<input id="material" list="sazAcabadoOptions" placeholder="PIEL"></label>
-          <label for="cantidad">Cantidad<input id="cantidad" type="number" min="1" value="1" aria-required="true"></label>
-          <label for="precio">Precio<input id="precio" inputmode="decimal" placeholder="770"><small>Al editarlo, se aplicará a los colores del mismo estilo y la misma corrida.</small></label>
-          <label for="notas">Notas<input id="notas" placeholder="Opcional"></label>
-          <div class="imageField"><label>Imagen del producto (opcional)</label><div class="imageActions"><button id="captureProductImage" type="button">Tomar foto</button><button id="chooseProductImage" type="button" class="secondary">Elegir de galería</button><button id="removeProductImage" type="button" class="secondary" disabled>Quitar imagen</button></div><input id="productImageCamera" type="file" accept="image/*" capture="environment" class="fileCapture"><input id="productImage" type="file" accept="image/*" class="fileCapture"><img id="productImagePreview" alt="Vista previa del producto" hidden><small id="productImageInfo">Sin imagen seleccionada.</small></div>
+        <ul class="capability-list">
+          <li><h3>Rastro Capture</h3><p>Usa cámara, fotos o entrada manual. Revisa las lecturas e identifica las que necesitan validación.</p></li>
+          <li><h3>Rastro Inventory</h3><p>Consulta fichas, corridas, medias tallas y existencias por sucursal.</p></li>
+          <li><h3>Rastro Trace</h3><p>Sigue el movimiento hasta su sesión, foto, usuario y ubicación registrada.</p></li>
+          <li><h3>Rastro Labels</h3><p>Genera lotes, prepara la impresión y registra la verificación y colocación.</p></li>
+          <li><h3>Rastro Operations</h3><p>Prepara cargas por sucursal, consulta recibos y descarga reportes de existencias.</p></li>
+          <li><h3>Rastro Connect</h3><p>Compara existencias con cortes de SAZ obtenidos por archivo y registra la revisión.</p></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section split solutions" id="soluciones" aria-labelledby="solutions-title">
+      <div>
+        <p class="eyebrow">Soluciones</p>
+        <h2 id="solutions-title">Del almacén al piso de venta.</h2>
+      </div>
+      <dl class="solution-list">
+        <div><dt>Calzado</dt><dd>Revisa corridas y medias tallas, compara colores y ubica el saldo de cada talla.</dd></div>
+        <div><dt>Tiendas con sucursales</dt><dd>Consulta disponibilidades por tienda y prepara cargas de existencias según el alcance de cada usuario.</dd></div>
+        <div><dt>Almacenes</dt><dd>Documenta la ubicación de una captura, revisa movimientos y organiza etiquetas por lote.</dd></div>
+      </dl>
+    </section>
+
+    <section class="section dark assurances" aria-label="Integraciones, seguridad y trazabilidad">
+      <div class="wrap split">
+        <article>
+          <p class="eyebrow">Integraciones</p>
+          <h2>Cortes SAZ por archivo.</h2>
+          <p>Importa un reporte de existencias de SAZ, compara las diferencias por talla y guarda una nota de revisión. El corte conserva el saldo de Rastro.</p>
+        </article>
+        <article>
+          <p class="eyebrow">Seguridad y trazabilidad</p>
+          <h2>Acceso según tu equipo.</h2>
+          <p>Los permisos delimitan el acceso por empresa, rol y sucursal. Los recibos relacionan la captura con el usuario, la hora y la evidencia disponible.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="wrap section demo-section" id="recorridos" aria-labelledby="demo-title">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Demostración interactiva</p>
+          <h2 id="demo-title">Prueba Rastro a tu ritmo.</h2>
         </div>
-        <div class="formActions"><button id="save">Guardar registro</button><button id="reset" class="secondary">Limpiar formulario</button></div>
-      </section>
-      <section class="card inventoryPanel" id="inventoryCard">
-        <div class="cardHead"><h2>4. Inventario <span id="count">(0)</span></h2><small>JUÁREZ · mismas fichas editables que al buscar por estilo</small></div>
-        <div class="inventoryPrimaryActions"><button id="importInventory" type="button">Cargar por sucursal</button><button id="sazReconcileOpen" type="button" class="secondary">Conciliar existencias SAZ</button><button id="exportImages" type="button" class="secondary">Exportar imágenes</button><small id="imageExportInfo">Exporta existencia actual o prepara fichas para SAZ. La conciliación usa un reporte de SAZ como referencia.</small><input id="sazReconcileFile" type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden></div>
-        <div class="inventoryFilters">
-          <div class="inventorySearchRow">
-            <label for="inventorySearch">Buscar inventario<input id="inventorySearch" type="search" autocomplete="off" enterkeyhint="search" placeholder="Estilo, color, marca o línea…"></label>
-            <div class="inventorySearchByPhoto">
-              <button type="button" id="inventorySearchCamera">Buscar por cámara</button>
-              <button type="button" class="secondary" id="inventorySearchGallery">Buscar por foto</button>
-            </div>
-            <input id="inventorySearchCameraFile" type="file" accept="image/*" capture="environment" class="fileCapture">
-            <input id="inventorySearchGalleryFile" type="file" accept="image/*" class="fileCapture">
-          </div>
-          <label for="inventorySearchScope">Buscar en<select id="inventorySearchScope"><option value="all">Todos los campos</option><option value="style">Solo estilo</option></select></label>
-          <label for="inventorySazFilter">Estado SAZ<select id="inventorySazFilter"><option value="all" selected>Todos</option><option value="prep">Fichas por preparar</option><option value="pending">Pendientes</option><option value="loaded">Cargados</option></select></label>
+        <p>Explora Calzado Sendero y sus dos sucursales ficticias. La sesión usa datos de ejemplo y se reinicia al recargar.</p>
+      </div>
+      <div class="split demos">
+        <div class="guides">
+          <details>
+            <summary>Capturar y confirmar</summary>
+            <ol><li>Usa una foto de muestra y procésala.</li><li>Abre la lectura en Revisión. Verifica talla y color.</li><li>Confirma los pares y consulta el recibo de muestra.</li></ol>
+            <a class="button" href="/demo/escaner?origen=comercial&amp;rol=operator">Abrir Escáner</a>
+          </details>
+          <details>
+            <summary>Comparar inventario por sucursal</summary>
+            <ol><li>Busca el estilo COS901 en Inventario.</li><li>Abre la ficha y cambia de corrida.</li><li>Cambia de sucursal y consulta el saldo de esa selección.</li></ol>
+            <a class="button" href="/demo/inventario?origen=comercial">Abrir Inventario</a>
+          </details>
+          <details>
+            <summary>Seguir una etiqueta hasta su colocación</summary>
+            <ol><li>Abre Etiquetas y selecciona el lote de muestra.</li><li>Simula el envío y la verificación de impresión.</li><li>Confirma la colocación y revisa el estado.</li></ol>
+            <a class="button" href="/demo/etiquetas?origen=comercial&amp;rol=operator">Abrir Etiquetas</a>
+          </details>
         </div>
-        <p id="inventoryResultInfo" class="inventoryResultInfo" aria-live="polite">Mostrando todos los registros.</p>
-        <section id="relationalSearchPanel" class="relationalResults" hidden aria-labelledby="relationalSearchTitle"><div class="relationalResultsHead"><div><h3 id="relationalSearchTitle">Inventario relacional</h3><p id="relationalSearchInfo">Buscando en catálogo y existencias por sucursal…</p></div><small>Supabase</small></div><div id="stylePriceReview" class="stylePriceReview" hidden><strong>Precio leído de la foto</strong><p id="stylePriceReviewInfo">Revisa el precio antes de aplicarlo a los colores del mismo estilo y la misma corrida.</p><label for="stylePriceProposal">Precio para estilo y corrida<input id="stylePriceProposal" inputmode="decimal" autocomplete="off"></label><div class="stylePriceReviewActions"><button type="button" id="stylePriceConfirm">Confirmar y aplicar</button><button type="button" class="secondary" id="stylePriceCancel">Descartar</button></div></div><div id="productDuplicate" class="productDuplicate" hidden><strong>Duplicar ficha</strong><p id="productDuplicateInfo">Mismo estilo, otro color. Ajusta corrida, precio, talla y foto.</p><div class="productDuplicateForm"><label for="productDuplicateEstilo">Estilo<input id="productDuplicateEstilo" readonly></label><label for="productDuplicateColor">Color nuevo<input id="productDuplicateColor" list="sazColorOptions" autocomplete="off"></label><label for="productDuplicateCorrida">Corrida<input id="productDuplicateCorrida" list="sazCorridaOptions" autocomplete="off"></label><label for="productDuplicatePrecio">Precio<input id="productDuplicatePrecio" inputmode="decimal" autocomplete="off"></label><label for="productDuplicateTalla">Talla<input id="productDuplicateTalla" inputmode="decimal" autocomplete="off"></label><label for="productDuplicateCantidad">Cantidad<input id="productDuplicateCantidad" inputmode="numeric" value="1" autocomplete="off"></label><div class="productDuplicatePhoto"><button type="button" id="productDuplicateCamera">Tomar foto</button><button type="button" class="secondary" id="productDuplicateGallery">Elegir imagen</button><small id="productDuplicatePhotoInfo">Sin foto. La imagen es de este color, no se copia.</small><input id="productDuplicateCameraFile" type="file" accept="image/*" capture="environment" class="fileCapture"><input id="productDuplicateGalleryFile" type="file" accept="image/*" hidden></div><div class="productDuplicateActions"><button type="button" id="productDuplicateSave">Guardar ficha</button><button type="button" class="secondary" id="productDuplicateCancel">Cancelar</button></div></div></div><div id="relationalSearchResults" class="relationalResultGrid"></div><input id="relationalProductImageCamera" type="file" accept="image/*" capture="environment" class="fileCapture"><input id="relationalProductImageGallery" type="file" accept="image/*" class="fileCapture"></section>
-        <details class="exportMenu"><summary>Exportar datos y respaldo</summary><div class="exportActions"><button id="xlsx">Excel existencia actual</button><button id="xlsxSazGaps" type="button" class="secondary">Excel fichas por preparar</button><button id="csv" class="secondary">CSV</button><button id="backup" class="secondary">Respaldo JSON</button></div></details>
-        <div class="tablewrap"><table><thead id="inventoryTableHead"><tr><th>Estilo</th><th>Color</th><th>Marca</th><th>Corrida</th><th>Precio</th><th>Pares</th><th>Imagen</th><th>Falta</th><th>Estado SAZ</th><th>Acciones</th></tr></thead><tbody id="rows"></tbody></table></div>
-        <nav id="inventoryPagination" class="inventoryPagination" aria-label="Páginas del inventario" hidden><button id="pagePrev" type="button" class="secondary">Anterior</button><div id="pageNumbers" class="pageNumbers"></div><button id="pageNext" type="button" class="secondary">Siguiente</button></nav>
-      </section>
-    </div>
+        <nav class="demo-index" aria-label="Módulos de la demo">
+          <h3>Ir a un módulo</h3>
+          <ul>
+            <li><a href="/demo?origen=comercial">Dashboard</a></li>
+            <li><a href="/demo/inventario?origen=comercial">Inventario</a></li>
+            <li><a href="/demo/escaner?origen=comercial">Escáner</a></li>
+            <li><a href="/demo/revision?origen=comercial">Revisión</a></li>
+            <li><a href="/demo/revision?origen=comercial">Trazabilidad</a></li>
+            <li><a href="/demo/etiquetas?origen=comercial">Etiquetas</a></li>
+            <li><a href="/demo/movimientos?origen=comercial">Movimientos</a></li>
+            <li><a href="/demo/integraciones?origen=comercial">Integraciones</a></li>
+            <li><a href="/demo/reportes?origen=comercial">Reportes</a></li>
+          </ul>
+        </nav>
+      </div>
+    </section>
+
+    <section class="section faq" id="preguntas" aria-labelledby="faq-title">
+      <div class="wrap split">
+        <h2 id="faq-title">Preguntas frecuentes.</h2>
+        <div class="faq-list">
+          <details><summary>¿Necesito una cuenta para probarlo?</summary><p>La demo abre con inventario y evidencias ficticias. Las cuentas se usan para acceder al inventario autorizado de una empresa.</p></details>
+          <details><summary>¿La demo usa cámara, IA o impresora reales?</summary><p>La demo usa fotos sintéticas, reconocimiento simulado e impresión de muestra. Cámara, lectura OCR y colocación física se prueban en un piloto autorizado.</p></details>
+          <details><summary>¿Cómo se usa con SAZ?</summary><p>Exportas un reporte de existencias de SAZ, lo cargas en Rastro y revisas las diferencias. El flujo de conciliación se realiza por archivo.</p></details>
+          <details><summary>¿Qué pasa si se pierde la conexión?</summary><p>En la aplicación, la captura puede quedar pendiente en el dispositivo. Al recuperar la red se sincroniza y se muestra el recibo tras la confirmación del servidor.</p></details>
+          <details><summary>¿Cuál es la disponibilidad actual?</summary><p>La demo es explorable. Rastro es candidata para pruebas de preproducción. Sigue pendiente la validación de equipos físicos y la aprobación comercial.</p></details>
+        </div>
+      </div>
+    </section>
+
+    <section class="section contact" id="contacto" aria-labelledby="contact-title">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Contacto comercial</p>
+          <h2 id="contact-title">Solicitar demostración.</h2>
+        </div>
+        <div>
+          <!-- commercial contact -->
+          <p>El canal para solicitar una demostración acompañada está pendiente de habilitarse.</p>
+          <a class="button button-solid" href="/demo?origen=comercial">Explorar por mi cuenta</a>
+          <!-- commercial contact end -->
+        </div>
+      </div>
+    </section>
   </main>
-  <dialog id="sazReconcileDialog" aria-labelledby="sazReconcileTitle">
-    <div class="importDialogBody">
-      <div class="cardHead"><div><h2 id="sazReconcileTitle">Conciliar existencias SAZ</h2><small id="sazReconcileFileName"></small></div><button id="sazReconcileClose" type="button" class="secondary">Cerrar</button></div>
-      <p id="sazReconcileSummary">Selecciona el Excel exportado desde SAZ para compararlo con Supabase.</p>
-      <div class="importStats" aria-label="Resumen de conciliación">
-        <div class="importStat"><span>Productos válidos</span><strong id="sazReconcileProducts">0</strong></div>
-        <div class="importStat"><span>Pares del archivo</span><strong id="sazReconcilePairs">0</strong></div>
-        <div class="importStat"><span>Nuevos precargados</span><strong id="sazReconcileMissing">0</strong></div>
-        <div class="importStat"><span>Filas omitidas</span><strong id="sazReconcileBlocked">0</strong></div>
+
+  <footer class="site-footer dark">
+    <div class="wrap footer-row">
+      <div>
+        <a class="brand" href="#inicio"><img src="/app/icon.svg" width="38" height="38" alt="">Rastro</a>
+        <p lang="en">Intelligent Inventory Platform</p>
       </div>
-      <p id="sazReconcilePlan">La vista previa no modifica datos.</p>
-      <details id="sazReconcileIssues" class="importErrors" hidden><summary>Ver incidencias y productos nuevos</summary><ul id="sazReconcileIssueList"></ul></details>
-      <small>Protecciones: JUÁREZ nunca baja; `REGISTRADO EN SAZ` se conserva para productos del escáner; los faltantes se crean como `YA PRECARGADO EN SAZ`; precio e imagen no se modifican.</small>
-      <p id="sazReconcileStatus" class="branchStockStatus" role="status" aria-live="polite">Esperando archivo.</p>
-      <div class="importDialogActions"><button id="sazReconcileCancel" type="button" class="secondary">Cancelar</button><button id="sazReconcileApply" type="button" disabled>Aplicar conciliación</button></div>
+      <nav aria-label="Pie de página">
+        <a href="#preguntas">Preguntas frecuentes</a>
+        <a href="#contacto">Contacto comercial</a>
+        <a href="/login">Iniciar sesión</a>
+      </nav>
     </div>
-  </dialog>
-  <dialog id="branchStockDialog" class="branchStockDialog" aria-labelledby="branchStockTitle">
-    <div class="branchStockBody">
-      <div class="cardHead"><div><h2 id="branchStockTitle">Carga por sucursal</h2><small>Existencias sobre el catálogo maestro</small></div><button id="branchStockClose" type="button" class="secondary">Cerrar</button></div>
-      <div class="branchStockIntro">
-        <p>Selecciona la sucursal que vas a ajustar. En JUÁREZ puedes agregar tallas o aumentar cantidades, pero nunca reducir existencias.</p>
-        <label for="branchStockBranch">Sucursal destino<select id="branchStockBranch"><option value="">Inicia sesión para consultar sucursales</option></select></label>
-        <p id="branchStockProtection" class="branchStockGate" hidden></p>
-      </div>
-      <p id="branchStockGate" class="branchStockGate">Inicia sesión para consultar el catálogo y las sucursales.</p>
-      <div id="branchStockWorkspace" class="branchStockWorkspace" hidden>
-        <section class="branchStockPanel" aria-labelledby="branchStockRecentTitle">
-          <h3 id="branchStockRecentTitle">Últimas existencias registradas</h3>
-          <p>Los últimos 100 productos con existencia dada de alta en esta sucursal. Los que van sin foto salen primero, en rojo; desde aquí les tomas o eliges la imagen.</p>
-          <ol id="branchStockRecentList" class="branchStockRecentList" aria-live="polite"></ol>
-          <input id="branchRecentImageCamera" type="file" accept="image/*" capture="environment" class="fileCapture">
-          <input id="branchRecentImageGallery" type="file" accept="image/*" hidden>
-        </section>
-        <section class="branchStockPanel" aria-labelledby="branchStockManualTitle">
-          <h3 id="branchStockManualTitle">Captura individual</h3>
-          <p>Busca un estilo o color existente y agrega la existencia de una talla.</p>
-          <div class="branchStockForm">
-            <label for="branchStockStyle">Estilo<input id="branchStockStyle" type="search" autocomplete="off" placeholder="ROD410"></label>
-            <label for="branchStockColor">Color<input id="branchStockColor" type="search" list="sazColorOptions" autocomplete="off" placeholder="NEGRO"></label>
-            <label for="branchStockSize">Talla<input id="branchStockSize" inputmode="decimal" placeholder="26.5" list="branchSizeOptions"></label>
-            <label for="branchStockQuantity">Cantidad<input id="branchStockQuantity" type="number" min="0" step="1" value="1"></label>
-          </div>
-          <datalist id="branchSizeOptions"></datalist>
-          <div id="branchCatalogResults" class="catalogResults" aria-live="polite"><small>Escribe al menos dos caracteres para buscar.</small></div>
-          <div class="branchStockMode" aria-label="Modo de carga individual">
-            <label><input type="radio" name="branchManualMode" value="set" checked><span>Establecer cantidad</span></label>
-            <label><input type="radio" name="branchManualMode" value="add"><span>Sumar entrada</span></label>
-          </div>
-          <div class="branchStockActions"><button id="branchStockSaveOne" type="button" disabled>Guardar existencia</button><button id="branchStockQueueUnknown" type="button" class="secondary" disabled>Guardar como desconocido</button></div>
-        </section>
-        <section class="branchStockPanel" aria-labelledby="branchStockBulkTitle">
-          <h3 id="branchStockBulkTitle">Importación masiva</h3>
-          <p>Una fila por talla. La sucursal seleccionada se aplica a todo el archivo.</p>
-          <div class="branchStockActions"><button id="branchStockTemplate" type="button" class="secondary">Descargar plantilla</button><button id="branchStockChooseFile" type="button">Elegir archivo</button><button id="branchStockReload" type="button" class="secondary">Actualizar catálogo</button></div>
-          <input id="branchStockFile" type="file" accept=".json,.csv,.xlsx,.xls,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
-          <small id="branchStockFileName">Columnas: Estilo, Color, Talla y Cantidad. Admite Excel, CSV y JSON.</small>
-          <div class="branchStockStats" aria-label="Resumen de la carga">
-            <div class="branchStockStat"><span>Filas</span><strong id="branchStockRows">0</strong></div>
-            <div class="branchStockStat"><span>Encontradas</span><strong id="branchStockKnown">0</strong></div>
-            <div class="branchStockStat"><span>Desconocidas</span><strong id="branchStockUnknownCount">0</strong></div>
-            <div class="branchStockStat"><span>Pares</span><strong id="branchStockPairs">0</strong></div>
-          </div>
-          <div id="branchStockUnknownBox" class="branchStockUnknown" hidden>
-            <p id="branchStockUnknownHelp"><strong>Hay productos desconocidos.</strong> Descarga el Excel, completa Marca, Tipo de línea y Material, cambia “Crear producto” a SI y vuelve a cargarlo.</p>
-            <div class="branchStockActions"><button id="branchStockDownloadUnknown" type="button" class="secondary">Descargar desconocidos</button></div>
-          </div>
-          <label class="importOption"><input id="branchStockAllowCreate" type="checkbox"><span>Crear productos desconocidos autorizados<small>Solo crea filas con “Crear producto = SI” y los datos requeridos completos. Los casos ambiguos siempre se detienen para revisión.</small></span></label>
-          <div class="branchStockMode" aria-label="Modo de importación">
-            <label><input type="radio" name="branchBulkMode" value="set" checked><span>Establecer cantidades</span></label>
-            <label><input type="radio" name="branchBulkMode" value="add"><span>Sumar entrada</span></label>
-          </div>
-          <div class="branchStockActions"><button id="branchStockApplyFile" type="button" disabled>Aplicar archivo</button></div>
-        </section>
-      </div>
-      <p id="branchStockStatus" class="branchStockStatus" role="status" aria-live="polite">Módulo listo para iniciar.</p>
-    </div>
-  </dialog>
-  <dialog id="catalogReviewDialog" class="branchStockDialog" aria-labelledby="catalogReviewTitle">
-    <div class="branchStockBody">
-      <div class="cardHead"><div><h2 id="catalogReviewTitle">Revisión pendiente <span id="catalogReviewCount">0</span></h2><small>Fichas nuevas, precio heredado o $0, y material por corregir</small></div><button id="catalogReviewClose" type="button" class="secondary">Cerrar</button></div>
-      <p>Lo que crea la carga por sucursal queda aquí para que el encargado confirme precio, tipo y material. Nada se oculta: si el precio se heredó o quedó en $0, se ve marcado.</p>
-      <div class="catalogReviewFilters">
-        <label for="catalogReviewBranch">Sucursal<select id="catalogReviewBranch"><option value="">Todas</option></select></label>
-        <label for="catalogReviewEstado">Estado<select id="catalogReviewEstado"><option value="pendiente">Pendiente</option><option value="revisado">Revisado</option><option value="todos">Todos</option></select></label>
-      </div>
-      <div class="branchStockActions"><button id="catalogReviewReload" type="button" class="secondary">Actualizar</button><button id="catalogReviewExport" type="button">Exportar Excel</button></div>
-      <div class="tablewrap catalogReviewTableWrap"><table><thead><tr><th>Estilo</th><th>Color</th><th>Marca</th><th>Tipo</th><th>Material</th><th>Precio</th><th>Tallas</th><th>Pares</th><th>Lote</th><th>SAZ</th><th>Origen</th><th>Acciones</th></tr></thead><tbody id="catalogReviewRows"></tbody></table></div>
-      <p id="catalogReviewStatus" class="branchStockStatus" role="status" aria-live="polite">Inicia sesión para ver la cola.</p>
-    </div>
-  </dialog>
-  <dialog id="imagePreviewDialog" class="imagePreviewDialog" aria-label="Foto ampliada">
-    <button type="button" id="imagePreviewClose" class="secondary">Cerrar</button>
-    <img id="imagePreviewFull" alt="Foto ampliada">
-  </dialog>
-  <footer class="footLine">CLAREMM Scan v51 · Inventario relacional en Supabase.</footer>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-  <script src="saz-catalog.js?v=49-busqueda-supabase"></script>
-  <script src="inventory-search.js?v=54"></script>
-  <script src="saz-prep-excel.js?v=56"></script>
-  <script src="lib/workbook-reader.js"></script>
-  <script src="saz-reconcile.js?v=50-estados-saz"></script>
-  <script src="app.js?v=55-ocr-auth"></script>
-  <script src="supabase-sync.js?v=57-tenant-auth"></script>
-  <script src="lib/corridas-core.js?v=53"></script>
-  <script src="branch-stock.js?v=56"></script>
-  <script src="review-queue.js?v=49-busqueda-supabase"></script>
-  <script src="saz-reconcile-ui.js?v=51-relacional"></script>
+  </footer>
 </body>
 </html>

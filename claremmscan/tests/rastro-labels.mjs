@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { flattenLabels, internalCode, orderLabels, selectLabels, snapshotDifferences, templates } from '../v2/labels-domain.mjs';
-import { code128, qrCode } from '../v2/labels-symbols.mjs';
-import { labelScene, labelsPdf } from '../v2/labels-render.mjs';
-import { labelControlRows, labelsCsv, labelsXlsx } from '../v2/labels-export.mjs';
+import { flattenLabels, internalCode, orderLabels, selectLabels, snapshotDifferences, templates } from '../app/labels-domain.mjs';
+import { code128, qrCode } from '../app/labels-symbols.mjs';
+import { labelScene, labelsPdf } from '../app/labels-render.mjs';
+import { labelControlRows, labelsCsv, labelsXlsx } from '../app/labels-export.mjs';
 
 const require = createRequire(import.meta.url);
 globalThis.ClaremmInventorySearch = require('../inventory-search.js');

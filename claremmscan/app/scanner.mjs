@@ -1,3 +1,4 @@
+import { navigate } from './navigation.mjs';
 import { Button, ConfirmDialog, EmptyState, Icon, Input, PageHeader, Select, StatusBadge, Toast, h, replaceContents } from './components.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { dayKey } from './data.mjs';
@@ -278,7 +279,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         Object.assign(manualReading, { style: '', color: '', size: '' });
         manualPhoto = '';
         showManual = false;
-        location.hash = '#/revision';
+        navigate('#/revision');
       }, 'Lectura guardada para revisión.');
     } }, h('div', { class: 'scan-fields' }, readingFields.map(([key, label]) =>
       Input({ id: 'scan-manual-' + key, label, value: manualReading[key], onInput: value => { manualReading[key] = value; } }))),
@@ -295,7 +296,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       h('div', { class: 'scan-actions' },
         Button({ label: processing ? 'Procesando…' : 'Procesar fotos', kind: 'primary', disabled: processing || !available.length || !workflow.canCapture || !ownsSession, onClick: () => process(session.id) }),
         failures.length > 0 && Button({ label: 'Reintentar OCR', disabled: processing || !workflow.canCapture || !ownsSession, onClick: () => process(session.id, true) }),
-        Button({ label: 'Revisar lecturas', onClick: () => { filter.session = session?.id || ''; location.hash = '#/revision'; } })),
+        Button({ label: 'Revisar lecturas', onClick: () => { filter.session = session?.id || ''; navigate('#/revision'); } })),
       !photos.length && h('p', { class: 'scan-meta' }, 'Las fotografías se muestran en el orden de captura.'),
       h('ol', { class: 'scan-list' }, photos.slice(0, photoLimit).map(photo => h('li', { class: 'scan-list-row' },
         h('button', { type: 'button', class: 'scan-row-button', 'aria-pressed': String(photo.id === selectedPhoto),

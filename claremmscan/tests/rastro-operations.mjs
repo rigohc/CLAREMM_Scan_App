@@ -4,9 +4,9 @@ import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import './rastro-identities.mjs';
-import { batchRows, detectColumns, movementFilters, normalizeStockRows, stockRows, validateMapping } from '../v2/operations-domain.mjs';
-import { sazAdapter } from '../v2/integration-service.mjs';
-import { rowsCsv } from '../v2/sheet-export.mjs';
+import { batchRows, detectColumns, movementFilters, normalizeStockRows, stockRows, validateMapping } from '../app/operations-domain.mjs';
+import { sazAdapter } from '../app/integration-service.mjs';
+import { rowsCsv } from '../app/sheet-export.mjs';
 
 const require = createRequire(import.meta.url);
 globalThis.ClaremmSazReconcile = require('../saz-reconcile.js');

@@ -5,10 +5,21 @@
       "maxDuration": 60
     }
   },
+  "redirects": [
+    { "source": "/rastro", "destination": "/", "permanent": false }
+  ],
+  "headers": [
+    { "source": "/sw.js", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] },
+    { "source": "/v2/sw.js", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
+  ],
   "rewrites": [
-    {
-      "source": "/api/v1/:path*",
-      "destination": "/api/v1?__route=:path*"
-    }
+    { "source": "/api/v1/:path*", "destination": "/api/v1?__route=:path*" },
+    { "source": "/login", "destination": "/app/index.html" },
+    { "source": "/platform", "destination": "/app/index.html" },
+    { "source": "/app", "destination": "/app/index.html" },
+    { "source": "/app/:section(inicio|inventario|escaner|revision|etiquetas|movimientos|integraciones|reportes|configuracion|empresa|trabajos)/:path*", "destination": "/app/index.html" },
+    { "source": "/demo/:path*", "destination": "/app/index.html" },
+    { "source": "/v2", "destination": "/v2/index.html" },
+    { "source": "/v2/:section(inicio|inventario|escaner|revision|etiquetas|movimientos|integraciones|reportes|configuracion|empresa|trabajos|plataforma)/:path*", "destination": "/v2/index.html" }
   ]
 }

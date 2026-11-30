@@ -5,9 +5,9 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import './rastro-identities.mjs';
-import { loadContext, loadDashboard } from '../v2/data.mjs';
-import { rpcScanWriter } from '../v2/scan-workflow.mjs';
-import { createInventoryRepository, rpcCatalogWriter, supabaseInventorySource } from '../v2/inventory-repository.mjs';
+import { loadContext, loadDashboard } from '../app/data.mjs';
+import { rpcScanWriter } from '../app/scan-workflow.mjs';
+import { createInventoryRepository, rpcCatalogWriter, supabaseInventorySource } from '../app/inventory-repository.mjs';
 
 globalThis.window = globalThis;
 
@@ -47,7 +47,7 @@ async function user(name) {
   const { user } = await valid(service.auth.admin.createUser({ email, password, email_confirm: true }));
   const publicClient = client(publicKey);
   const { session } = await valid(publicClient.auth.signInWithPassword({ email, password }));
-  return { user, session, client: publicClient };
+  return { user, session, client: publicClient, password };
 }
 const operator = await user('operador');
 const viewer = await user('consulta');
@@ -181,7 +181,8 @@ if (process.env.RASTRO_TEST_SCAN_CLOUD === '1') {
     Object.assign(fixture, await operationsTests({ service, operator, viewer, outsider, valid, user, org, branch, product }));
   }
   if (process.env.RASTRO_CLOUD_BROWSER_FIXTURE) {
-    await writeFile(process.env.RASTRO_CLOUD_BROWSER_FIXTURE, JSON.stringify({ ...fixture, url: api.href, publishableKey: publicKey }),
+    const login = process.env.RASTRO_CUTOVER_LOGIN === '1' ? { email:operator.user.email,password:operator.password,id:operator.user.id } : undefined;
+    await writeFile(process.env.RASTRO_CLOUD_BROWSER_FIXTURE, JSON.stringify({ ...fixture, url: api.href, publishableKey: publicKey, login }),
       { mode: 0o600, flag: 'wx' });
   }
 }

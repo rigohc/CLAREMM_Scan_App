@@ -14,6 +14,19 @@ function stagingCapabilities(url) {
   return { organizations:[...new Set(organizations)], capabilities:['catalog','scan','labels','operations'].filter(value=>capabilities.includes(value)) };
 }
 
+function pilotCapabilities(url) {
+  let project;
+  try { project = new URL(url); } catch { return null; }
+  const organization = (process.env.RASTRO_PILOT_ORGANIZATION_ID || '').trim().toLowerCase();
+  if (project.protocol !== 'https:' || project.host !== process.env.RASTRO_PILOT_SUPABASE_HOST ||
+      project.pathname !== '/' || project.username || project.password || project.search || project.hash || !UUID.test(organization)) return null;
+  const ready = process.env.RASTRO_PILOT_SCHEMA_READY === '1';
+  const managed = ready && process.env.RASTRO_PILOT_ADOPTED === '1';
+  const requested = (process.env.RASTRO_PILOT_CAPABILITIES || '').split(',').map(value => value.trim());
+  const capabilities = ready ? ['catalog','normalized','scan','labels','operations'].filter(value => requested.includes(value)) : [];
+  return { organization, capabilities, managed, workerReady: managed && process.env.RASTRO_PILOT_WORKER_READY === '1' };
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'GET') {
@@ -27,6 +40,9 @@ module.exports = async function handler(req, res) {
   }
   const legacy = process.env.RASTRO_LEGACY_ORGANIZATION_ID || '';
   const staging = stagingCapabilities(url);
+  const pilot = process.env.RASTRO_ENVIRONMENT === 'pilot' ? pilotCapabilities(url) : undefined;
+  if (pilot === null) return res.status(503).json({ error: 'pilot_not_configured' });
   return res.status(200).json({ url, publishableKey,
-    ...(UUID.test(legacy) ? {rastroLegacyOrganization:legacy.toLowerCase()} : {}), ...(staging ? {staging} : {}) });
+    ...(UUID.test(legacy) ? {rastroLegacyOrganization:legacy.toLowerCase()} : {}), ...(staging ? {staging} : {}), ...(pilot ? {pilot} : {}) });
 };
+module.exports.pilotCapabilities = pilotCapabilities;

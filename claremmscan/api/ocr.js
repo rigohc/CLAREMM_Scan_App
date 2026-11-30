@@ -268,7 +268,19 @@ async function recognize(req, res) {
     });
   }
 
-  if (body.preserveTranscription === true || process.env.CLAREMM_OCR_REQUIRE_AUTH === '1' || process.env.RASTRO_SAAS_ENABLED === '1') {
+  if (process.env.RASTRO_ENVIRONMENT === 'pilot') {
+    const { pilotCapabilities } = require('./supabase-config');
+    const pilot = pilotCapabilities(process.env.SUPABASE_URL);
+    if (!pilot?.capabilities.includes('scan')) {
+      return send(res, 503, {error:'pilot_scan_unavailable',message:'El reconocimiento cloud está pendiente de habilitar en el piloto.'});
+    }
+    if (typeof body.organization !== 'string' || body.organization.toLowerCase() !== pilot.organization) {
+      return send(res, 403, {error:'pilot_organization_denied',message:'La empresa no tiene acceso al reconocimiento del piloto.'});
+    }
+  }
+
+  if (body.preserveTranscription === true || process.env.CLAREMM_OCR_REQUIRE_AUTH === '1' || process.env.RASTRO_SAAS_ENABLED === '1' ||
+      process.env.RASTRO_ENVIRONMENT === 'pilot') {
     const authorized = await authorizeVision(req, body);
     if (authorized !== 200) return send(res, authorized, {
       error: 'vision_admission_denied',

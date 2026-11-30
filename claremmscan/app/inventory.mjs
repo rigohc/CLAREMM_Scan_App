@@ -1,3 +1,4 @@
+import { navigate as navigateRoute } from './navigation.mjs';
 import { BranchSelector, Button, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, h, replaceContents } from './components.mjs';
 import { defaultFilters, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
 import { productHref } from './inventory-repository.mjs';
@@ -125,7 +126,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     document.getElementById(next === 'table' ? 'inventory-table-view' : 'inventory-card-view')?.focus({ preventScroll: true });
   }
 
-  function navigate(id) { location.hash = productHref(id); }
+  function navigate(id) { navigateRoute(productHref(id)); }
   function showQuick(id) {
     if (matchMedia('(width < 48rem)').matches) { navigate(id); return; }
     closeQuick();

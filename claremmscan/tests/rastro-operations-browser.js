@@ -64,10 +64,11 @@ module.exports = async function ({ entry, send, evaluate, go, click, until, fixt
     await click('#ops-confirm');
     await click('dialog[open] .button--primary');
     await until(() => contains('.operations-page','Recibo de inventario'),20_000);
-    const receiptRoute = await evaluate('location.hash');
+    const receiptRoute = await evaluate('location.pathname');
+    assert.match(receiptRoute, /^\/app\/movimientos\/recibo\//);
     await send('Page.reload');
     await until(() => contains('.operations-page','Recibo de inventario'),20_000);
-    assert.equal(await evaluate('location.hash'),receiptRoute);
+    assert.equal(await evaluate('location.pathname'),receiptRoute);
 
     await nav('integraciones/nuevo');
     await until(() => evaluate("Boolean(document.getElementById('ops-cutoff')) && !document.querySelector('.operations-progress')"));

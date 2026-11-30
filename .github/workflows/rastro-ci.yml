@@ -3,7 +3,7 @@ on:
   pull_request:
     paths: ['claremmscan/**', 'docs/**', '.github/workflows/rastro-*']
   push:
-    branches: ['feat/rastro-v2-shell']
+    branches: ['main', 'feat/rastro-v2-shell']
     paths: ['claremmscan/**', '.github/workflows/rastro-*']
   workflow_dispatch:
     inputs:
@@ -35,11 +35,12 @@ jobs:
       - name: Syntax, lint and domain contracts
         run: |
           git ls-files -z 'claremmscan/*.js' 'claremmscan/*.mjs' | xargs -0 -n1 node --check
-          npx --yes oxlint@1.28.0 claremmscan/v2 claremmscan/api claremmscan/scripts --ignore-pattern vendor
-          for file in inventory-search branch-upload-core corridas-core saz-reconcile saz-prep-excel relational-stock-cutover api-catalog api-corridas rastro-ocr rastro-rc-config; do
+          npx --yes oxlint@1.28.0 claremmscan/app claremmscan/api claremmscan/scripts --ignore-pattern vendor
+          for file in inventory-search branch-upload-core corridas-core saz-reconcile saz-prep-excel api-catalog api-corridas rastro-ocr rastro-rc-config; do
             node "claremmscan/tests/$file.js"
           done
           node claremmscan/tests/rastro-inventory.mjs
+          node claremmscan/tests/rastro-cutover.mjs
           node claremmscan/scripts/rastro-stage-migrations.mjs
       - name: Locked runtime and dependency audit
         run: |
@@ -101,12 +102,13 @@ jobs:
       - name: PWA and prior phase regression
         run: |
           mkdir -p entregables/rastro-ci
-          RASTRO_TEST_SCAN=1 RASTRO_TEST_SCAN_CLOUD=1 RASTRO_TEST_LABELS=1 RASTRO_TEST_OPERATIONS=1 RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" node claremmscan/tests/rastro-supabase-http.mjs
+          RASTRO_CUTOVER_LOGIN=1 RASTRO_TEST_SCAN=1 RASTRO_TEST_SCAN_CLOUD=1 RASTRO_TEST_LABELS=1 RASTRO_TEST_OPERATIONS=1 RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" node claremmscan/tests/rastro-supabase-http.mjs
           node claremmscan/tests/rastro-operations.mjs entregables/rastro-ci
           node claremmscan/tests/rastro-labels.mjs entregables/rastro-ci
           command -v pdftoppm >/dev/null || (sudo apt-get update && sudo apt-get install -y poppler-utils)
           pdftoppm -png -r 576 -f 1 -l 1 -singlefile entregables/rastro-ci/rastro-etiquetas-prueba.pdf entregables/rastro-ci/rastro-decoder-prueba
           RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" RASTRO_TEST_LABELS=1 RASTRO_TEST_OPERATIONS=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci
+          RASTRO_CUTOVER_ACCEPTANCE=1 RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" node claremmscan/tests/rastro-v2.js entregables/rastro-ci/cutover
       - name: Optional capacity benchmark
         if: inputs.capacity == true
         run: RASTRO_SAAS_SCALE=1 RASTRO_SAAS_METRICS=entregables/rastro-ci/mediciones.json node claremmscan/tests/rastro-saas-http.mjs

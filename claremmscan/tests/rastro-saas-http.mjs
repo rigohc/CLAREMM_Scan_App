@@ -4,8 +4,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import agentApi from '../api/v1.js';
-import { loadContext } from '../v2/data.mjs';
-import { selectTenant } from '../v2/tenant-service.mjs';
+import { loadContext } from '../app/data.mjs';
+import { selectTenant } from '../app/tenant-service.mjs';
 
 const env=Object.fromEntries((await readFile(process.env.RASTRO_SUPABASE_STATUS_FILE,'utf8')).split('\n')
   .filter(line=>/^[A-Z0-9_]+=/.test(line)).map(line=>[line.slice(0,line.indexOf('=')),line.slice(line.indexOf('=')+1).replace(/^"|"$/g,'')]));
