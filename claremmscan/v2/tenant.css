@@ -1,0 +1,26 @@
+/* Hallmark · macrostructure: administración por secciones · tone: directo · theme: Rastro */
+.tenant-page { display:grid; gap:var(--space-md); min-width:0; }
+.tenant-panel { display:grid; gap:var(--space-sm); padding:var(--space-lg); min-width:0; }
+.tenant-panel :is(h2,p) { margin:0; overflow-wrap:anywhere; }
+.tenant-panel h2 { font-size:var(--text-xl); }
+.tenant-fields,.tenant-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap:var(--space-sm); }
+.tenant-fields .field { min-width:0; }
+.tenant-panel .field-control { max-inline-size:100%; min-inline-size:0; }
+.tenant-form { display:grid; gap:var(--space-sm); justify-items:start; }
+.tenant-form .tenant-fields { width:100%; }
+.tenant-panel .button { justify-self:start; max-inline-size:100%; white-space:nowrap; }
+.tenant-list { list-style:none; display:grid; gap:var(--space-xs); padding:0; margin:0; }
+.tenant-list li { display:grid; gap:var(--space-xs); justify-items:start; padding:var(--space-sm); border:var(--border) solid var(--color-edge); border-radius:var(--radius-control); min-width:0; overflow-wrap:anywhere; }
+.tenant-list .tenant-list { width:100%; }
+.tenant-actions { display:flex; flex-wrap:wrap; gap:var(--space-xs); align-items:center; }
+.tenant-list small,.tenant-muted { color:var(--color-muted); }
+.tenant-stats { margin:0; }
+.tenant-stats div,.tenant-invitation { background:var(--color-raised); border-radius:var(--radius-control); padding:var(--space-sm); }
+.tenant-stats dd { margin:var(--space-2xs) 0 0; color:var(--color-ink); font-weight:750; }
+.tenant-message { margin:0; padding:var(--space-sm); border-radius:var(--radius-control); background:var(--color-info-soft); color:var(--color-info); }
+.tenant-error { background:var(--color-error-soft); color:var(--color-error); }
+.tenant-invitation { display:grid; gap:var(--space-sm); overflow-wrap:anywhere; }
+.tenant-panel summary { cursor:pointer; color:var(--color-forest); font-weight:650; }
+.tenant-panel details[open] { width:100%; }
+.tenant-panel details[open] > :not(summary) { margin-block-start:var(--space-sm); }
+@media (max-width:480px) { .tenant-panel { padding:var(--space-sm); } }

@@ -40,7 +40,7 @@ export function placeText(location) {
     .flatMap(([key, label]) => locationField(location, key) ? [label + ' ' + locationField(location, key)] : []).join(' · ');
 }
 
-export function flattenLabels(lines, facts, tracked = new Map()) {
+export function flattenLabels(lines, facts, tracked = new Map(), currency) {
   const sequence = new Map();
   for (const row of lines) {
     const key = row.session + '/' + row.sequence;
@@ -61,6 +61,7 @@ export function flattenLabels(lines, facts, tracked = new Map()) {
       && corrida.valid && assigned.length <= 1 && [.5, 1].includes(step) && numer >= corrida.inicial && numer <= corrida.final
       && ((numer - corrida.inicial) * 2) % (step * 2) === 0);
     return { ...line, ...unit, boxOrdinal: line.ordinal, unitOrdinal: unit.ordinal, ordinal: line.ordinal, snapshot: {
+      ...(currency ? {currency} : {}),
       product: line.product, style: product?.estilo || line.style, color: product?.color || line.color, brand: product?.marca || '', size: line.size,
       price: product?.precio ?? null, run: product?.corrida || '', barcode: product?.codigo_barras || '', sku: product?.sku || '',
     }, state: current?.state || 'available', valid, code: current?.code || '', batch: current?.latest_batch,
@@ -113,8 +114,8 @@ export function orderLabels(rows, mode = 'physical') {
 
 export const internalCode = value => /^R\d{9,12}$/.test(String(value || '').trim().toUpperCase())
   ? String(value).trim().toUpperCase() : '';
-export const displayPrice = value => Number(value) > 0
-  ? new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(value) : '';
+export const displayPrice = (value,currency='MXN') => Number(value) > 0
+  ? new Intl.NumberFormat('es-MX', { style: 'currency', currency }).format(value) : '';
 
 export function snapshotDifferences(saved, live) {
   if (!live) return ['Ficha inactiva o fuera de alcance'];

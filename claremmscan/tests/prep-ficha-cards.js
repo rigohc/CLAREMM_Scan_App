@@ -63,11 +63,15 @@ async function run() {
     });
     await send('Page.enable');
     await send('Runtime.enable');
+    await send('Network.enable');
+    await send('Network.setBlockedURLs', { urls: ['https://cdn.jsdelivr.net/*'] });
     await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 1400, deviceScaleFactor: 2, mobile: true });
     await send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
     await pause(1200);
     const result = await send('Runtime.evaluate', {
       expression: `(async()=>{
+        for(let i=0;i<80&&!window.ClaremmStore;i++)await new Promise(resolve=>setTimeout(resolve,25));
+        if(!window.ClaremmStore)throw new Error('La PWA no terminó de inicializarse.');
         window.claremmCloud={
           listSazPrepGaps:async()=>({rows:[{ficha_id:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',estilo:'MI4425',color:'NEGRO',marca:'MIRLO',proveedor:'MIRLO',corrida:'22-26',linea:'DAMA',precio:0,imagen:'',qtyBySize:{'23.0':1},pares:1,sin_precio:true,sin_imagen:true}],skipKeys:[]}),
           searchRelationalInventory:async()=>[],

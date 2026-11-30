@@ -1,5 +1,7 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
+
 const MAX_IMAGE_CHARACTERS = 3_500_000;
 const IMAGE_DATA_URL = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=\r\n]+$/;
 
@@ -241,7 +243,7 @@ async function authorizeVision(req, body) {
   } catch { return 503; }
 }
 
-module.exports = async function handler(req, res) {
+async function recognize(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return send(res, 405, { error: 'method_not_allowed', message: 'Usa una solicitud POST.' });
@@ -266,7 +268,7 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  if (body.preserveTranscription === true || process.env.CLAREMM_OCR_REQUIRE_AUTH === '1') {
+  if (body.preserveTranscription === true || process.env.CLAREMM_OCR_REQUIRE_AUTH === '1' || process.env.RASTRO_SAAS_ENABLED === '1') {
     const authorized = await authorizeVision(req, body);
     if (authorized !== 200) return send(res, authorized, {
       error: 'vision_admission_denied',
@@ -313,5 +315,18 @@ module.exports = async function handler(req, res) {
     });
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+module.exports = async function handler(req, res) {
+  const id = randomUUID();
+  const started = Date.now();
+  res.setHeader('X-Request-Id', id);
+  res.setHeader('Cache-Control', 'no-store');
+  try { return await recognize(req,res); }
+  finally {
+    if (process.env.RASTRO_DIAGNOSTICS === '1') {
+      process.stdout.write(JSON.stringify({event:'ocr.response',id,status:res.statusCode,ms:Date.now()-started})+'\n');
+    }
   }
 };

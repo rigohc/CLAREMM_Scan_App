@@ -60,7 +60,7 @@ function layoutLabel(template, item) {
     top += logoFitHeight + 1;
   }
   for (const field of fields) {
-    const text = clean(field === 'price' ? displayPrice(data.price) || 'Sin precio'
+    const text = clean(field === 'price' ? displayPrice(data.price,data.currency) || 'Sin precio'
       : field === 'branch' ? data.branchName
         : data[field]);
     const line = field === 'style' ? text : LABEL_FIELDS[field] + ' ' + (text || '—');

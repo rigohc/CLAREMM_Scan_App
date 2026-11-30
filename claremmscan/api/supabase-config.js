@@ -11,5 +11,7 @@ module.exports = async function handler(req, res) {
   if (!url || !publishableKey) {
     return res.status(503).json({ error: 'supabase_not_configured' });
   }
-  return res.status(200).json({ url, publishableKey });
+  const legacy = process.env.RASTRO_LEGACY_ORGANIZATION_ID || '';
+  return res.status(200).json({ url, publishableKey,
+    ...(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(legacy) ? {rastroLegacyOrganization:legacy.toLowerCase()} : {}) });
 };

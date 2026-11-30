@@ -15,6 +15,7 @@ import { demoLabelSource, labelSource } from './labels-repository.mjs';
 import { createScannerView } from './scanner.mjs';
 import { createOperationsView } from './operations.mjs';
 import { operationsService } from './operations-service.mjs';
+import { createTenantView, tenantChooser } from './tenant.mjs';
 
 const routes = [
   { key: 'inicio', label: 'Inicio', icon: 'home', group: 'Operación' },
@@ -29,6 +30,8 @@ const routes = [
 ];
 const emptyContext = { user: null, organization: null, role: null, branches: [], canOperate: false };
 function routeFromHash() {
+  if (location.hash==='#/plataforma') return {key:'plataforma',label:'Plataforma',icon:'settings'};
+  if (location.hash==='#/trabajos') return {key:'trabajos',label:'Trabajos',icon:'report'};
   const operation = location.hash.match(/^#\/(movimientos|integraciones)\/(carga|lotes|nuevo|cortes|recibo|corte)(?:\/([a-f0-9-]{36}))?$/i);
   if (operation) {
     const [, key, action, batchId] = operation;
@@ -68,6 +71,10 @@ let labelPilot = false;
 let labelsView;
 let operationsPilot = false;
 let operationsView;
+let tenantView;
+let tenantPilot = false;
+let legacyOrganization;
+let authStorageKey;
 const operationsRoutes = ['movimientos', 'integraciones', 'reportes'];
 let requestedOrganization;
 let activeSession;
@@ -120,7 +127,8 @@ function repositoryFor(view) {
     const traceSource = scanCloud && client && view.context.canOperate && !view.context.offline && !view.demo
       ? scanCloudSource(client, view.context) : null;
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
-      writer: !view.demo && !view.context.offline && catalogWrites ? rpcCatalogWriter(client) : null,
+      writer: !view.demo && !view.context.offline && catalogWrites &&
+        (!view.context.managed || ['admin','editor'].includes(view.context.role)) ? rpcCatalogWriter(client) : null,
       onChange: () => {
         catalogChannel?.postMessage({ organization: view.context.organization.id });
         invalidateDashboard();
@@ -143,22 +151,21 @@ function startScanner(view) {
         catalogChannel?.postMessage({ organization: context.organization.id });
         invalidateDashboard();
       };
-      const enabled = scanWrites && !context.offline && !view.demo && context.canOperate;
+      const enabled = scanWrites && (!context.managed || scanCloud) && !context.offline && !view.demo && context.canOperate;
       const cloud = enabled && scanCloud ? createScanCloud({
         store, source: scanCloudSource(client, context), context, isOnline, onReceipt: invalidateStock,
       }) : null;
       const workflow = scanWorkflow({ store, context, isOnline, cloud, lookup: repository.captureLookup,
         recognition: recognitionService({ remote: !view.demo && !context.offline, isOnline,
           authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token }),
-        allowConfirmation: !view.demo && context.canOperate && (scanWrites || context.offlineScanWrites === true),
+        allowConfirmation: !view.demo && context.canOperate && (context.managed ? scanCloud || context.offlineScanCloud
+          : scanWrites || context.offlineScanWrites === true),
         writer: cloud?.commit || (enabled ? rpcScanWriter(client) : null),
         onReceipt: invalidateStock,
       });
       cloud?.start();
       scanView = createScannerView({ workflow, context, isOnline, onOrganization: id => {
-        if (!activeSession || !isOnline() || id === context.organization.id) return;
-        requestedOrganization = id;
-        void useSession(activeSession, { verify: true, suspend: true });
+        if (isOnline()) chooseOrganization(id);
       } });
       void scanView.refresh();
       void scanView.reconnect();
@@ -233,7 +240,7 @@ async function refreshDashboard({ force = false, notify = false } = {}) {
       cache.set(key, { at: Date.now(), data: dashboard });
       if (cache.size > 12) cache.delete(cache.keys().next().value);
     }
-    state.set({ dashboard, loading: false, pending: pendingCaptures(view.context.user.id) });
+    state.set({ dashboard, loading: false, pending: view.context.managed ? null : pendingCaptures(view.context.user.id) });
     if (notify && !dashboard.errors.length) Toast({ message: 'Lectura actualizada.' });
   } catch {
     if (request.signal.aborted) return;
@@ -297,10 +304,27 @@ function account() {
     content: h('div', { class: 'account-details' },
       view.context.user && h('p', {}, view.context.user.email || 'Usuario autenticado'),
       view.context.organization && h('p', {}, view.context.organization.name),
+      view.context.tenantPilot && view.online && tenantChooser(view.context,chooseOrganization,'account-tenant-picker'),
       SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo })),
     actions: view.demo ? [Button({ label: 'Salir de demo', onClick: handlers.exitDemo })]
       : [Button({ label: 'Abrir sesión', href: '../#cloudCard', trailing: 'arrow' })],
   });
+}
+
+function chooseOrganization(id) {
+  if (!activeSession || !state.get().online || id===state.get().context.selection) return;
+  requestedOrganization=id;
+  if (tenantPilot) {
+    try { sessionStorage.setItem('rastro-selected-company:'+activeSession.user.id,id); } catch { /* Storage is optional. */ }
+    cacheVerifiedScope(null);
+  }
+  void useSession(activeSession,{verify:true,suspend:true});
+}
+
+function tenantScreen(view,mode) {
+  tenantView ||= createTenantView({client,context:view.context,onSelect:chooseOrganization,
+    refresh:()=>{if(activeSession) void useSession(activeSession,{verify:true});}});
+  return tenantView.mount(view,mode);
 }
 
 const handlers = {
@@ -347,10 +371,21 @@ function configuration(view) {
 }
 
 function screen(view) {
+  if (view.context.tenantPilot && view.context.user && client &&
+    ['configuracion','plataforma','trabajos'].includes(view.route.key)) return tenantScreen(view,view.route.key);
+  if (['plataforma','trabajos'].includes(view.route.key)) return h('div',{class:'module-page'},
+    PageHeader({title:view.route.label}),EmptyState({title:'Inicia sesión en el piloto SaaS'}));
+  if (view.context.tenantPilot && view.context.user && !view.context.organization && client) return tenantScreen(view,'configuracion');
+  if (view.context.scoped && view.route.key==='inventario' && client) return tenantScreen(view,'scoped');
+  if (view.context.scoped && view.route.key!=='inicio') return h('div',{class:'module-page'},PageHeader({title:view.route.label}),
+    EmptyState({title:'Consulta por sucursal',description:'Esta membresía usa el inventario acotado y los reportes de su sucursal.',
+      actions:[Button({label:'Abrir inventario',href:'#/inventario'}),Button({label:'Ver trabajos',href:'#/trabajos'})]}));
   if (view.route.key === 'inicio') return Dashboard({ state: view, context: view.context, handlers });
   if (view.route.key === 'inventario') return inventoryScreen(view);
   if (['escaner', 'revision'].includes(view.route.key)) return scannerScreen(view);
   if (view.route.key === 'etiquetas') return labelsScreen(view);
+  if (view.context.managed && view.route.key==='integraciones' && !view.context.features?.saz) return h('div',{class:'module-page'},
+    PageHeader({title:'Integraciones'}),EmptyState({title:'SAZ está desactivado para esta empresa',actions:[Button({label:'Ver configuración',href:'#/configuracion'})]}));
   if (view.context.operationsPilot && operationsRoutes.includes(view.route.key)) {
     operationsView ||= createOperationsView({ context: view.context, onBranch: setBranch, service: operationsService(client, view.context, {
       isOnline: () => state.get().online && state.get().context === view.context,
@@ -363,6 +398,8 @@ function screen(view) {
     }) });
     return operationsView.mount(view);
   }
+  if (view.context.managed && operationsRoutes.includes(view.route.key)) return h('div',{class:'module-page'},PageHeader({title:view.route.label}),
+    EmptyState({title:'Operaciones del piloto',actions:[Button({label:'Trabajos',href:'#/trabajos'})]}));
   const body = view.route.key === 'configuracion' ? configuration(view)
     : view.route.key === 'movimientos' ? [Movements({ state: view, handlers }), moduleBridge(view.route, view.context)]
       : moduleBridge(view.route, view.context);
@@ -411,7 +448,7 @@ window.addEventListener('offline', () => {
 });
 window.addEventListener('storage', () => {
   const { context, demo: inDemo } = state.get();
-  if (!inDemo && context.user) state.set({ pending: pendingCaptures(context.user.id) });
+  if (!inDemo && context.user && !context.managed) state.set({ pending: pendingCaptures(context.user.id) });
 });
 
 function clearSessionViews(userId, error = '') {
@@ -422,6 +459,8 @@ function clearSessionViews(userId, error = '') {
   labelsView = null;
   operationsView?.close();
   operationsView = null;
+  tenantView?.close();
+  tenantView = null;
   scanView = null;
   scanError = '';
   scanLoading = null;
@@ -438,11 +477,12 @@ function clearSessionViews(userId, error = '') {
 const verifiedScopeKey = 'rastro-verified-scan-scope-v1';
 function cacheVerifiedScope(context) {
   try {
-    if (!context) localStorage.removeItem(verifiedScopeKey);
+    if (!context?.organization) localStorage.removeItem(verifiedScopeKey);
     else {
       const { user, organization, branches, role, canOperate } = context;
-      localStorage.setItem(verifiedScopeKey, JSON.stringify({ checkedAt: Date.now(),
+      localStorage.setItem(verifiedScopeKey, JSON.stringify({ checkedAt: Date.now(), authStorageKey,
         context: { user: { id: user.id, email: user.email }, organization, branches, role, canOperate, offline: true,
+          managed:context.managed, scoped:context.scoped, tenantPilot:context.tenantPilot,
           offlineScanCloud: scanCloud, offlineScanWrites: scanWrites && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) } }));
     }
   } catch { /* The app can continue without a reload fallback. */ }
@@ -450,6 +490,11 @@ function cacheVerifiedScope(context) {
 function offlineScope() {
   try {
     const saved = JSON.parse(localStorage.getItem(verifiedScopeKey));
+    if (saved?.context?.tenantPilot) {
+      const session=JSON.parse(localStorage.getItem(saved.authStorageKey)||'null');
+      if (!saved.authStorageKey || session?.user?.id!==saved.context.user.id || Number(session?.expires_at)*1000<=Date.now()
+        || !Number.isFinite(Number(session?.expires_at)) || Date.now()-saved.checkedAt>=3_600_000) return null;
+    }
     if (saved?.context?.user?.id && Date.now() - saved.checkedAt < 86_400_000) return saved.context;
   } catch { /* A previously verified scope is required. */ }
   return null;
@@ -457,7 +502,10 @@ function offlineScope() {
 
 const scopeKey = context => JSON.stringify([
   context.user?.id, context.user?.email, context.organization?.id, context.organization?.name,
-  context.role, !!context.offline, context.organizations?.map(({ id, name }) => [id, name]), context.branches.map(({ id, code, name }) => [id, code, name]),
+  context.role, !!context.offline,context.selection,context.managed,context.scoped,context.platform,context.mayCreate,
+  context.features,
+  context.organization?.currency,context.organization?.timezone,context.suspended,
+  context.organizations?.map(({ id, name, active, role, scoped }) => [id,name,active,role,scoped]), context.branches.map(({id,code,name})=>[id,code,name]),
 ]);
 
 async function useSession(session, { verify = false, suspend = false } = {}) {
@@ -468,28 +516,32 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
   if (sameUser && !verify) {
     if (!userId) {
       cacheVerifiedScope(null);
-      if (state.get().context.organization) clearSessionViews(null);
+      if (state.get().context.user) clearSessionViews(null);
       else if (state.get().loading) state.set({ loading: false });
     }
     return;
   }
   sessionRequest?.abort();
-  if (previousUserId && !sameUser) requestedOrganization = null;
+  if (previousUserId && !sameUser) { requestedOrganization = null; cacheVerifiedScope(null); }
   if (!sameUser || suspend) clearSessionViews(userId);
   if (!userId) { cacheVerifiedScope(null); requestedOrganization = null; return; }
   lastScopeCheck = Date.now();
   const request = new AbortController();
   sessionRequest = request;
   try {
-    const verified = await loadContext(client, session, request.signal, requestedOrganization);
+    if (tenantPilot && !requestedOrganization) {
+      try { requestedOrganization=sessionStorage.getItem('rastro-selected-company:'+userId); } catch { /* Storage is optional. */ }
+    }
+    const verified = await loadContext(client, session, request.signal, requestedOrganization,{tenantPilot,legacyOrganization});
     const context = { ...verified, scanCloud: scanCloud && verified.canOperate, labelPilot: labelPilot && verified.canOperate, operationsPilot };
     if (request.signal.aborted) return;
-    requestedOrganization = context.organization.id;
+    requestedOrganization = context.selection || context.organization?.id || null;
     cacheVerifiedScope(context);
     const current = state.get().context;
     if (scopeKey(current) === scopeKey(context)) return;
-    if (current.organization) clearSessionViews(userId);
-    state.set({ context, branch: rememberedBranch(context), pending: pendingCaptures(userId), loading: false });
+    if (current.user) clearSessionViews(userId);
+    state.set({ context, branch: context.organization ? rememberedBranch(context) : ALL_BRANCHES,
+      pending: context.managed ? null : pendingCaptures(userId), loading: false });
     if (scanWrites && context.canOperate) startScanner(state.get());
     await refreshDashboard();
   } catch {
@@ -520,7 +572,8 @@ async function initialize() {
   }
   initializing = true;
   try {
-    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, labelPilot, operationsPilot } = await connect());
+    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, labelPilot, operationsPilot,
+      tenantPilot,legacyOrganization,authStorageKey } = await connect());
     client.auth.onAuthStateChange((event, session) => {
       const version = ++authEventVersion;
       if (!session) { void useSession(session); return; }

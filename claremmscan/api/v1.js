@@ -220,13 +220,24 @@ function restClient(session) {
 }
 
 async function loadOrg(db) {
-  if (orgCache.value && Date.now() - orgCache.at < 60_000) return orgCache.value;
-  const organizations = await db.allRows('organizations?select=id,name');
-  const organization = organizations.find(row => core.normalize(row.name) === ORG_NAME) || organizations[0];
-  if (!organization) throw fail(500, 'org_missing', 'No se encontró la organización CLAREMM.');
+  const configured = (process.env.CLAREMM_AGENT_ORGANIZATION_ID || '').trim().toLowerCase();
+  const saas = process.env.RASTRO_SAAS_ENABLED === '1';
+  if (configured && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(configured) ||
+      !configured && saas) {
+    throw fail(503, 'org_not_configured', 'Configura el UUID de la empresa del agente histórico.');
+  }
+  if (saas && await db.rest('rpc/rastro_legacy_writable', {method:'POST',body:{p_org:configured}}) !== true) {
+    throw fail(503, 'managed_org', 'El agente histórico requiere una empresa fuera del piloto SaaS.');
+  }
+  if (orgCache.value && orgCache.organizationConfig === configured && Date.now() - orgCache.at < 60_000) return orgCache.value;
+  const organizations = await db.allRows('organizations?select=id,name' + (configured ? '&id=eq.' + configured : ''));
+  const approved = organizations.filter(row => configured ? row.id === configured : core.normalize(row.name) === ORG_NAME);
+  if (approved.length !== 1) throw fail(503, 'org_missing', 'El agente requiere una empresa histórica identificada de forma inequívoca.');
+  const [organization] = approved;
   const branches = await db.allRows(`branches?select=id,code,name,active&organization_id=eq.${organization.id}`);
   orgCache.value = { organization, branches: branches.filter(row => row.active !== false) };
   orgCache.at = Date.now();
+  orgCache.organizationConfig = configured;
   return orgCache.value;
 }
 

@@ -1,3 +1,5 @@
+import { selectTenant, tenantRpc } from './tenant-service.mjs';
+
 const TZ = 'America/Mexico_City';
 const PAGE = 1000;
 const MAX_PAGES = 50;
@@ -179,18 +181,31 @@ export async function connect() {
   const catalogWrites = settings.rastroCatalogWrites === true && isolated;
   const normalizedKeys = isolated && (catalogWrites || settings.rastroInventoryKeys === true);
   return { client, catalogWrites, normalizedKeys, scanWrites: isolated && settings.rastroScanWrites === true,
+    tenantPilot: isolated && settings.rastroTenantPilot === true, legacyOrganization: settings.rastroLegacyOrganization,
+    authStorageKey: 'sb-' + new URL(settings.url).hostname.split('.')[0] + '-auth-token',
     operationsPilot: isolated && settings.rastroOperationsPilot === true,
     scanCloud: isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true,
     labelPilot: isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true && settings.rastroLabelPilot === true };
 }
 
-export async function loadContext(client, session, signal, organizationId) {
+export async function loadContext(client, session, signal, organizationId, { tenantPilot = false, legacyOrganization } = {}) {
   const user = session?.user;
   if (!user) return null;
+  if (tenantPilot) {
+    const account = await tenantRpc(client,'rastro_tenant_context',{},signal);
+    const organizations = account.organizations || [];
+    const selected = selectTenant(organizations,organizationId,legacyOrganization);
+    const organization = selected?.active ? {id:selected.id,name:selected.name,currency:selected.currency,timezone:selected.timezone} : null;
+    return { user, organization, organizations, tenantPilot, platform:account.platform, mayCreate:account.mayCreate,
+      managed:!!selected?.managed, scoped:!!selected?.scoped, suspended:!!selected && !selected.active,
+      features:{bulk:selected?.bulk,saz:selected?.saz},
+      selection:selected?.id || null, role:selected?.role, branches:organization ? selected.branches : [],
+      canOperate:!!organization && !selected.scoped && ['admin','editor','operator'].includes(selected.role) };
+  }
   const memberships = await rows(withSignal(client.from('organization_members')
     .select('role,is_default,organizations(id,name)').eq('user_id', user.id), signal));
   const known = memberships.filter(item => item.organizations?.id);
-  const membership = known.find(item => item.organizations.id === organizationId) || known.find(item => item.organizations.name.trim().toUpperCase() === 'CLAREMM')
+  const membership = known.find(item => item.organizations.id === organizationId) || known.find(item => item.organizations.id === legacyOrganization)
     || known.find(item => item.is_default) || known[0];
   if (!membership) throw new Error('La cuenta no tiene una empresa asignada.');
   const organization = membership.organizations;
@@ -211,24 +226,25 @@ export async function loadDashboard(client, context, branchId, days, signal) {
   const movementQuery = columns => client.from('inventory_movements_relational').select(columns)
     .eq('organization_id', organization).in('branch_id', branchIds);
   const reads = {
-    stock: branchIds.length ? paged(() => client.from('inventory_levels')
+    stock: context.managed ? tenantRpc(client,'rastro_tenant_summary',{p_org:organization,p_branch:branchId === ALL_BRANCHES ? null : branchId},signal)
+      : branchIds.length ? paged(() => client.from('inventory_levels')
       .select('quantity,branch_id,product_variants!inner(id,size,products!inner(estilo,color,marca,organization_id,activo))')
       .in('branch_id', branchIds).gt('quantity', 0)
       .eq('product_variants.products.organization_id', organization).eq('product_variants.products.activo', true)
       .order('branch_id').order('variant_id'), signal).then(levels => aggregateStock(levels, branches)) : aggregateStock([], branches),
-    reviews: paged(() => client.from('products').select('id,descripcion').eq('organization_id', organization)
+    reviews: context.scoped ? null : paged(() => client.from('products').select('id,descripcion').eq('organization_id', organization)
       .eq('activo', true).like('descripcion', '%CLAREMM_REVIEW:%').order('id'), signal)
       .then(result => countPendingReviews(result, selected?.code)),
-    saz: selected && selected.code !== 'JUAREZ' ? null : (async () => {
+    saz: context.managed || selected && selected.code !== 'JUAREZ' ? null : (async () => {
       const { count, error } = await withSignal(client.from('products').select('id', { count: 'exact', head: true })
         .eq('organization_id', organization).eq('activo', true).in('estado', ['PENDIENTE EN SAZ', 'PRECARGADO SIN STOCK']), signal);
       if (error || count == null) throw new Error('No se pudo contar la revisión SAZ.');
       return count;
     })(),
-    activity: branchIds.length ? paged(() => movementQuery('id,created_at').like('reason', 'Captura scanner%')
+    activity: branchIds.length && !context.scoped ? paged(() => movementQuery('id,created_at').like('reason', 'Captura scanner%')
       .gte('created_at', firstDay + 'T00:00:00-06:00').order('id'), signal)
       .then(result => captureSeries(result, days, now)) : captureSeries([], days, now),
-    recent: branchIds.length ? rows(withSignal(movementQuery('id,branch_id,operation,created_at,quantity,previous_quantity,new_quantity,reason,product_variants(size,products(id,estilo,color))')
+    recent: branchIds.length && !context.scoped ? rows(withSignal(movementQuery('id,branch_id,operation,created_at,quantity,previous_quantity,new_quantity,reason,product_variants(size,products(id,estilo,color))')
       .order('created_at', { ascending: false }).order('id').limit(12), signal))
       .then(result => result.map(row => ({ ...row, branch: branchCodes.get(row.branch_id) }))) : [],
   };

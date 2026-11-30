@@ -179,7 +179,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
         h('p', { class: 'inventory-card-context' }, [row.color, row.linea, row.corrida].filter(Boolean).join(' · ')),
         h('div', { class: 'inventory-card-footer' },
           stockIndicator(row, true),
-          h('span', {}, formatPrice(row.precio)),
+          h('span', {}, formatPrice(row.precio,context.organization?.currency)),
           ProductIntegrationStatus({ product: row })))));
   }
   function table(rows) {
@@ -199,7 +199,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       { label: 'Estilo', format: row => primaryAction(row) }, { label: 'Color', key: 'color' },
       { label: 'Marca', key: 'marca' }, { label: 'Corrida de ficha', format: row => row.corrida || '—' },
       { label: 'Pares', numeric: true, format: stockIndicator },
-      { label: 'Precio', numeric: true, format: row => formatPrice(row.precio) },
+      { label: 'Precio', numeric: true, format: row => formatPrice(row.precio,context.organization?.currency) },
       { label: 'Estado SAZ', format: row => ProductIntegrationStatus({ product: row }) },
     ] }));
   }

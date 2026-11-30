@@ -1,7 +1,9 @@
 import { PAGE_SIZE } from './operations-domain.mjs';
+import { awaitJob, jobService } from './tenant-service.mjs';
 
 export function operationsService(client, context, { storage = globalThis.localStorage, onChange = () => {}, isOnline = () => true } = {}) {
   const org = context.organization.id;
+  const queue = context.managed ? jobService(client,org) : null;
   const key = 'rastro-operations-v1:' + JSON.stringify([org, context.user.id]);
   const activeBranch = branch => context.branches.some(item => item.id === branch);
   const scope = (branch, any = true) => {
@@ -38,8 +40,10 @@ export function operationsService(client, context, { storage = globalThis.localS
     const job = pending();
     if (!job) return null;
     writeBranch(job.branch);
-    confirming = call(job.action, job.branch, { p_id: job.id,
-      [job.action === 'review' ? 'p_note' : 'p_reason']: job.note }, signal).then(receipt => {
+    const transport = queue && job.action === 'commit'
+      ? queue.enqueue(job.jobId,job.branch,'commit',{batch:job.id,reason:job.note},signal).then(state=>awaitJob(queue,state,signal))
+      : call(job.action, job.branch, { p_id: job.id, [job.action === 'review' ? 'p_note' : 'p_reason']: job.note }, signal);
+    confirming = transport.then(receipt => {
       if (job.action === 'commit' && (receipt?.batch !== job.id || receipt?.branch !== job.branch)) {
         throw Error('El servidor no devolvió un recibo válido. Vuelve a recuperar la operación.');
       }
@@ -47,7 +51,7 @@ export function operationsService(client, context, { storage = globalThis.localS
       if (job.action === 'commit') onChange(receipt);
       return receipt;
     }).catch(error => {
-      if (/^(22|23|40|42501)/.test(error.code || '') && pending()?.id === job.id) save(':confirmation', null);
+      if ((error.terminalJob || /^(22|23|40|42501)/.test(error.code || '')) && pending()?.id === job.id) save(':confirmation', null);
       throw error;
     }).finally(() => { confirming = null; });
     return confirming;
@@ -59,7 +63,7 @@ export function operationsService(client, context, { storage = globalThis.localS
     if (job && (job.id !== id || job.branch !== branch || job.note !== note || job.action !== action)) {
       throw Error('Recupera la confirmación pendiente antes de registrar otra.');
     }
-    if (!job) save(':confirmation', { action, branch, id, note });
+    if (!job) save(':confirmation', { action, branch, id, note, jobId: queue && action === 'commit' ? crypto.randomUUID() : null });
     return recover(signal);
   }
 
@@ -72,7 +76,14 @@ export function operationsService(client, context, { storage = globalThis.localS
       const old = read(':preview');
       const id = old?.fingerprint === fingerprint ? old.id : crypto.randomUUID();
       save(':preview', { fingerprint, id, branch });
-      const batch = await call('prepare', branch, { p_id: id, p_meta: meta, p_rows: rows }, signal);
+      let batch;
+      try {
+        batch = queue ? await awaitJob(queue,await queue.enqueue(id,branch,'prepare',{meta,rows},signal),signal)
+          : await call('prepare', branch, { p_id: id, p_meta: meta, p_rows: rows }, signal);
+      } catch (error) {
+        if (error.terminalJob && read(':preview')?.id===id) save(':preview',null);
+        throw error;
+      }
       if (batch?.id !== id || batch?.branch_id !== branch) throw Error('No se recibió una vista previa válida.');
       if (read(':preview')?.id === id) save(':preview', null);
       return batch;

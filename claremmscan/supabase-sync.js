@@ -1865,7 +1865,8 @@
   }
 
   async function visionScope() {
-    const context = branchStockContext || inventoryContext;
+    if (!client || !user) return null;
+    const context = await loadInventoryContext();
     const branch = context?.branches?.find(item => item.code === 'JUAREZ') || context?.branches?.[0];
     if (!client || !context?.organization?.id || !branch?.id) return null;
     const { data } = await client.auth.getSession();

@@ -4,11 +4,15 @@ import {
 import { buildSizeMatrix, colorKey, EDIT_FIELDS, integrationStatus, productColors, productPresentation } from './inventory-domain.mjs';
 import { productHref } from './inventory-repository.mjs';
 
-const money = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
+const money = new Map();
 const integer = new Intl.NumberFormat('es-MX');
 const time = new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Mexico_City' });
 const operation = { add: 'Entrada', set: 'Conteo', adjustment: 'Ajuste', sale: 'Venta', transfer_in: 'Entrada por traslado', transfer_out: 'Salida por traslado', initial_import: 'Carga inicial' };
-export const formatPrice = value => value == null || value === '' ? '—' : money.format(value);
+export function formatPrice(value,currency='MXN') {
+  if (value==null || value==='') return '—';
+  if (!money.has(currency)) money.set(currency,new Intl.NumberFormat('es-MX',{style:'currency',currency}));
+  return money.get(currency).format(value);
+}
 export const formatPairs = value => integer.format(value);
 export const runLabel = run => run ? run.inicial.toFixed(1) + '–' + run.final.toFixed(1) : 'Sin corrida';
 const tabs = [
@@ -58,7 +62,7 @@ function ProductPhoto({ product, path, repository, signal, className = '' }) {
   return element;
 }
 
-export function ProductSummary({ presentation, repository, signal, quick }) {
+export function ProductSummary({ presentation, repository, signal, quick, currency }) {
   const { product, price, priceConflict, run } = presentation;
   const desc = description(product);
   return h('section', { class: 'product-summary' },
@@ -68,7 +72,7 @@ export function ProductSummary({ presentation, repository, signal, quick }) {
       h(quick ? 'h3' : 'h1', {}, product.estilo),
       h('p', { class: 'product-description' }, desc || [product.linea, product.sublinea].filter(Boolean).join(' · ')),
       ProductIntegrationStatus({ product })),
-    h('div', { class: 'product-price' }, h('span', {}, 'Precio de la corrida'), h('strong', {}, formatPrice(price)),
+    h('div', { class: 'product-price' }, h('span', {}, 'Precio de la corrida'), h('strong', {}, formatPrice(price,currency)),
       h('small', {}, priceConflict ? 'Precios distintos en las fichas de origen' : runLabel(run))));
 }
 
@@ -122,9 +126,9 @@ const editScopes = {
   price: 'Estilo y corrida', image: 'Estilo y color', style: 'Estilo maestro', fields: 'Ficha física de origen',
 };
 
-function changePreview(intent) {
+function changePreview(intent,currency) {
   const labels = { ...EDIT_FIELDS, precio: 'Precio', imagen: 'Imagen', estilo: 'Estilo' };
-  const display = (field, value) => field === 'precio' ? formatPrice(value) : value || '—';
+  const display = (field, value) => field === 'precio' ? formatPrice(value,currency) : value || '—';
   return h('div', { class: 'product-change-list' }, intent.records.map(record => h('section', {},
     h('h3', {}, [record.estilo, record.color, record.corrida].filter(Boolean).join(' · ')),
     h('small', {}, 'ID de ficha ' + record.id),
@@ -137,7 +141,7 @@ function changePreview(intent) {
     })) }))));
 }
 
-export function ProductEditor({ kind, presentation, repository, detail, onSaved }) {
+export function ProductEditor({ kind, presentation, repository, detail, onSaved, currency }) {
   const product = presentation.product;
   const blank = Object.fromEntries(Object.keys(EDIT_FIELDS).map(key => [key, product[key] || '']));
   let value = kind === 'fields' ? blank : kind === 'price' ? String(presentation.price ?? '') : kind === 'style' ? product.estilo : null;
@@ -150,7 +154,7 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved 
     : kind === 'image'
       ? h('label', { class: 'product-file' }, 'Selecciona una fotografía PNG',
         h('input', { type: 'file', accept: 'image/png', onchange: event => { value = event.target.files[0]; pending = null; } }))
-      : Input({ id: 'edit-value', label: kind === 'price' ? 'Precio en pesos' : 'Nuevo estilo', value,
+      : Input({ id: 'edit-value', label: kind === 'price' ? 'Precio · '+(currency || 'MXN') : 'Nuevo estilo', value,
         onInput: next => { value = next; pending = null; } });
   const review = Button({ label: 'Revisar alcance', kind: 'primary', onClick: () => {
     try {
@@ -162,7 +166,7 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved 
         description: editScopes[intent.kind] + ' · ' + intent.records.length +
           (intent.records.length === 1 ? ' ficha en el alcance.' : ' fichas en el alcance.') +
           (intent.overwrite ? ' Se reemplazará el valor existente.' : ''),
-        content: changePreview(intent), confirmLabel: 'Guardar cambio', onConfirm: async () => {
+        content: changePreview(intent,currency), confirmLabel: 'Guardar cambio', onConfirm: async () => {
           review.disabled = true;
           message.textContent = 'Guardando y esperando confirmación…';
           try {
@@ -291,7 +295,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
       try {
         const editableDetail = kind === 'fields' ? detail : await repository.editScope(detail, paintSignal);
         if (paintSignal.aborted) return;
-        ProductEditor({ kind, presentation, repository, detail: editableDetail, onSaved: () => {
+        ProductEditor({ kind, presentation, repository, detail: editableDetail, currency:context.organization?.currency, onSaved: () => {
           notifyChange?.();
           read();
         } });
@@ -323,7 +327,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
       h('div', { class: 'product-breadcrumb' }, Button(quick ? { label: 'Abrir ficha completa', href: productHref(id), trailing: 'arrow' }
         : { label: 'Volver al inventario', href: '#/inventario', kind: 'quiet', icon: 'box' }),
       !repository.editable && StatusBadge({ label: 'Solo consulta', tone: 'neutral', dot: false })),
-      ProductSummary({ presentation, repository, signal: paintSignal, quick }),
+      ProductSummary({ presentation, repository, signal: paintSignal, quick, currency:context.organization?.currency }),
       detail.complete === false && h('div', { class: 'inventory-pages' },
         h('span', {}, 'Fichas físicas · Página ' + (page + 1) + '. Los saldos corresponden a esta página.'),
         h('div', {},

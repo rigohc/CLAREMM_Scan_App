@@ -88,7 +88,7 @@ export function labelSource(client, context, repository, options = {}) {
       ]);
       const visible = lines.filter(line => line.branch === branch);
       const facts = await repository.labelFacts(visible.map(line => line.product), signal);
-      return flattenLabels(visible, facts, new Map(tracked.map(unit => [unit.id, unit])));
+      return flattenLabels(visible, facts, new Map(tracked.map(unit => [unit.id, unit])),context.organization.currency);
     },
     templates: (branch, signal) => pages(() => table('templates').eq('branch_id', branch).order('id'), signal),
     batches: (branch, session, signal) => pages(() => table('batches').eq('branch_id', branch).eq('session_id', session)

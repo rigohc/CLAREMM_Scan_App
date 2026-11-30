@@ -243,16 +243,17 @@ export function createOperationsView({ service, context, onBranch }) {
   function fileDialog() {
     const cut = isCut();
     const chosen = activeBranch();
-    const blocked = !cut && chosen?.code === 'JUAREZ';
+    const blocked = !cut && (chosen?.code === 'JUAREZ' || context.managed && !context.features?.bulk);
     const ready = chosen && !blocked && fileRead && (cut ? cutoff : validateMapping(fileRead.headers, mapping));
     return h('section', { class: 'panel operations-panel' },
       h('div', { class: 'operations-fields' }, branchField(true),
         cut ? Input({ id: 'ops-cutoff', label: 'Fecha y hora del corte', type: 'datetime-local', value: cutoff,
           disabled: busy, onInput: value => { cutoff = value; element.querySelector('#ops-prepare').disabled = !value || !fileRead || !mayWrite(); } })
           : Select({ id: 'ops-mode', label: 'Modo de carga', current: mode, disabled: busy,
-            values: options([['sum', 'Agregar cantidades'], ['set', 'Establecer saldo objetivo']]),
+            values: options(context.managed ? [['sum','Agregar cantidades']] : [['sum','Agregar cantidades'],['set','Establecer saldo objetivo']]),
             onChange: value => { mode = value; render(); } })),
-      blocked && h('p', { class: 'operations-message' }, 'JUÁREZ admite capturas individuales autorizadas. Usa el Escáner para esas entradas.'),
+      blocked && h('p', { class: 'operations-message' }, chosen?.code==='JUAREZ'
+        ? 'JUÁREZ admite capturas individuales autorizadas. Usa el Escáner para esas entradas.' : 'La empresa tiene deshabilitada la carga masiva.'),
       !cut && h('p', { class: 'operations-muted' }, mode === 'sum'
         ? 'Cada cantidad se suma al saldo oficial de su talla.'
         : 'Cada cantidad reemplaza el saldo de esa talla. Un cero explícito establece saldo cero. Las tallas ausentes conservan su saldo.'),

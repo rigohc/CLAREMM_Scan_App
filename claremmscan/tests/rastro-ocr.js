@@ -10,7 +10,7 @@ const scope = { organization: '4cba2b7b-b8d1-48ec-8ed3-22dbceef356a', branch: '7
 const authorization = 'Bearer fixture.valid.token.example';
 
 async function request(body, headers = {}) {
-  const response = { setHeader() {}, status(value) { this.code = value; return this; }, json(data) { this.data = data; } };
+  const response = { headers:{},setHeader(name,value) { this.headers[name]=value; }, status(value) { this.code = value; return this; }, json(data) { this.data = data; } };
   await ocr({ method: 'POST', body, headers }, response);
   return response;
 }
@@ -59,6 +59,13 @@ async function run() {
   const legacyAuthenticated = await request({ image, ...scope }, { authorization });
   assert.equal(legacyAuthenticated.code, 200);
   assert.equal(legacyAuthenticated.data.labels[0].style, 'RI380');
+  delete process.env.CLAREMM_OCR_REQUIRE_AUTH;
+  process.env.RASTRO_SAAS_ENABLED='1';
+  const saasDenied=await request({image});
+  assert.equal(saasDenied.code,401);
+  assert.match(saasDenied.headers['X-Request-Id'],/^[a-f0-9-]{36}$/);
+  assert.equal(saasDenied.headers['Cache-Control'],'no-store');
+  assert.equal((await request({image,organization:'no-válida',branch:scope.branch},{authorization})).code,400);
   console.log('OCR · contratos anterior y literal, Gemini, OpenAI, conteo de intentos y validación, con proveedores simulados.');
 }
 

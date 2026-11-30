@@ -373,7 +373,7 @@ export function createLabelsView({ source, context }) {
   function unitInfo(item) {
     return item && h('div', { class: 'label-unit-info' },
       h('h3', {}, item.snapshot.style + ' · ' + item.snapshot.size),
-      h('p', {}, [item.snapshot.color, item.snapshot.brand, displayPrice(item.snapshot.price)].filter(Boolean).join(' · ')),
+      h('p', {}, [item.snapshot.color, item.snapshot.brand, displayPrice(item.snapshot.price,item.snapshot.currency)].filter(Boolean).join(' · ')),
       h('p', { class: 'label-muted' }, [placeText(item.location) || 'Ubicación sin registrar', date(item.capturedAt) || 'Fecha sin registrar'].join(' · ')),
       item.placedAt && h('p', { class: 'label-muted' }, 'Última colocación · ' + date(item.placedAt)),
       item.changed && h('p', { class: 'label-advice' }, 'La ficha cambió desde la captura. El lote utilizará el catálogo vigente.'),
