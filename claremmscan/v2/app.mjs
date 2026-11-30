@@ -13,6 +13,8 @@ import { createScanCloud, scanCloudSource } from './scan-cloud.mjs';
 import { createLabelsView } from './labels.mjs';
 import { demoLabelSource, labelSource } from './labels-repository.mjs';
 import { createScannerView } from './scanner.mjs';
+import { createOperationsView } from './operations.mjs';
+import { operationsService } from './operations-service.mjs';
 
 const routes = [
   { key: 'inicio', label: 'Inicio', icon: 'home', group: 'Operación' },
@@ -27,6 +29,18 @@ const routes = [
 ];
 const emptyContext = { user: null, organization: null, role: null, branches: [], canOperate: false };
 function routeFromHash() {
+  const operation = location.hash.match(/^#\/(movimientos|integraciones)\/(carga|lotes|nuevo|cortes|recibo|corte)(?:\/([a-f0-9-]{36}))?$/i);
+  if (operation) {
+    const [, key, action, batchId] = operation;
+    const pages = key === 'movimientos' ? { carga: 'create', lotes: 'imports', recibo: 'batch' }
+      : { nuevo: 'create', cortes: 'cuts', corte: 'batch' };
+    if (pages[action] && (pages[action] === 'batch') === Boolean(batchId)) {
+      return { ...routes.find(route => route.key === key), operationPage: pages[action], batchId };
+    }
+  }
+  if (location.hash === '#/reportes/saz') return { ...routes.find(route => route.key === 'reportes'), report: 'saz' };
+  const session = location.hash.match(/^#\/escaner\/sesion\/([a-f0-9-]{36})$/i);
+  if (session) return { ...routes.find(route => route.key === 'escaner'), sessionId: session[1] };
   const revision = location.hash.match(/^#\/revision\/(?:(movimiento)\/)?([a-z0-9-]{1,80})$/i);
   if (revision) return { ...routes.find(route => route.key === 'revision'),
     ...(revision[1] ? { movementId: revision[2] } : { captureId: revision[2] }) };
@@ -52,6 +66,9 @@ let scanWrites = false;
 let scanCloud = false;
 let labelPilot = false;
 let labelsView;
+let operationsPilot = false;
+let operationsView;
+const operationsRoutes = ['movimientos', 'integraciones', 'reportes'];
 let requestedOrganization;
 let activeSession;
 let sessionRequest;
@@ -184,7 +201,7 @@ function labelsScreen(view) {
 
 function conditions() {
   const view = state.get();
-  return view.route.key === 'inicio' || view.route.key === 'movimientos';
+  return view.route.key === 'inicio' || view.route.key === 'movimientos' && !view.context.operationsPilot;
 }
 
 async function refreshDashboard({ force = false, notify = false } = {}) {
@@ -334,6 +351,18 @@ function screen(view) {
   if (view.route.key === 'inventario') return inventoryScreen(view);
   if (['escaner', 'revision'].includes(view.route.key)) return scannerScreen(view);
   if (view.route.key === 'etiquetas') return labelsScreen(view);
+  if (view.context.operationsPilot && operationsRoutes.includes(view.route.key)) {
+    operationsView ||= createOperationsView({ context: view.context, onBranch: setBranch, service: operationsService(client, view.context, {
+      isOnline: () => state.get().online && state.get().context === view.context,
+      onChange: () => {
+        inventoryRepository?.invalidate();
+        inventoryView?.refresh();
+        invalidateDashboard();
+        catalogChannel?.postMessage({ organization: view.context.organization.id });
+      },
+    }) });
+    return operationsView.mount(view);
+  }
   const body = view.route.key === 'configuracion' ? configuration(view)
     : view.route.key === 'movimientos' ? [Movements({ state: view, handlers }), moduleBridge(view.route, view.context)]
       : moduleBridge(view.route, view.context);
@@ -356,9 +385,11 @@ window.addEventListener('hashchange', () => {
   const route = routeFromHash();
   const previous = state.get().route;
   if (route.key === previous.key && route.productId === previous.productId &&
-    route.captureId === previous.captureId && route.movementId === previous.movementId) return;
+    route.captureId === previous.captureId && route.movementId === previous.movementId && route.sessionId === previous.sessionId &&
+    route.operationPage === previous.operationPage && route.batchId === previous.batchId && route.report === previous.report) return;
   if (route.key !== 'inventario') inventoryView?.leave();
   if (route.key !== 'etiquetas') labelsView?.leave();
+  if (!operationsRoutes.includes(route.key)) operationsView?.leave();
   if (route.key !== previous.key) scanView?.leave();
   state.set({ route });
   window.scrollTo({ top: 0 });
@@ -389,6 +420,8 @@ function clearSessionViews(userId, error = '') {
   scanView?.close();
   labelsView?.close();
   labelsView = null;
+  operationsView?.close();
+  operationsView = null;
   scanView = null;
   scanError = '';
   scanLoading = null;
@@ -449,7 +482,7 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
   sessionRequest = request;
   try {
     const verified = await loadContext(client, session, request.signal, requestedOrganization);
-    const context = { ...verified, scanCloud: scanCloud && verified.canOperate, labelPilot: labelPilot && verified.canOperate };
+    const context = { ...verified, scanCloud: scanCloud && verified.canOperate, labelPilot: labelPilot && verified.canOperate, operationsPilot };
     if (request.signal.aborted) return;
     requestedOrganization = context.organization.id;
     cacheVerifiedScope(context);
@@ -487,7 +520,7 @@ async function initialize() {
   }
   initializing = true;
   try {
-    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, labelPilot } = await connect());
+    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, labelPilot, operationsPilot } = await connect());
     client.auth.onAuthStateChange((event, session) => {
       const version = ++authEventVersion;
       if (!session) { void useSession(session); return; }

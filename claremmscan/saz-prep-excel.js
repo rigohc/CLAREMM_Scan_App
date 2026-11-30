@@ -211,6 +211,13 @@
     return sheetRow;
   }
 
+  function canPrepareNewFicha(products, registeredIds, canonical) {
+    return !products.some(product => /^(PENDIENTE EN SAZ|PRECARGADO SIN STOCK)$/i.test(String(product.estado || ''))
+      || !/PENDIENTE DE SAZ/i.test(String(product.estado || '')) && (registeredIds.has(product.id)
+        || product.source_system === 'saz_precargado' || /CARGADO EN SAZ|REGISTRADO EN SAZ|PRECARGADO EN SAZ/i.test(String(product.estado || ''))))
+      && (!String(canonical?.imagen || '').trim() || !(Number(canonical?.precio) > 0));
+  }
+
   function toInventoryRows(rows, date) {
     const note = todayNote(date);
     const fichas = collapseFichaRows(rows, 'sum');
@@ -510,6 +517,7 @@
     pairsFromSizes,
     todayNote,
     toInventoryRow,
+    canPrepareNewFicha,
     toInventoryRows,
     toResumenRows,
     mergeGapRows,

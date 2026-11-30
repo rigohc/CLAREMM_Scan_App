@@ -490,15 +490,10 @@
 
   async function readRows(file) {
     const extension = file.name.split('.').pop()?.toLowerCase();
-    if (extension === 'json' || file.type === 'application/json') {
-      const data = JSON.parse(await file.text()), rows = Array.isArray(data) ? data : data.rows || data.items || data.records;
-      if (!Array.isArray(rows)) throw new Error('El JSON debe contener una lista de filas.');
-      return rows;
-    }
-    if (!window.XLSX) throw new Error('No está disponible el lector de Excel/CSV. Comprueba tu conexión.');
-    const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' }), sheet = workbook.Sheets[workbook.SheetNames[0]];
-    if (!sheet) throw new Error('El archivo no contiene una hoja legible.');
-    return XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
+    const reader = window.ClaremmWorkbookReader;
+    if (extension === 'json' || file.type === 'application/json') return reader.jsonRows(await file.text());
+    const workbook = reader.readExcel(await file.arrayBuffer(), window.XLSX);
+    return reader.sheetRows(workbook, window.XLSX, undefined, { raw: false });
   }
 
   function consolidate(rows) {

@@ -1,3 +1,4 @@
+import { rowsCsv } from './sheet-export.mjs';
 import { labelStates } from './labels-domain.mjs';
 import { labelsPdf } from './labels-render.mjs';
 
@@ -16,14 +17,7 @@ export function labelControlRows(items) {
   })];
 }
 
-export function labelsCsv(items) {
-  const escape = value => {
-    let text = String(value ?? '');
-    if (typeof value !== 'number' && /^[\s\uFEFF]*[=+\-@]/.test(text)) text = "'" + text;
-    return '"' + text.replaceAll('"', '""') + '"';
-  };
-  return new Blob(['\uFEFF', labelControlRows(items).map(row => row.map(escape).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
-}
+export function labelsCsv(items) { return rowsCsv(labelControlRows(items)); }
 
 // eslint-disable-next-line no-control-regex -- Strip XML 1.0 forbidden control characters.
 const xmlEsc = value => String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')

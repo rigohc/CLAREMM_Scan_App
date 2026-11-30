@@ -1577,14 +1577,12 @@
     const skipKeys = [];
     for (const [key, group] of groups) {
       const canonical = pickCanonicalProduct(group.products);
-      const inSaz = group.products.some(product => !/PENDIENTE DE SAZ/i.test(String(product.estado || ''))
-        && (registeredIds.has(product.id) || product.source_system === 'saz_precargado' || /CARGADO EN SAZ|REGISTRADO EN SAZ|PRECARGADO EN SAZ/i.test(String(product.estado || ''))));
       const sinImagen = !String(canonical?.imagen || '').trim();
       const sinPrecio = !(Number(canonical?.precio) > 0);
       const pares = Object.values(group.qtyBySize).reduce((sum, quantity) => sum + Math.trunc(Number(quantity) || 0), 0);
       // Use the audit workbook for these fichas. This export uses full branch
       // stock and could duplicate pairs already in SAZ.
-      if (group.products.some(isSazStockAuditPending) || inSaz || (!sinImagen && !sinPrecio)) {
+      if (!prep.canPrepareNewFicha(group.products, registeredIds, canonical)) {
         skipKeys.push(key);
         continue;
       }

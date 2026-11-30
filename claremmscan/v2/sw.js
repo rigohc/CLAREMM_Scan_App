@@ -1,4 +1,4 @@
-const CACHE = 'rastro-v2-shell-5';
+const CACHE = 'rastro-v2-shell-6';
 const BASE = self.registration.scope;
 const entry = new URL('./', BASE).href;
 const assets = [
@@ -8,7 +8,9 @@ const assets = [
   './scanner.css', './scanner.mjs', './scan-domain.mjs', './scan-store.mjs', './scan-workflow.mjs', './scan-cloud.mjs', './recognition.mjs',
   './labels.mjs', './labels.css', './labels-domain.mjs', './labels-symbols.mjs', './labels-render.mjs',
   './labels-export.mjs', './labels-repository.mjs', './labels-worker.mjs',
-  '../inventory-search.js?v=54', '../saz-prep-excel.js?v=54',
+  './operations.mjs', './operations.css', './operations-domain.mjs', './operations-service.mjs', './operations-files.mjs',
+  './operations-worker.js', './integration-service.mjs', './sheet-export.mjs', '../lib/workbook-reader.js',
+  '../saz-reconcile.js?v=50-estados-saz', '../inventory-search.js?v=54', '../saz-prep-excel.js?v=56',
   '../lib/corridas-core.js?v=53',
 ].map(path => new URL(path, BASE).href);
 const staticAssets = new Set(assets);

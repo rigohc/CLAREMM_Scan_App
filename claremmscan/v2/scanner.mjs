@@ -592,7 +592,14 @@ export function createScannerView({ workflow, context, isOnline, onOrganization 
   };
   workflow.changes.addEventListener('change', changed);
   return {
-    mount(next) { view = next; void followTrace(next); render(); return element; },
+    mount(next) {
+      if (next.route.sessionId && next.route.sessionId !== view?.route.sessionId) {
+        selectedSession = next.route.sessionId;
+        selectedPhoto = null;
+        photoLimit = 24;
+      }
+      view = next; void followTrace(next); render(); return element;
+    },
     refresh,
     async reconnect() {
       try { await workflow.synchronize(); }
