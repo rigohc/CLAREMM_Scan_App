@@ -58,6 +58,33 @@
 .scan-row-button small { color: var(--color-muted); grid-column: 1 / -1; }
 .scan-row-button:hover, .scan-row-button[aria-pressed="true"] { background: var(--color-forest-soft); border-color: var(--color-forest); }
 .scan-list-row > .button { margin-inline-start: var(--space-sm); }
+.scan-photo-card { position: relative; width: 100%; min-width: 0; }
+.scan-photo-card .scan-row-button .badge { justify-self: start; }
+.scan-photo-card--removable .scan-row-button {
+  grid-template-columns: minmax(0, 1fr);
+  padding-inline-end: calc(var(--control-height) + var(--space-2xs));
+}
+.scan-photo-remove { position: absolute; inset-block-start: var(--space-2xs); inset-inline-end: var(--space-2xs); }
+.scan-photo-remove .button:hover { background: var(--color-error-soft); color: var(--color-error); }
+.scan-review-queues { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+.scan-review-queues .button { padding-inline: var(--space-xs); scroll-margin-block-start: 5rem; }
+.scan-review-queues .button[aria-pressed="true"] { color: var(--color-forest); background: var(--color-forest-soft); border-color: var(--color-forest); }
+.scan-review-controls { align-items: start; }
+.scan-review-more { max-width: 100%; }
+.scan-review-more[open] { flex-basis: 100%; }
+.scan-review-more summary {
+  display: inline-flex; align-items: center; gap: var(--space-2xs); min-height: var(--control-height);
+  padding-inline: var(--space-xs); color: var(--color-forest); font-size: var(--text-sm); font-weight: 650; cursor: pointer;
+}
+.scan-review-more summary::-webkit-details-marker { display: none; }
+.scan-review-more[open] summary svg { transform: rotate(180deg); }
+.scan-review-more[open] .scan-review-options {
+  display: grid; padding: var(--space-2xs); border: var(--border) solid var(--color-edge); border-radius: var(--radius-control);
+}
+.scan-review-options .button {
+  justify-content: flex-start; width: 100%; border-color: transparent; background: transparent; text-align: start; white-space: normal;
+}
+.scan-review-options .button:hover { background: var(--color-canvas); }
 .scan-filter-toggle { display: none; }
 .scan-filter-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-sm); }
 .scan-detail { scroll-margin-block-start: 5rem; }

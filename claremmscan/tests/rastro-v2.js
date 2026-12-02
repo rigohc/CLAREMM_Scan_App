@@ -674,7 +674,21 @@ async function run() {
       await ready('Centro de revisión');
       await until(() => evaluate("document.querySelector('#scan-review-style')?.value === '000034'"));
     }
+    await evaluate("location.hash='#/escaner'");
+    await ready('Escáner');
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Captura manual').click()");
+    await evaluate("{const field=document.getElementById('scan-manual-style');field.value='OTRA123';field.dispatchEvent(new Event('input'));}");
+    await click('.scan-camera form button[type=submit]');
+    await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'OTRA123'"));
+    await evaluate("[...document.querySelectorAll('.scan-review-list .scan-row-button')].find(b=>b.textContent.includes('000034')).click()");
     await click('.scan-detail form button[type=submit]');
+    await until(() => evaluate("!document.querySelector('.scan-review-list').textContent.includes('000034') && document.querySelector('#scan-review-style')?.value==='OTRA123'"));
+    assert.ok(await evaluate("!document.querySelector('.scan-review-more').open && document.querySelector('#scan-review-primary').textContent==='Validar lectura'"));
+    await click('#scan-review-more-toggle');
+    assert.ok(await evaluate("document.querySelector('.scan-review-more').open"));
+    await click('#scan-review-primary');
+    await until(() => evaluate("document.querySelector('.scan-validation-status')?.textContent.includes('Datos incompletos') && document.querySelector('#scan-review-style').value==='OTRA123'"));
+    await click('#scan-queue-ready');
     await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Lista para confirmar')"));
     assert.ok(await evaluate(`document.querySelector('.scan-detail a[href^="/app/inventario/"]') !== null`));
     for (const width of [320, 375, 414, 768, 1440]) {
@@ -759,14 +773,28 @@ async function run() {
     await ready('Centro de revisión');
     await until(() => evaluate("document.querySelector('#scan-review-style')?.value === '000034'"));
     await click('.scan-detail form button[type=submit]');
+    await until(() => evaluate("document.querySelector('#scan-queue-ready')?.textContent.includes('(1)') && !document.querySelector('.scan-review-list .scan-row-button')"));
+    assert.equal(await evaluate('window.fixture.receipts.length'), 0);
+    await click('#scan-queue-ready');
     await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Confirmar pares' && !b.disabled)"));
+    await evaluate(`{
+      const input = document.querySelector('#scan-review-price');
+      const previous = input.value;
+      input.value = '10'; input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (document.querySelector('#scan-review-primary').textContent !== 'Validar lectura') throw Error('La edición requiere validar de nuevo.');
+      input.value = previous; input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
     await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
     await until(() => evaluate("document.querySelector('.scan-feedback')?.textContent.includes('Sin conexión')"));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Confirmar pares').click()");
     await click('dialog .button--primary');
+    await until(() => evaluate("!document.querySelector('.scan-review-list .scan-row-button') && !document.querySelector('#scan-queue-history').disabled"));
+    await click('#scan-queue-history');
     await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Pendiente de sincronización')"));
     assert.equal(await evaluate('window.fixture.receipts.length'), 0);
     await send('Page.reload');
+    await until(() => evaluate("document.querySelector('#scan-queue-history')"));
+    await click('#scan-queue-history');
     await until(() => evaluate("document.querySelector('.scan-list')?.textContent.includes('Pendiente de sincronización')"));
     assert.equal(await evaluate('window.fixture.receipts.length'), 0);
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
@@ -805,10 +833,14 @@ async function run() {
     await evaluate("{const run=document.getElementById('scan-review-run');run.value='run-eu';run.dispatchEvent(new Event('change'))}");
     assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('36.0 · 38.0 · 40.0')"));
     await click('.scan-detail form button[type=submit]');
+    await until(() => evaluate("document.querySelector('#scan-queue-ready')?.textContent.includes('(1)')"));
+    await click('#scan-queue-ready');
     await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Confirmar piezas' && !b.disabled)"));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Confirmar piezas').click()");
     await click('dialog .button--primary');
-    await until(() => evaluate("window.fixture.lastIntent?.productType==='ropa' && document.querySelector('.scan-detail').textContent.includes('Confirmada')"));
+    await until(() => evaluate("window.fixture.lastIntent?.productType==='ropa' && !document.querySelector('.scan-review-list .scan-row-button')"));
+    await click('#scan-queue-history');
+    await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Confirmada')"));
     assert.deepEqual(await evaluate("[window.fixture.lastIntent.size, window.fixture.lastIntent.quantity, window.fixture.lastIntent.run]"), ['40.0',1,'run-eu']);
     console.log(JSON.stringify({ scannerClothing: 'talla exacta, corrida elegida y confirmación en piezas desde el navegador' }));
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
@@ -841,7 +873,14 @@ async function run() {
       window.fixture.uploadPhoto();
     })()`);
     await until(() => evaluate("document.querySelector('.scan-history').textContent.includes('1 foto')"));
-    const askToRemovePhoto = () => evaluate("[...document.querySelectorAll('.scan-history button')].find(b=>b.textContent==='Eliminar foto').click()");
+    assert.ok(await evaluate(`(()=>{
+      const card = document.querySelector('.scan-photo-card').getBoundingClientRect();
+      const button = document.querySelector('button[aria-label="Eliminar foto 1"]');
+      const target = button.getBoundingClientRect();
+      return button.querySelector('svg') && target.width >= 44 && target.height >= 44 &&
+        target.right <= card.right && target.top >= card.top && card.right - target.right <= 8 && target.top - card.top <= 8;
+    })()`));
+    const askToRemovePhoto = () => click('.scan-photo-card button[aria-label="Eliminar foto 1"]');
     await askToRemovePhoto();
     await click('dialog[open] .overlay-actions .button--secondary');
     assert.equal(await evaluate("document.querySelectorAll('.scan-history .scan-row-button').length"), 1);
@@ -930,6 +969,8 @@ async function run() {
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Publicar propuesta en el catálogo').click()");
     await until(() => evaluate("document.querySelector('dialog[open] .button--primary')"));
     await click('dialog[open] .button--primary');
+    await until(() => evaluate("document.querySelector('#scan-queue-ready')?.textContent.includes('(1)')"));
+    await click('#scan-queue-ready');
     await until(() => evaluate("document.querySelector('#scan-review-run')?.value==='master-ropa-eu'"));
     assert.deepEqual(await readDraft(), beforeActivation);
     assert.equal(await evaluate('window.fixture.receipts.length'),0);
