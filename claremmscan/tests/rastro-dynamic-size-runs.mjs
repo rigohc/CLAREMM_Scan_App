@@ -20,6 +20,8 @@ assert.deepEqual([label.style,label.color,label.material,label.brand,label.brand
   label.size,label.price,label.currency,label.productType,label.barcode,label.run],
 ['LIBETY','GRIS','TEXTIL','','CMI','OCMI','40.0','1999.00','MXN','ropa','0000569764009','']);
 assert.equal(label.provenance.productType.source, 'inferred');
+assert.equal(interpretedLabel({ ...raw, productType: 'calzado' }, transcript, []).productType, 'ropa');
+assert.equal(interpretedLabel({ ...raw, productType: 'calzado', labelText: '' }, transcript + '\nCALZADO', []).productType, 'calzado');
 assert.equal(label.barcodeWarning, 'valid');
 assert.equal(barcodeStatus('0000569764008', 'ean_13'), 'invalid');
 const decodedLabel = interpretedLabel(raw, transcript, [{ rawValue: '0000569764008', format: 'ean_13' }]);

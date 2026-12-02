@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 
+const MAX_LABELS = 40;
 const MAX_IMAGE_CHARACTERS = 3_500_000;
 const IMAGE_DATA_URL = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=\r\n]+$/;
 
@@ -11,7 +12,6 @@ const outputSchema = {
   properties: {
     labels: {
       type: 'array',
-      maxItems: 40,
       items: {
         type: 'object',
         additionalProperties: false,
@@ -57,7 +57,7 @@ Usa la posición de los campos en cada etiqueta para separarlos. Busca texto en 
 - Conserva la talla impresa. Puede ser numérica, media talla, alfabética, UNITALLA o compuesta (32x30). No conviertas sistemas de talla.
 - Conserva el precio impreso y el código de barras como texto, incluidos sus ceros. No reconstruyas dígitos ilegibles ni deduzcas precios a partir de una talla.
 - productType puede ser calzado, ropa, accesorios, otros o vacío si es incierto. line solo si está visible o es inequívoca.
-- Devuelve una entrada por etiqueta física visible, incluso si se repiten todos los campos. quantity es 1. Incluye las etiquetas parciales y una transcripción en raw_text.
+- Devuelve hasta 40 entradas, una por etiqueta física visible, incluso si se repiten todos los campos. quantity es 1. Incluye las etiquetas parciales y una transcripción en raw_text.
 - Para cada etiqueta devuelve labelText literal, barcode, unresolved, productType y runHint solo si la corrida está impresa. Incluye la confianza global y fieldConfidence de 0 a 1 para cada campo. Los campos ausentes van vacíos con confianza 0.`;
 
 const confidenceFields = ['style', 'color', 'size', 'material', 'brand', 'barcode', 'price', 'productType'];
@@ -132,7 +132,7 @@ function parseStructuredText(text) {
   if (!Array.isArray(result.labels) || typeof result.raw_text !== 'string') {
     throw Object.assign(new Error('invalid_response'), { publicCode: 'invalid_response', publicMessage: 'La visión devolvió datos incompletos.' });
   }
-  return result;
+  return { ...result, labels: result.labels.slice(0, MAX_LABELS) };
 }
 
 function providerFailure(provider, status, response) {

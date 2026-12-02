@@ -23,6 +23,7 @@ async function run() {
   const requests = [];
   let admit = true;
   let fallback = false;
+  let emitted = fixture;
   global.fetch = async (url, options) => {
     if (new URL(url).pathname.endsWith('rastro_scan_ocr_admit')) {
       assert.equal(options.headers.Authorization, authorization);
@@ -31,7 +32,7 @@ async function run() {
     }
     requests.push({ url, body: JSON.parse(options.body) });
     if (fallback && url.includes('googleapis')) return Response.json({ error: { code: 404 } }, { status: 404 });
-    return Response.json({ output_text: JSON.stringify(fixture) });
+    return Response.json({ output_text: JSON.stringify(emitted) });
   };
 
   const previous = await request({ image });
@@ -42,6 +43,7 @@ async function run() {
   assert.equal(literal.data.labels[0].size, '9.5');
   assert.deepEqual(literal.data.requests, { gemini: 1, openai: 0 });
   assert.match(requests[1].body.input[0].text, /ceros iniciales/);
+  assert.equal(requests[1].body.response_format.schema.properties.labels.maxItems, undefined);
   fallback = true;
   const alternative = await request({ image, ...scope, preserveTranscription: true }, { authorization });
   assert.equal(alternative.data.provider, 'openai');
@@ -74,6 +76,9 @@ async function run() {
   assert.equal((await request({image,...scope,organization:scope.branch,preserveTranscription:true},{authorization})).code,403);
   process.env.RASTRO_PILOT_SCAN_DRAFTS='0';
   assert.equal((await request({image,...scope,preserveTranscription:true},{authorization})).code,503);
+  process.env.RASTRO_PILOT_SCAN_DRAFTS='1';
+  emitted = { ...fixture, labels: Array(41).fill(fixture.labels[0]) };
+  assert.equal((await request({image,...scope,preserveTranscription:true},{authorization})).data.labels.length,40);
   console.log('OCR · contratos anterior y literal, Gemini, OpenAI, conteo de intentos y validación, con proveedores simulados.');
 }
 

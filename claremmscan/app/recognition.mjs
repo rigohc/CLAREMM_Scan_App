@@ -92,12 +92,13 @@ function literalLabel(value) {
   const sizeLine = fields.map(line => line.match(/^(?:TALLA\s*[:#]?\s*)?(\d{1,6}(?:[.,]\d{1,3})?|\d{1,3}x\d{1,3}|(?:[2-9])?X{0,4}[SL]|M|UNITALLA)$/i)?.[1]).find(Boolean);
   const barcode = fields.map(line => line.match(printedCode)?.[1]).find(Boolean);
   const explicitType = fields.find(line => Object.hasOwn(productTypes, line.toLowerCase()));
-  const type = explicitType?.toLowerCase() || (material && !/\d/.test(heading[1]) && sizeLine ? 'ropa' : '');
+  const clothingLayout = material?.[1].toUpperCase() === 'TEXTIL' && !/\d/.test(heading[1]) && sizeLine;
+  const type = explicitType?.toLowerCase() || (clothingLayout ? 'ropa' : '');
   const unresolved = material?.[2] || '';
   return {
     style: heading?.[1] || '', color: (material ? tail.slice(0, material.index) : tail).trim(),
     material: material?.[1] || '', unresolved, brandCandidate: /^O[A-Z]{2,8}$/.test(unresolved) ? unresolved.slice(1) : '',
-    size: sizeLine || '', barcode: barcode || '', productType: type, price: labelPrice(priceLine),
+    size: sizeLine || '', barcode: barcode || '', productType: type, explicitType: Boolean(explicitType), price: labelPrice(priceLine),
   };
 }
 
@@ -175,7 +176,9 @@ export function interpretedLabel(label, transcript, symbols, single = true) {
   const unresolved = label.unresolved || literal.unresolved;
   const runHint = label.runHint || (label.labelText || (single ? transcript : '')).match(/(?:^|\n)\s*CORRIDA\s*[:#]\s*([^\r\n]+)/i)?.[1] || '';
   const brand = unresolved ? '' : label.brand;
-  const type = label.productType || literal.productType;
+  const garmentSize = literal.productType === 'ropa' && (Number(literal.size.replace(',', '.')) > 32 || /[A-Z]/i.test(literal.size));
+  const preferLiteral = literal.explicitType || (label.productType === 'calzado' && garmentSize);
+  const type = preferLiteral ? literal.productType : label.productType || literal.productType;
   const printed = String(label.barcode || literal.barcode || '').trim();
   const decoded = symbols.find(symbol => symbol.rawValue === printed) || (single && symbols.length === 1 ? symbols[0] : null);
   const mismatch = Boolean(decoded && printed && decoded.rawValue !== printed);

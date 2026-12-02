@@ -14,6 +14,8 @@ La confirmación emite `StockIncreased` exclusivamente para la talla capturada. 
 
 La transcripción de referencia produce estilo `LIBETY`, color `GRIS`, acabado `TEXTIL`, talla `40.0`, precio `1999.00 MXN` y código `0000569764009`. El tipo sugerido es ropa. `OCMI` queda como texto sin resolver y `CMI` como candidata de marca. La corrida queda pendiente hasta cotejar la presentación o seleccionarla.
 
+Gemini procesó una imagen inclinada sintética con ese texto, mediante una identidad de Supabase local. La respuesta HTTP 200 conservó estilo, acabado, talla, precio y código, y la lectura final propuso el tipo ropa. El límite de 40 etiquetas se aplica en el servidor al procesar la respuesta del proveedor.
+
 La foto preparada para evidencia se conserva al generar la copia para análisis. La lectura aplica la orientación EXIF y puede corregir una inclinación o sesgo moderado cuando detecta las esquinas de un solo código. Cuando `BarcodeDetector` está disponible, se compara el valor decodificado con el impreso. El OCR impreso y la revisión manual cubren las plataformas donde no está disponible el detector. [Especificación de BarcodeDetector](https://wicg.github.io/shape-detection-api/#barcode-detection-api)
 
 El preflight de solo lectura encontró cuatro fichas LIBETY. Para GRIS, el catálogo CLAREMM registra la marca `OCMI`, el acabado `TEXTIL` y la corrida `44.0–60.0`. En revisión se muestra como referencia editable. La talla transcrita `40.0` queda fuera de ese rango.
