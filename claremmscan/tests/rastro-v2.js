@@ -882,8 +882,8 @@ async function run() {
       }
       [...document.querySelectorAll('button')].find(b=>b.textContent==='Guardar propuesta y seleccionar').click();
     }`);
-    await until(() => evaluate("document.querySelector('#scan-review-run')?.value.startsWith('draft:')"));
-    assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('28.0 · 30.0 · 32.0 · 34.0 · 36.0 · 38.0 · 40.0 · 42.0')"));
+    await until(() => evaluate(`document.querySelector('#scan-review-run')?.value.startsWith('draft:') &&
+      document.querySelector('.scan-detail').textContent.includes('28.0 · 30.0 · 32.0 · 34.0 · 36.0 · 38.0 · 40.0 · 42.0')`));
     assert.ok(await evaluate("![...document.querySelectorAll('button')].some(b=>/^Confirmar (pares|piezas)$/.test(b.textContent))"));
     assert.equal(await evaluate('window.fixture.receipts.length'),0);
     for (const width of [375, 1440]) {
