@@ -183,9 +183,13 @@ async function run() {
   await fs.mkdir(screenshotsDir, { recursive: true });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const site = 'http://127.0.0.1:' + server.address().port;
-  const chrome = spawn(chromeBinary, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
+  const chrome = spawn(chromeBinary, ['--headless=new', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--remote-debugging-port=0',
     '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--enable-precise-memory-info',
-    '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore' });
+    '--user-data-dir=' + profile, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let startupError;
+  let chromeLog = '';
+  chrome.on('error', error => { startupError = error; });
+  chrome.stderr.setEncoding('utf8').on('data', chunk => { chromeLog = (chromeLog + chunk).slice(-6000); });
   let socket;
   async function until(fn, timeout = 8000) {
     const end = Date.now() + timeout;
@@ -198,9 +202,19 @@ async function run() {
   }
 
   try {
-    const port = await until(async () => {
-      try { return (await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; } catch { return null; }
-    });
+    let port;
+    try {
+      port = await until(async () => {
+        if (startupError) throw startupError;
+        if (chrome.exitCode !== null || chrome.signalCode !== null) {
+          throw Error(`Chrome terminó con ${chrome.signalCode || chrome.exitCode}`);
+        }
+        try { return (await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+      }, 30_000);
+    } catch (error) {
+      throw Error(`Chrome no abrió DevTools: ${error.message}\n${chromeLog.trim()}`, { cause: error });
+    }
     const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
@@ -726,10 +740,12 @@ async function run() {
     console.log(JSON.stringify({ widths: sizes, screenshots: [...screenshots], routes: 9, liveAdapter: 'fixture read-only', pwaOffline: true, commercialRoot: true }));
   } finally {
     socket?.close();
-    const stopped = new Promise(resolve => chrome.once('exit', resolve));
-    chrome.kill();
-    await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 1600))]);
-    if (chrome.exitCode !== null || chrome.signalCode !== null) await fs.rm(profile, { recursive: true, force: true });
+    if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
+      const stopped = new Promise(resolve => chrome.once('exit', resolve));
+      chrome.kill();
+      await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 1600))]);
+    }
+    if (!chrome.pid || chrome.exitCode !== null || chrome.signalCode !== null) await fs.rm(profile, { recursive: true, force: true });
     await new Promise(resolve => server.close(resolve));
   }
 }
