@@ -1,17 +1,32 @@
 # Rastro · Corte de producción del piloto CLAREMM
 
-**El corte sigue pendiente.** El 1 de diciembre de 2026, hora del centro de México, el dominio público entregó CLAREMM Scan v17. Las rutas de Rastro `/login`, `/app/inventario` y `/demo` devolvieron HTTP 404. La configuración pública carece del objeto `pilot`. [Dominio vigente](https://scamapp-phi.vercel.app/)
+**El corte sigue pendiente.** En la validación previa del 1 de diciembre de 2026, hora del centro de México, el dominio público entregó CLAREMM Scan v17. Las rutas de Rastro `/login`, `/app/inventario` y `/demo` devolvieron HTTP 404. La configuración pública conserva el host esperado de Supabase y carece del objeto `pilot`. [Dominio vigente](https://scamapp-phi.vercel.app/)
 
 ## Publicación y CI
 
 | Control | Resultado |
 | --- | --- |
 | Rama principal | `main` remoto en `53cb9332a4aab4a10ebfd207ae8c463652c4caad`. |
-| Candidata | `feat/rastro-v2-shell` en `00abeaedd55d773ceb43e43277903874f8aa8d76`. El último SHA remoto contiene los cambios de arranque de Chromium de la Fase 9. |
+| Candidata | `feat/rastro-v2-shell` en `713967fee90071c437d0ae1d00c9a46c1cd0afad`. El SHA remoto incluye el ajuste de DevTools de la Fase 9.1. |
 | Recuperación | La etiqueta local `pre-rastro-cutover-claremm-20261130` apunta a `53cb9332a4aab4a10ebfd207ae8c463652c4caad`. El remoto no contiene la etiqueta. |
-| Merge y deployment | La candidata sigue fuera de `main`. Vercel reporta despliegues exitosos para ambos SHA. El dominio público conserva la versión anterior. [Deployment de `main`](https://vercel.com/rigoc/scamapp/Bu2FtB6Vgw8Bb5GcSULZUhT9zBLZ) · [Preview candidato](https://vercel.com/rigoc/scamapp/5MfVCUCUGwxwVhLZUvci5anQCfMe) |
-| CI candidata | `quick` pasó. La integración sigue pendiente de conclusión en el paso de auditoría y recorrido de dos empresas. La regresión de etiquetas viene después. [Ejecución CI](https://github.com/rigohc/CLAREMM_Scan_App/actions/runs/46815084219) |
-| Ajuste de Fase 9.1 | Se acotaron HTTP, WebSocket y llamadas a DevTools. Se separó el recorrido de Chromium del paso SQL para distinguir cuál se detiene. En local pasaron Chromium, el corte de la PWA y un caso simulado de DevTools sin respuesta. En Ubuntu 24.04, Poppler y ZBar confirmaron `R000000001` en el Code 128 y el QR del PDF sintético. El ajuste espera CI remoto. |
+| Merge y deployment | La candidata sigue fuera de `main`. Vercel reporta éxito para el deployment asociado a `main` y para el preview candidato. El dominio público conserva la versión anterior. [Deployment de `main`](https://vercel.com/rigoc/scamapp/Bu2FtB6Vgw8Bb5GcSULZUhT9zBLZ) · [Preview candidato](https://vercel.com/rigoc/scamapp/GCrjrwsqfMyLAabnSXHbi699pVW5) |
+| CI candidata | `quick` e `integration` pasaron para `713967fee90071c437d0ae1d00c9a46c1cd0afad`. Chromium completó el recorrido de dos empresas y la regresión PWA comprobó nueve rutas, autenticación en Supabase sintético y preservación de colas locales. [Ejecución CI](https://github.com/rigohc/CLAREMM_Scan_App/actions/runs/46818844076) |
+| Etiquetas | El runner decodificó `R000000001` tanto en Code 128 como en QR en el PDF sintético. [Etapa de integración](https://github.com/rigohc/CLAREMM_Scan_App/actions/runs/46818844076/job/143247421094) |
+
+## Resultado de Execute Production Activation
+
+| Validación previa | Resultado de producción |
+| --- | --- |
+| Esquema | `claremm-preflight` conectó con `transaction_read_only=on`. Su salida coincide con el preflight anterior salvo la fecha. Las 441 entradas de catálogo coincidieron con la referencia usada en el ensayo. El historial de migraciones sigue ausente. |
+| Archivos autorizados | Los SHA-256 del manifiesto y de los 14 SQL coinciden con los del árbol `00abeaedd55d773ceb43e43277903874f8aa8d76`, usado para el ensayo. |
+| Respaldo y recuperación | Se verificó de nuevo el SHA-256 de la imagen AES-256 y se cotejó el informe de restauración. El SHA-256 del HTML público coincide con el archivo del commit de recuperación al que apunta la etiqueta local. La etiqueta remota sigue pendiente del corte. |
+| Censo previo | 1 de diciembre, 23:43:12 CST. Juárez tiene 8,071 pares y Nuevo León 1,621, para un total de 9,692. Coincidieron con el respaldo 54,310 productos, 7,305 variantes, 5,531 movimientos y 976 registros SAZ. |
+| Conexión de mantenimiento | Por ahora está definido únicamente `claremm-preflight`. Falta una conexión separada, autorizada para DDL en el proyecto actual. El servicio de preflight conserva su modo de solo lectura. |
+| Escritores y dispositivos | Hay 1,351 movimientos históricos con prefijo `api-v1:` y cero con ese prefijo en las últimas 24 horas. La revisión puntual encontró cero conexiones de clientes activas aparte de la propia. Sigue pendiente confirmar la pausa de los responsables de escritura y cotejar las colas por dispositivo. |
+| Contrato `/api/v1` | `GET /api/v1/branches` devolvió 401 sin autenticación. Pasaron las pruebas locales de API de catálogo y corridas, carga por sucursal y conciliación SAZ. La revisión automática rechazó enviar la clave de agente al dominio para el GET autenticado hasta contar con autorización explícita para ese destino. Sigue pendiente la confirmación autenticada y operativa de los consumidores. |
+| Identidades del piloto | CLAREMM conserva una membresía administrativa y cero membresías `viewer` u `operator`. El ensayo local de permisos pasó y falta verificarlo con usuarios reales. |
+| Migraciones y verificación posterior | 0 de 14 ejecutadas en producción. La duración productiva, las 23 comprobaciones posteriores y el censo posterior se registrarán cuando exista un corte. Se mantiene el ensayo local documentado abajo. |
+| Publicación y capacidades | `main` permanece en `53cb9332a4aab4a10ebfd207ae8c463652c4caad`. Rastro carece de SHA publicado en el dominio y el piloto carece de capacidades verificadas allí. Siguen pendientes login, lectura real, ficha, fotos y PWA del despliegue nuevo. |
 
 ## Respaldo y restauración comprobados
 
@@ -56,7 +71,7 @@ Las 14 versiones de abajo se ejecutaron en el orden del manifiesto sobre la copi
 | 13 · `20261130000004` | Retira grants de tres vistas relacionales y SAZ. Depende de vistas, roles y ACL. | 177 ms · OK | Puede afectar informes anónimos antiguos. Verificar consumidores autenticados antes de activar el piloto. |
 | 14 · `20261130000005` | Política restrictiva de catálogo `rastro_catalog_read_scope`. Depende de empresa y asignación por sucursal. | 185 ms · OK | Puede reducir visibilidad de catálogo. Verificar una cuenta de cada rol y suspender capacidades si el alcance es incorrecto. |
 
-**Pendiente de una aprobación consolidada** para las 14 filas. El paquete excluye migraciones opcionales, registro retrospectivo de las cuatro bases y la llamada a `adopt_claremm`. La ejecución sobre producción y una restauración real quedan reservadas a una ventana autorizada. [Manifiesto](../claremmscan/supabase/release-manifest.json) · [Plan de recuperación](BACKUP_AND_RECOVERY.md)
+**Autorización condicional recibida** para las 14 filas. El paquete excluye migraciones opcionales, registro retrospectivo de las cuatro bases y la llamada a `adopt_claremm`. Está pendiente confirmar conexión de mantenimiento, pausa de escritores y conciliación antes de ejecutar. La recuperación de datos de producción requiere autorización específica. [Manifiesto](../claremmscan/supabase/release-manifest.json) · [Plan de recuperación](BACKUP_AND_RECOVERY.md)
 
 ## Permisos y condiciones del corte
 
@@ -65,4 +80,4 @@ Las 14 versiones de abajo se ejecutaron en el orden del manifiesto sobre la copi
 3. Identificar a los responsables de los consumidores de `/api/v1` con registros de Vercel. La auditoría previa encontró 1,351 movimientos con el prefijo histórico `api-v1:`. Por cada dispositivo, cotejar su cola y perfil anterior con recibos y dejar las excepciones para conciliación autorizada. [Operación piloto](PILOT_LIVE_OPERATIONS.md)
 4. Mantener `catalog`, `normalized`, `scan`, `labels` y `operations` apagados para la primera publicación de lectura. Mantener también `RASTRO_PILOT_ADOPTED=0` y `RASTRO_PILOT_WORKER_READY=0`. Antes del corte, comprobar preview, login y consulta real, conciliación, CI verde del SHA exacto y disponibilidad de la recuperación. Una vez superados los controles, publicar la etiqueta e integrar `main`. [Capacidades](PILOT_CAPABILITY_MATRIX.md) · [Aceptación](PILOT_UAT.md)
 
-La aplicación pública aún carece de las rutas de Rastro. Quedan pendientes CI del SHA final, identidades reales y alcance de roles, conciliación de dispositivos, comprobación del preview y validación posterior a la publicación. Las 14 migraciones se ejecutaron exclusivamente en la copia aislada. No se cambiaron existencias productivas, ni se ejecutó adopción.
+La aplicación pública aún carece de las rutas de Rastro. Quedan pendientes la conexión de mantenimiento, la pausa de escritores, la conciliación de dispositivos, las identidades reales, el preview autenticado y la validación posterior al corte. Las 14 migraciones se ejecutaron exclusivamente en la copia aislada. No se cambiaron existencias productivas ni se ejecutó adopción.
