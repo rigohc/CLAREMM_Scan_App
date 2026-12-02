@@ -93,13 +93,17 @@ jobs:
           supabase status --workdir "$RUNNER_TEMP/rastro" -o env > "$RASTRO_SUPABASE_STATUS_FILE"
           node claremmscan/tests/rastro-rc-worker-login.mjs
       - name: SQL audit and two-company release journey
+        timeout-minutes: 6
         run: |
           node claremmscan/tests/rastro-rc-audit.mjs
           RASTRO_RC_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-rc-e2e.mjs
           node claremmscan/tests/rastro-rc-adoption.mjs
           node claremmscan/tests/rastro-rc-worker-recovery.mjs
-          RASTRO_SAAS_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-v2.js entregables/rastro-ci
+      - name: Chromium two-company journey
+        timeout-minutes: 5
+        run: RASTRO_SAAS_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-v2.js entregables/rastro-ci
       - name: PWA and prior phase regression
+        timeout-minutes: 9
         run: |
           mkdir -p entregables/rastro-ci
           RASTRO_CUTOVER_LOGIN=1 RASTRO_TEST_SCAN=1 RASTRO_TEST_SCAN_CLOUD=1 RASTRO_TEST_LABELS=1 RASTRO_TEST_OPERATIONS=1 RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" node claremmscan/tests/rastro-supabase-http.mjs

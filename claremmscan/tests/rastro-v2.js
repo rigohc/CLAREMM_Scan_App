@@ -215,9 +215,16 @@ async function run() {
     } catch (error) {
       throw Error(`Chrome no abrió DevTools: ${error.message}\n${chromeLog.trim()}`, { cause: error });
     }
-    const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(10_000) });
+    if (!targets.ok) throw Error(`DevTools no devolvió sus páginas (HTTP ${targets.status})`);
+    const target = (await targets.json()).find(page => page.type === 'page');
+    if (!target?.webSocketDebuggerUrl) throw Error('DevTools no abrió una página para la prueba');
+    socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(Error('DevTools no abrió el WebSocket en 10 segundos')), 10_000);
+      socket.onopen = () => { clearTimeout(deadline); resolve(); };
+      socket.onerror = () => { clearTimeout(deadline); reject(Error('No se pudo conectar al WebSocket de DevTools')); };
+    });
     const pending = new Map();
     const exceptions = [];
     const traffic = [];
@@ -229,12 +236,33 @@ async function run() {
       const command = pending.get(message.id);
       if (!command) return;
       pending.delete(message.id);
+      clearTimeout(command.deadline);
       if (message.error) command.reject(Error(message.error.message));
       else command.resolve(message.result);
     };
+    socket.onclose = () => {
+      for (const command of pending.values()) {
+        clearTimeout(command.deadline);
+        command.reject(Error(`DevTools cerró el WebSocket durante ${command.method}`));
+      }
+      pending.clear();
+    };
     function send(method, params) {
       const id = ++count;
-      return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params })); });
+      return new Promise((resolve, reject) => {
+        if (socket.readyState !== WebSocket.OPEN) return reject(Error(`DevTools no está conectado para ${method}`));
+        const deadline = setTimeout(() => {
+          pending.delete(id);
+          reject(Error(`DevTools no respondió a ${method} en 30 segundos`));
+        }, 30_000);
+        pending.set(id, { method, resolve, reject, deadline });
+        try { socket.send(JSON.stringify({ id, method, params })); }
+        catch (error) {
+          clearTimeout(deadline);
+          pending.delete(id);
+          reject(error);
+        }
+      });
     }
     async function evaluate(expression) {
       const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
@@ -746,7 +774,10 @@ async function run() {
       await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 1600))]);
     }
     if (!chrome.pid || chrome.exitCode !== null || chrome.signalCode !== null) await fs.rm(profile, { recursive: true, force: true });
-    await new Promise(resolve => server.close(resolve));
+    await new Promise(resolve => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
   }
 }
 
