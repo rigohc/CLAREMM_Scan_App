@@ -96,6 +96,7 @@ export async function scannerScenarios() {
   await flow.confirm(one.id);
   await flow.confirm(two.id);
   assert((await flow.overview()).captures.every(row => row.state === 'pending') && receipts.size === 0);
+  await attempt(() => flow.removePhoto(first.id, capturePhoto.photo.id), /confirmación/);
   await flow.sessionAction(first.id, 'paused');
   await attempt(() => flow.manual(first.id, reading), /Continúa/);
   const second = await flow.createSession('nl', moved);
@@ -125,6 +126,7 @@ export async function scannerScenarios() {
   await flow.sync(true);
   const settled = (await flow.overview()).captures;
   assert(receipts.size === 2 && notices === 2);
+  await attempt(() => flow.removePhoto(first.id, capturePhoto.photo.id), /confirmación/);
   assert(labelQueue(settled).map(item => item.ordinal).join(',') === '1,2');
   assert(settled.find(row => row.id === one.id).location.room === '4');
   assert(settled.find(row => row.sessionId === second.id).location.room === '8');
@@ -147,6 +149,33 @@ export async function scannerScenarios() {
   assert(drafts.find(row => row.id === empty.id).reading.material === 'TEXTIL');
   assert(drafts.find(row => row.id === established.id).reading.brand === 'Marca conservada');
   defaults.close();
+
+  const local = await setup(scope());
+  const localSession = await local.workflow.createSession('juarez', location);
+  const unwanted = await local.workflow.addEvidence(localSession.id, photo(3), { source: 'camera' });
+  const unwantedReading = await local.workflow.manual(localSession.id, reading, unwanted.photo.id);
+  await local.workflow.resolve(unwantedReading.id, 'rejected');
+  assert(await local.workflow.removePhoto(localSession.id, unwanted.photo.id) === 'delete');
+  const remaining = await local.workflow.overview();
+  assert(!remaining.photos.length && !remaining.captures.length && remaining.bytes === 0);
+  assert(!await local.workflow.evidence(unwanted.photo.id));
+  const readded = await local.workflow.addEvidence(localSession.id, photo(3), { source: 'file' });
+  assert(readded.photo.sequence === 2 && !readded.duplicate, 'Reutilizar la misma foto no debe reciclar el folio.');
+  local.workflow.close();
+
+  const sharedScope = { ...scope(), offlineScanCloud: true };
+  const shared = await setup(sharedScope, { isOnline: () => false });
+  const sharedSession = await shared.workflow.createSession('juarez', location);
+  const archived = await shared.workflow.addEvidence(sharedSession.id, photo(4), { source: 'file' });
+  const archivedReading = await shared.workflow.manual(sharedSession.id, reading, archived.photo.id);
+  assert(await shared.workflow.removePhoto(sharedSession.id, archived.photo.id) === 'archive');
+  shared.workflow.close();
+  const reloadedShared = await setup(sharedScope, { isOnline: () => false });
+  const sharedOverview = await reloadedShared.workflow.overview();
+  assert(sharedOverview.hiddenPhotos.has(archived.photo.id));
+  assert(sharedOverview.captures.find(row => row.id === archivedReading.id).pendingEdits.at(-1).state === 'rejected');
+  assert((await reloadedShared.workflow.evidence(archived.photo.id)).size === blob.size);
+  reloadedShared.workflow.close();
 
   const img = document.createElement('canvas');
   img.width = 100;

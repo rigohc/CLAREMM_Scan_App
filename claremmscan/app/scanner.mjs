@@ -35,7 +35,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   const element = h('div', { class: 'module-page scan-workspace' });
   const video = h('video', { autoplay: true, playsinline: true, muted: true, 'aria-label': 'Vista en vivo de las etiquetas' });
   video.muted = true;
-  let model = { sessions: [], photos: [], captures: [], bytes: 0 };
+  let model = { sessions: [], photos: [], captures: [], hiddenPhotos: new Set(), bytes: 0 };
   let view;
   let stream;
   let cameraRequest = 0;
@@ -72,7 +72,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   const branchName = id => context.branches.find(branch => branch.id === id)?.name || 'Sucursal anterior';
   const current = () => model.sessions.find(session => session.status === 'active' && session.actor === context.user.id);
   const viewed = () => model.sessions.find(session => session.id === selectedSession) || current() || model.sessions[0];
-  const photographicRows = session => model.photos.filter(photo => photo.sessionId === session?.id).sort((a, b) => a.sequence - b.sequence);
+  const photographicRows = session => model.photos.filter(photo => photo.sessionId === session?.id && !model.hiddenPhotos.has(photo.id))
+    .sort((a, b) => a.sequence - b.sequence);
   const cancelCamera = () => {
     cameraRequest++;
     stream?.getTracks().forEach(track => track.stop());
@@ -304,9 +305,9 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
 
   function photoHistory(session, photos) {
     const captures = model.captures.filter(row => row.sessionId === session?.id);
-    const ownsSession = session?.actor === context.user.id;
-    const available = photos.filter(photo => photo.state === 'queued' || photo.state === 'processing');
-    const failures = photos.filter(photo => photo.state === 'error');
+    const ownsSession = session?.actor === context.user.id && !session.cloudConflict;
+    const available = photos.filter(photo => !photo.discardedFromSession && (photo.state === 'queued' || photo.state === 'processing'));
+    const failures = photos.filter(photo => !photo.discardedFromSession && photo.state === 'error');
     return h('section', { class: 'panel scan-panel scan-history' },
       h('div', { class: 'scan-panel-title' }, h('h2', {}, 'Fotos de la sesión'), StatusBadge({ label: `${countLabel(photos.length, 'foto')} · ${countLabel(captures.filter(row => row.photoId && row.state !== 'rejected').length, 'caja')}`, dot: false })),
       h('div', { class: 'scan-actions' },
@@ -314,19 +315,40 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         failures.length > 0 && Button({ label: 'Reintentar OCR', disabled: processing || !workflow.canCapture || !ownsSession, onClick: () => process(session.id, true) }),
         Button({ label: 'Revisar lecturas', onClick: () => { filter.session = session?.id || ''; navigate('#/revision'); } })),
       !photos.length && h('p', { class: 'scan-meta' }, 'Las fotografías se muestran en el orden de captura.'),
-      h('ol', { class: 'scan-list' }, photos.slice(0, photoLimit).map(photo => h('li', { class: 'scan-list-row' },
-        h('button', { type: 'button', class: 'scan-row-button', 'aria-pressed': String(photo.id === selectedPhoto),
-          onclick: () => { selectedPhoto = photo.id; render(); } }, h('strong', {}, `Foto ${photo.sequence}`),
-        h('small', {}, photo.clarificationOf ? 'Aclaración' : photo.name), badge(photo.state)),
-        workflow.cloud && h('small', { class: 'scan-meta' }, photo.cloudBackedAt ? 'Evidencia respaldada' : 'Evidencia local'),
-        photo.similarTo?.length > 0 && h('small', { class: 'scan-meta' }, 'Foto parecida · requiere revisión'),
-        photo.cloudError && h('p', { class: 'scan-error' }, photo.cloudError),
-        photo.cloudConflict && Button({ label: 'Usar foto del servidor', onClick: () => action(() => workflow.cloud.adopt('photos', photo.id)) }),
-        photo.error && h('p', { class: 'scan-error' }, photo.error),
-        ['queued', 'error'].includes(photo.state) && workflow.canCapture && ownsSession && Button({ label: 'Leer a mano', disabled: busy || processing,
-          onClick: () => { showManual = false; manualPhoto = manualPhoto === photo.id ? '' : photo.id; render(); } }),
-        manualPhoto === photo.id && manualForm(session, photo.id)))),
+      h('ol', { class: 'scan-list' }, photos.slice(0, photoLimit).map(photo => {
+        const readings = captures.filter(row => row.photoId === photo.id);
+        const removal = ownsSession && workflow.photoRemoval(photo, readings);
+        const manual = ['queued', 'error'].includes(photo.state) && !photo.discardedFromSession && workflow.canCapture && ownsSession;
+        return h('li', { class: 'scan-list-row' },
+          h('button', { type: 'button', class: 'scan-row-button', 'aria-pressed': String(photo.id === selectedPhoto),
+            onclick: () => { selectedPhoto = photo.id; render(); } }, h('strong', {}, `Foto ${photo.sequence}`),
+          h('small', {}, photo.clarificationOf ? 'Aclaración' : photo.name), badge(photo.state)),
+          workflow.cloud && h('small', { class: 'scan-meta' }, photo.cloudBackedAt ? 'Evidencia respaldada' : 'Evidencia local'),
+          photo.similarTo?.length > 0 && h('small', { class: 'scan-meta' }, 'Foto parecida · requiere revisión'),
+          photo.cloudError && h('p', { class: 'scan-error' }, photo.cloudError),
+          photo.cloudConflict && Button({ label: 'Usar foto del servidor', onClick: () => action(() => workflow.cloud.adopt('photos', photo.id)) }),
+          photo.error && h('p', { class: 'scan-error' }, photo.error),
+          (manual || removal) && h('div', { class: 'scan-actions' },
+            manual && Button({ label: 'Leer a mano', disabled: busy || processing,
+              onClick: () => { showManual = false; manualPhoto = manualPhoto === photo.id ? '' : photo.id; render(); } }),
+            removal && Button({ label: 'Eliminar foto', disabled: busy || processing, onClick: () => confirmPhotoRemoval(session, photo, readings, removal) })),
+          manual && manualPhoto === photo.id && manualForm(session, photo.id));
+      })),
       photos.length > photoLimit && Button({ label: 'Ver más fotos', onClick: () => { photoLimit += 24; render(); } }));
+  }
+
+  function confirmPhotoRemoval(session, photo, readings, removal) {
+    const description = removal === 'archive'
+      ? 'La foto se quitará de la sesión en este dispositivo. Las lecturas pendientes se rechazarán y se conservará la evidencia de auditoría.'
+      : readings.length ? 'La foto y sus lecturas se eliminarán de este dispositivo.' : 'La foto se eliminará de este dispositivo.';
+    return ConfirmDialog({ title: `Eliminar foto ${photo.sequence}`, description, confirmLabel: 'Eliminar foto', destructive: true,
+      onConfirm: () => action(async () => {
+        const result = await workflow.removePhoto(session.id, photo.id);
+        if (selectedPhoto === photo.id) selectedPhoto = null;
+        if (manualPhoto === photo.id) { manualPhoto = ''; manualReading = {}; }
+        if (readings.some(row => row.id === selectedCapture)) { selectedCapture = null; edited = null; runDraft = null; }
+        message = result === 'archive' ? 'Foto retirada de la sesión.' : 'Foto eliminada.';
+      }) });
   }
 
   async function process(sessionId, retry = false) {
@@ -436,6 +458,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   }
 
   function matches(row) {
+    if (model.hiddenPhotos.has(row.photoId) && filter.state !== 'rejected') return false;
     const { branch, session, date, location, incident, state, actor, catalog } = filter;
     return (!branch || row.branch === branch) && (!session || row.sessionId === session)
       && (!date || dayKey(row.capturedAt) === date) && (!location || locationName(row.location).toLowerCase().includes(location.toLowerCase()))
@@ -507,21 +530,37 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const size = dynamicSizeKey(edited.size);
     const outside = selected && size && !selected.size_values.includes(size);
     const relatedRanges = (row.references || []).filter(item => colorKey(item.color) === colorKey(edited.color)).map(item => item.corrida);
-    const bases = runDraft ? scanRunReferences(relatedRanges, size) : [];
+    const bases = available ? scanRunReferences(relatedRanges, size) : [];
+    const baseOptions = bases.map(base => ({ id: 'base:' + base.name,
+      name: base.name + (size && !base.covers ? ' · talla fuera' : '') }));
     const field = (key, label) => Input({ id: 'scan-run-' + key, label, value: runDraft[key], disabled: busy,
       onInput: value => { runDraft[key] = value; } });
     return h('div', { class: 'scan-location-form' },
-      Select({ id: 'scan-review-run', label: 'Corrida', values: [all('Sin seleccionar'), ...missing, ...choices.map(run => ({
-        id: run.id, name: [run.nombre, run.size_system, run.size_brand, size && !run.size_values.includes(size) ? 'talla fuera' : ''].filter(Boolean).join(' · '),
-      }))], current: edited.run || '', disabled: !available, onChange: value => {
+      Select({ id: 'scan-review-run', label: 'Corrida', values: [all('Elegir corrida'), ...missing,
+        ...(choices.length ? [{ name: 'Corridas registradas', options: choices.map(run => ({
+          id: run.id, name: [run.nombre, run.size_system, run.size_brand, size && !run.size_values.includes(size) ? 'talla fuera' : ''].filter(Boolean).join(' · '),
+        })) }] : []),
+        ...(bases.length ? [{ name: 'Corridas base CLAREMM', options: baseOptions, disabled: !workflow.canDefineRun }] : []),
+      ], current: runDraft?.base || edited.run || '', disabled: !available || busy, onChange: value => {
+        if (value.startsWith('base:')) {
+          const base = bases.find(item => 'base:' + item.name === value);
+          if (!base || !workflow.canDefineRun) return;
+          runDraft = { ...emptyRunDraft(), base: value, mode: 'range', name: base.name,
+            start: base.start, end: base.end, system: runDraft?.system || '' };
+          render();
+          return;
+        }
+        runDraft = null;
         edited.run = value;
         edited.candidate = '';
         edited.provenance = { ...edited.provenance, run: { source: 'catalog' } };
         render();
       } }),
-      selected && h('p', { class: 'scan-meta' }, 'Tallas · ', selected.size_values.join(' · ')),
-      selected?.id.startsWith('draft:') && h('p', { class: 'scan-meta' }, 'Propuesta local'),
-      selected?.id.startsWith('draft:') && available && !workflow.draftOnly && workflow.canDefineRun &&
+      available && bases.length > 0 && !workflow.canDefineRun && h('p', { class: 'scan-meta' },
+        'Un usuario con permisos de catálogo puede usar un rango base para definir una corrida.'),
+      !runDraft && selected && h('p', { class: 'scan-meta' }, 'Tallas · ', selected.size_values.join(' · ')),
+      !runDraft && selected?.id.startsWith('draft:') && h('p', { class: 'scan-meta' }, 'Propuesta local'),
+      !runDraft && selected?.id.startsWith('draft:') && available && !workflow.draftOnly && workflow.canDefineRun &&
         Button({ label: 'Publicar propuesta en el catálogo', disabled: busy || !isOnline() || outside,
           onClick: () => ConfirmDialog({ title: 'Publicar corrida maestra',
             description: [selected.nombre, selected.size_system, selected.size_values.join(' · ')].join(' · '),
@@ -529,26 +568,18 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
               choose(await workflow.promoteRun(row.id, pendingReview()));
             }, 'Corrida maestra publicada y seleccionada.') }),
         }),
-      outside && h('p', { class: 'scan-error', role: 'status' }, 'La talla queda fuera de esta corrida. Corrige la talla, elige otra corrida o solicita revisión.'),
-      available && workflow.canDefineRun && Button({ label: runDraft ? 'Cerrar nueva corrida' : workflow.draftOnly ? 'Proponer corrida' : 'Crear corrida', disabled: busy || !workflow.draftOnly && !isOnline(),
+      !runDraft && outside && h('p', { class: 'scan-error', role: 'status' }, 'La talla queda fuera de esta corrida. Corrige la talla, elige otra corrida o solicita revisión.'),
+      available && workflow.canDefineRun && Button({ label: runDraft ? 'Cancelar nueva corrida' : workflow.draftOnly ? 'Proponer corrida' : 'Crear corrida', disabled: busy,
         onClick: () => { runDraft = runDraft ? null : emptyRunDraft(); render(); } }),
+      runDraft?.base && available && h('p', { class: 'scan-meta' }, 'Completa el sistema y el incremento para usar el rango base.'),
       runDraft && available && h('div', { class: 'scan-fields' },
-        bases.length > 0 && Select({ id: 'scan-run-base', label: 'Corrida base CLAREMM',
-          values: [all('Elegir rango'), ...bases.map(base => ({
-            id: base.name, name: base.name + (Number(size) > 0 && !base.covers ? ' · talla fuera' : ''),
-          }))], current: runDraft.base, onChange: value => {
-            const base = bases.find(item => item.name === value);
-            runDraft.base = value;
-            if (base) Object.assign(runDraft, { mode: 'range', name: base.name, start: base.start, end: base.end, step: '' });
-            render();
-          } }),
         field('name', 'Nombre'), field('system', 'Sistema de tallas (MX, EU, letras…)'),
         Select({ id: 'scan-run-mode', label: 'Tipo de corrida', values: [{ id: 'list', name: 'Lista ordenada' }, { id: 'range', name: 'Rango numérico' }],
-          current: runDraft.mode, onChange: value => { runDraft.mode = value; render(); } }),
+          current: runDraft.mode, onChange: value => { runDraft.mode = value; runDraft.base = ''; render(); } }),
         runDraft.mode === 'range' ? [field('start', 'Inicial'), field('end', 'Final'), field('step', 'Incremento')]
           : field('list', 'Tallas separadas por punto y coma'),
         h('p', { class: 'scan-meta' }, edited.brand ? 'Marca · ' + edited.brand : 'Disponible para todas las marcas de esta categoría.'),
-        Button({ label: workflow.draftOnly ? 'Guardar propuesta y seleccionar' : 'Guardar corrida y seleccionar', disabled: busy, onClick: () => action(async () => {
+        Button({ label: workflow.draftOnly ? 'Guardar propuesta y seleccionar' : 'Guardar corrida y seleccionar', disabled: busy || !workflow.draftOnly && !isOnline(), onClick: () => action(async () => {
           const sizes = orderedSizes(runDraft);
           if (!sizes.includes(dynamicSizeKey(edited.size))) throw Error('Incluye la talla capturada o corrígela antes de guardar la corrida.');
           const run = await workflow.defineRun(row.id, edited, { ...runDraft, sizes });
@@ -573,7 +604,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const unit = inventoryUnit(edited.productType);
     const symbolWarning = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
     const matchingRun = (row.runChoices || []).find(run => run.id === edited.run);
-    const canCreate = available && !workflow.draftOnly && workflow.canDefineRun && isDynamicType(edited.productType) && !row.candidate
+    const canCreate = available && !runDraft && !workflow.draftOnly && workflow.canDefineRun && isDynamicType(edited.productType) && !row.candidate
       && edited.style && edited.color && edited.material && edited.brand && matchingRun?.size_values.includes(dynamicSizeKey(edited.size)) && !matchingRun.id.startsWith('draft:')
       && !row.candidates.some(item => item.legacy && item.brand === edited.brand && item.material === edited.material)
       && !['invalid', 'mismatch'].includes(symbolWarning);
@@ -636,6 +667,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       row.error && h('p', { class: 'scan-error' }, row.error),
       h('form', { class: 'scan-location-form', onsubmit: event => {
         event.preventDefault();
+        if (runDraft) return;
         void action(async () => {
           choose(await saveReading(row));
         }, 'Lectura cotejada con el catálogo.');
@@ -681,7 +713,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         })))),
       (photo?.similarTo?.length > 0 || edited.reviewReason) && Input({ id: 'scan-review-reason', label: 'Motivo de la decisión',
         value: edited.reviewReason || '', disabled: !available, onInput: value => { edited.reviewReason = value; } }),
-      available && h('button', { class: 'button button--secondary', type: 'submit', disabled: busy }, 'Validar lectura')),
+      available && h('button', { class: 'button button--secondary', type: 'submit', disabled: busy || Boolean(runDraft) }, 'Validar lectura')),
       h('div', { class: 'scan-actions' },
         canCreate && Button({ label: 'Crear ficha de esta presentación', disabled: busy || !isOnline(), onClick: () => ConfirmDialog({
           title: 'Crear ficha de catálogo', description: [edited.style, edited.color, edited.brand, edited.material, matchingRun.nombre].join(' · '),
@@ -689,7 +721,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
             choose(await workflow.createPresentation(row.id, edited, edited.expected));
           }, 'Ficha de la presentación disponible para confirmar.'),
         }) }),
-        available && Button({ label: 'Completar otras lecturas de la sesión', disabled: busy, onClick: () => ConfirmDialog({
+        available && Button({ label: 'Completar otras lecturas de la sesión', disabled: busy || Boolean(runDraft), onClick: () => ConfirmDialog({
           title: 'Aplicar valores a esta sesión',
           description: 'Completa marca, tipo, acabado y corrida en campos vacíos de lecturas por revisar.',
           confirmLabel: 'Aplicar a campos vacíos', onConfirm: () => action(async () => {
@@ -702,7 +734,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         available && Button({ label: 'Revisión de catálogo', disabled: busy || row.escalated, onClick: () => action(() => workflow.resolve(row.id, 'catalog')) }),
         available && Button({ label: 'Marcar duplicada', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'duplicate', edited.reviewReason)) }),
         available && Button({ label: 'Rechazar', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'rejected', edited.reviewReason)) }),
-        row.state === 'ready' && !row.cloudConflict && Button({ label: unit === 'par' ? 'Confirmar pares' : 'Confirmar piezas', kind: 'primary', disabled: busy || !workflow.canConfirm, onClick: () => {
+        row.state === 'ready' && !row.cloudConflict && Button({ label: unit === 'par' ? 'Confirmar pares' : 'Confirmar piezas', kind: 'primary', disabled: busy || Boolean(runDraft) || !workflow.canConfirm, onClick: () => {
           const readingChanged = [...readingFields, ['productType'], ['run']].some(([key]) => (row.reading[key] || '') !== (edited[key] || '')) || Number(edited.quantity) !== row.quantity
             || edited.candidate !== row.candidate || edited.physicalDistinct !== row.physicalDistinct || (edited.reviewReason || '') !== (row.reviewReason || '');
           if (readingChanged) { error = 'Valida primero los cambios de la lectura.'; render(); return; }

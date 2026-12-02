@@ -135,6 +135,19 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
     return { ...row, lastEdit: id, pendingEdits: [...previous, entry] };
   }
 
+  function rejectReading(row, resolution, reason) {
+    return withPendingEdit({ ...row, state: 'rejected', readingKey: null, resolution, resolvedAt: timestamp(),
+      reviewReason: reason, revision: (row.revision || 0) + 1 });
+  }
+
+  function photoRemoval(photo, readings) {
+    if (!canCapture || !photo || photo.actor !== actor || cloudOnly(photo) || photo.clarificationOf || photo.discardedFromSession
+      || photo.cloudConflict || photo.lease?.until > Date.now() || readings.some(row => row.receipt || row.movementId
+        || row.cloudConflict || row.state === 'confirmed' || row.state === 'pending' || row.intent && row.state !== 'rejected')) return null;
+    return sharedAudit || photo.cloudVersion || readings.some(row => row.intent || row.cloudVersion || row.clarification?.length)
+      ? 'archive' : 'delete';
+  }
+
   const workflow = {
     changes: store.changes,
     canCapture,
@@ -145,8 +158,10 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
       return store.read(['sessions', 'photos', 'captures'], async tx => {
         const localScope = rows => rows.filter(row => !cloudOnly(row) && (canCapture || row.actor === actor && !row.cloudVersion));
         const [sessions, photos, captures] = (await Promise.all([tx.all('sessions'), tx.all('photos'), tx.all('captures')])).map(localScope);
+        const unresolvedPhotos = new Set(captures.filter(row => row.state !== 'rejected' || row.cloudConflict).map(row => row.photoId));
+        const hiddenPhotos = new Set(photos.filter(photo => photo.discardedFromSession && !unresolvedPhotos.has(photo.id)).map(photo => photo.id));
         return { sessions: sessions.sort((a, b) => b.startedAt.localeCompare(a.startedAt)), photos,
-          captures: orderedCaptures(captures), bytes: photos.reduce((sum, photo) => sum + photo.bytes, 0) };
+          captures: orderedCaptures(captures), hiddenPhotos, bytes: photos.reduce((sum, photo) => sum + photo.bytes, 0) };
       });
     },
     async evidence(id) {
@@ -207,6 +222,7 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
         if (known) {
           if (!capture) return { duplicate: true, photo: known };
           if (known.id === capture.photoId || capture.clarification.includes(known.id)) return { duplicate: true, photo: known };
+          if (known.discardedFromSession) throw Error('Esta foto se retiró de la sesión. Elige otra para aclarar.');
           if (known.sessionId !== sessionId || known.branch !== capture.branch) throw Error('La foto ya existe en otra sesión o sucursal.');
           if (!known.clarificationOf) {
             if (known.lease?.until > Date.now() || (await tx.all('captures', sessionId)).some(row => row.photoId === known.id))
@@ -235,6 +251,39 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
         return { photo };
       });
     },
+    photoRemoval,
+    async removePhoto(sessionId, photoId) {
+      allowed();
+      return store.write(['sessions', 'photos', 'captures', 'evidence', 'usage'], async tx => {
+        const [session, photo, captures] = await Promise.all([
+          tx.get('sessions', sessionId), tx.get('photos', photoId), tx.all('captures', sessionId),
+        ]);
+        if (!session || !photo || session.actor !== actor || session.cloudConflict || photo.sessionId !== sessionId || photo.branch !== session.branch) {
+          throw Error('La foto ya no está disponible en tu sesión.');
+        }
+        branchAllowed(session.branch);
+        const readings = captures.filter(row => row.photoId === photoId);
+        const removal = photoRemoval(photo, readings);
+        if (!removal) throw Error('Esta foto tiene una confirmación, una aclaración o un proceso que debe conservarse.');
+        if (removal === 'archive') {
+          for (const row of readings.filter(item => item.state !== 'rejected')) {
+            await tx.put('captures', rejectReading(row, 'rejected', 'Foto retirada de la sesión'));
+          }
+          await tx.put('photos', { ...photo, discardedFromSession: true, lease: null });
+        } else {
+          const usage = await evidenceUsage(tx);
+          const photos = await tx.all('photos', sessionId);
+          for (const item of photos.filter(row => row.similarTo?.includes(photoId))) {
+            await tx.put('photos', { ...item, similarTo: item.similarTo.filter(id => id !== photoId) });
+          }
+          for (const row of readings) await tx.remove('captures', row.id);
+          await tx.remove('evidence', photoId);
+          await tx.remove('photos', photoId);
+          if (photo.bytes) await tx.put('usage', { ...usage, count: usage.count - 1, bytes: usage.bytes - photo.bytes });
+        }
+        return removal;
+      });
+    },
     async manual(sessionId, reading, photoId) {
       allowed();
       return store.write(['sessions', 'photos', 'captures'], async tx => {
@@ -242,7 +291,8 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
         if (!session || session.actor !== actor) throw Error('La sesión ya no está disponible.');
         branchAllowed(session.branch);
         const photo = photoId ? await tx.get('photos', photoId) : null;
-        if (photoId && (!photo || photo.sessionId !== sessionId || photo.clarificationOf || !['queued', 'error'].includes(photo.state) || photo.lease?.until > Date.now())) {
+        if (photoId && (!photo || photo.sessionId !== sessionId || photo.discardedFromSession || photo.clarificationOf
+          || !['queued', 'error'].includes(photo.state) || photo.lease?.until > Date.now())) {
           throw Error('La foto está en procesamiento o pertenece a otra sesión.');
         }
         const rows = photo ? (await tx.all('captures', sessionId)).filter(row => row.photoId === photo.id) : [];
@@ -261,14 +311,14 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
       if (processing) return processing;
       processing = (async () => {
         const ids = await store.read(['photos'], async tx => (await tx.all('photos', sessionId))
-          .filter(photo => !photo.clarificationOf && (photo.state === 'queued' || photo.state === 'processing' ||
+          .filter(photo => !photo.discardedFromSession && !photo.clarificationOf && (photo.state === 'queued' || photo.state === 'processing' ||
             (includeFailures && photo.state === 'error'))).sort((a, b) => a.sequence - b.sequence).map(photo => photo.id));
         for (const id of ids) {
           if (signal.aborted) break;
           const restored = cloud ? await workflow.evidence(id).catch(() => null) : null;
           const item = await store.write(['photos', 'evidence', 'sessions'], async tx => {
             const photo = await tx.get('photos', id);
-            if (!photo || photo.lease?.until > Date.now() || photo.state === 'review' || photo.clarificationOf) return null;
+            if (!photo || photo.discardedFromSession || photo.lease?.until > Date.now() || photo.state === 'review' || photo.clarificationOf) return null;
             const session = await tx.get('sessions', photo.sessionId);
             if (!session || session.actor !== actor) return null;
             const blob = restored || (await tx.get('evidence', id))?.blob;
@@ -431,12 +481,11 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
       allowed();
       return store.write(['captures'], async tx => {
         const row = await editable(tx, id);
-        const updated = resolution === 'catalog'
-          ? { ...row, state: 'review', escalated: true }
-          : { ...row, state: 'rejected', readingKey: null, resolution, resolvedAt: timestamp() };
         const reason = text(reviewReason, 240) || (resolution === 'duplicate' ? 'Duplicado identificado por revisión física'
           : resolution === 'rejected' ? 'Lectura descartada por revisión' : 'Se requiere revisión de catálogo');
-        await tx.put('captures', withPendingEdit({ ...updated, reviewReason: reason, revision: (row.revision || 0) + 1 }));
+        const updated = resolution === 'catalog' ? withPendingEdit({ ...row, state: 'review', escalated: true,
+          reviewReason: reason, revision: (row.revision || 0) + 1 }) : rejectReading(row, resolution, reason);
+        await tx.put('captures', updated);
       });
     },
     async confirm(id) {

@@ -133,18 +133,18 @@ function stubSupabase(userId = 'test-user') {
       getUser: async () => ({ data: { user: state.session.user } }),
       onAuthStateChange: listener => { state.auth = listener; },
     },
-    rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand }) {
+    rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName }) {
       return { async abortSignal(signal) {
         signal.throwIfAborted();
         if (name === 'rastro_scan_define_run' && userId === 'draft-operator' && state.role === 'admin') {
-          state.masterRun = { id: 'master-ropa-eu', nombre: '36 a 46', size_system: 'EU', size_brand: brand,
+          state.masterRun = { id: 'master-ropa-eu', nombre: runName, size_system: 'EU', size_brand: brand,
             product_type: 'ropa', size_values: sizes };
           return { data: state.masterRun };
         }
         if (name === 'rastro_scan_presentations') {
           if (userId === 'draft-operator') return { data: {
             products: state.masterRun ? [{ id: 'fixture-ropa', estilo: 'LIBETY', color: 'GRIS', marca: 'OCMI',
-              acabado: 'TEXTIL', corrida: '36 a 46', size_run_id: state.masterRun.id, product_type: 'ropa' }] : [],
+              acabado: 'TEXTIL', corrida: state.masterRun.nombre, size_run_id: state.masterRun.id, product_type: 'ropa' }] : [],
             runs: state.masterRun ? [state.masterRun] : [], complete: true,
           } };
           const data = exactStyle === 'LIBETY' ? {
@@ -801,7 +801,7 @@ async function run() {
     await ready('Centro de revisión');
     await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'LIBETY'"));
     await click('.scan-detail form button[type=submit]');
-    await until(() => evaluate("document.querySelector('#scan-review-run option[value=run-eu]')"));
+    await until(() => evaluate("document.querySelector('#scan-review-run optgroup[label=\"Corridas registradas\"] option[value=run-eu]')"));
     await evaluate("{const run=document.getElementById('scan-review-run');run.value='run-eu';run.dispatchEvent(new Event('change'))}");
     assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('36.0 · 38.0 · 40.0')"));
     await click('.scan-detail form button[type=submit]');
@@ -832,12 +832,24 @@ async function run() {
       c.font = '26px monospace'; c.fillText('0000569764009', 32, 260);
       c.font = '20px sans-serif'; c.fillText('ETIQUETA SINTÉTICA · PRUEBA LOCAL', 32, 301);
       const blob = await new Promise(resolve => canvas.toBlob(resolve));
-      const transfer = new DataTransfer();
-      transfer.items.add(new File([blob], 'libety-prueba-local.png', {type:'image/png'}));
-      const input = document.getElementById('scan-file-multi');
-      input.files = transfer.files; input.dispatchEvent(new Event('change'));
+      window.fixture.uploadPhoto = () => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([blob], 'libety-prueba-local.png', {type:'image/png'}));
+        const input = document.getElementById('scan-file-multi');
+        input.files = transfer.files; input.dispatchEvent(new Event('change'));
+      };
+      window.fixture.uploadPhoto();
     })()`);
     await until(() => evaluate("document.querySelector('.scan-history').textContent.includes('1 foto')"));
+    const askToRemovePhoto = () => evaluate("[...document.querySelectorAll('.scan-history button')].find(b=>b.textContent==='Eliminar foto').click()");
+    await askToRemovePhoto();
+    await click('dialog[open] .overlay-actions .button--secondary');
+    assert.equal(await evaluate("document.querySelectorAll('.scan-history .scan-row-button').length"), 1);
+    await askToRemovePhoto();
+    await click('dialog[open] .button--danger');
+    await until(() => evaluate("document.querySelector('.scan-feedback').textContent.includes('Foto eliminada.') && !document.querySelector('.scan-history .scan-row-button')"));
+    await evaluate('window.fixture.uploadPhoto()');
+    await until(() => evaluate("document.querySelector('.scan-history .scan-row-button')?.textContent.includes('Foto 2')"));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Procesar fotos').click()");
     await until(() => evaluate("document.querySelector('.scan-history').textContent.includes('Por revisar')"));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Revisar lecturas').click()");
@@ -852,18 +864,26 @@ async function run() {
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Usar marca OCMI').click()");
     assert.equal(await evaluate("document.querySelector('#scan-review-brand').value"), 'OCMI');
     await evaluate("document.querySelector('.scan-transcription summary').click()");
-    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Proponer corrida').click()");
-    await until(() => evaluate("document.querySelector('#scan-run-base option[value=\"28.0–42.0\"]')"));
-    await evaluate("{const base=document.getElementById('scan-run-base');base.value='28.0–42.0';base.dispatchEvent(new Event('change'))}");
+    await until(() => evaluate("document.querySelector('#scan-review-run optgroup[label=\"Corridas base CLAREMM\"] option[value=\"base:28.0–42.0\"]')"));
+    assert.equal(await evaluate("document.getElementById('scan-run-name')"), null);
+    assert.ok(await evaluate("Array.from(document.getElementById('scan-review-run').options).find(o=>o.value==='base:44.0–60.0').textContent.includes('talla fuera')"));
+    assert.ok(await evaluate("Array.from(document.getElementById('scan-review-run').options).some(o=>o.value==='base:21.5–27.0')"));
+    const chooseBase = () => evaluate("{const run=document.getElementById('scan-review-run');run.value='base:28.0–42.0';run.dispatchEvent(new Event('change'))}");
+    await chooseBase();
     assert.deepEqual(await evaluate("['start','end','step'].map(k=>document.getElementById('scan-run-'+k).value)"), ['28.0','42.0','']);
-    await evaluate("{const mode=document.getElementById('scan-run-mode');mode.value='list';mode.dispatchEvent(new Event('change'))}");
+    assert.ok(await evaluate("document.querySelector('.scan-detail form button[type=submit]').disabled"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Cancelar nueva corrida').click()");
+    assert.equal(await evaluate("document.getElementById('scan-review-run').value"), '');
+    assert.equal(await evaluate("document.getElementById('scan-run-name')"), null);
+    await chooseBase();
     await evaluate(`{
-      for (const [id,value] of Object.entries({name:'36 a 46',system:'EU',list:'36;38;40;42;44;46'})) {
+      for (const [id,value] of Object.entries({system:'EU',step:'2'})) {
         const field=document.getElementById('scan-run-'+id);field.value=value;field.dispatchEvent(new Event('input'));
       }
       [...document.querySelectorAll('button')].find(b=>b.textContent==='Guardar propuesta y seleccionar').click();
     }`);
     await until(() => evaluate("document.querySelector('#scan-review-run')?.value.startsWith('draft:')"));
+    assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('28.0 · 30.0 · 32.0 · 34.0 · 36.0 · 38.0 · 40.0 · 42.0')"));
     assert.ok(await evaluate("![...document.querySelectorAll('button')].some(b=>/^Confirmar (pares|piezas)$/.test(b.textContent))"));
     assert.equal(await evaluate('window.fixture.receipts.length'),0);
     for (const width of [375, 1440]) {
@@ -878,6 +898,7 @@ async function run() {
     await until(() => evaluate("document.querySelector('.scan-review-list')?.textContent.includes('LIBETY')"));
     await click('.scan-review-list .scan-row-button');
     assert.ok(await evaluate("document.querySelector('#scan-review-run').value.startsWith('draft:')"));
+    assert.ok(await evaluate("document.querySelector('#scan-review-run option[value=\"base:28.0–42.0\"]')"));
     assert.equal(await evaluate('window.fixture.receipts.length'),0);
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     const readDraft = () => evaluate(`(async () => {

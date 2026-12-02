@@ -86,8 +86,10 @@ export function Input({ id, label, type = 'text', value = '', placeholder, icon,
 export const SearchInput = options => Input({ ...options, type: 'search', icon: 'search' });
 
 export function Select({ id, label, values, current, icon, onChange, compact, disabled }) {
+  const option = ({ id: value, name, disabled: unavailable }) =>
+    h('option', { value, selected: value === current, disabled: unavailable }, name);
   const control = h('select', { id, class: 'field-control', disabled, onchange: event => onChange(event.target.value) },
-    values.map(({ id: value, name }) => h('option', { value, selected: value === current }, name)));
+    values.map(item => item.options ? h('optgroup', { label: item.name, disabled: item.disabled }, item.options.map(option)) : option(item)));
   return h('div', { class: `field select${compact ? ' select--compact' : ''}` },
     h('label', { for: id, class: compact ? 'sr-only' : null }, label),
     h('div', { class: 'select-input' }, icon && Icon(icon, 17), control, Icon('chevron', 14)));
