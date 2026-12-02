@@ -9,7 +9,7 @@ export const captureStates = {
 
 export const incidents = {
   exact: 'Coincidencia exacta', ambiguous: 'Coincidencia ambigua', style: 'Estilo desconocido',
-  color: 'Color desconocido', size: 'Talla fuera de corrida', incomplete: 'Datos incompletos',
+  color: 'Color desconocido', draft: 'Corrida propuesta', size: 'Talla fuera de corrida', incomplete: 'Datos incompletos',
   duplicate: 'Posible duplicado', conflict: 'Conflicto con catálogo', offline: 'Catálogo pendiente de consulta',
 };
 
@@ -55,7 +55,7 @@ async function classifyDynamic(reading, lookup, signal, branch) {
   }));
   const eligible = candidates.filter(item => item.matches);
   const incident = result.complete === false ? 'conflict' : !key.size || !key.run || !key.brand || !key.material
-    ? 'incomplete' : !run || !eligibleRuns.includes(run) ? 'size' : eligible.length > 1 ? 'ambiguous'
+    ? 'incomplete' : !run || !eligibleRuns.includes(run) ? 'size' : key.run.startsWith('draft:') ? 'draft' : eligible.length > 1 ? 'ambiguous'
       : eligible.length ? 'exact' : references.length && !colors.length ? 'color' : 'style';
   return { incident, candidates, eligible, runs, references };
 }

@@ -465,7 +465,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         } catch { /* Local and exact-style suggestions remain available offline. */ }
       }, 250);
     }
-    return h('div', {}, Input({ id: 'scan-review-' + key, label, value: edited[key], disabled: !available, list,
+    return h('div', { class: key === 'barcode' ? 'scan-barcode-field' : null }, Input({ id: 'scan-review-' + key, label, value: edited[key], disabled: !available, list,
       onInput: change }),
     list && h('datalist', { id: list }, hints.map(value => h('option', { value }))),
     (changed || source) && h('small', { class: 'scan-meta' }, provenanceLabels[changed && source?.source !== 'catalog' ? 'manual' : source?.source],
@@ -604,8 +604,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
             edited.productType = value; edited.run = ''; edited.candidate = ''; runDraft = null; render();
           } }),
         readingFields.map(([key, label]) => readingInput(row, key, label, available))),
-      edited.unresolved && h('p', { class: 'scan-notice' }, 'Texto por confirmar · ', edited.unresolved,
-        edited.brandCandidate && ' · Posible marca ' + edited.brandCandidate),
+      edited.unresolved && h('p', { class: 'scan-notice' }, 'Texto OCR · ', edited.unresolved,
+        !edited.brand && edited.brandCandidate && ' · Posible marca ' + edited.brandCandidate),
       ['invalid', 'mismatch'].includes(symbolWarning) && h('p', { class: 'scan-error' },
         symbolWarning === 'mismatch' ? 'El código decodificado difiere del impreso. Revisa la fotografía.' : 'El dígito de control no coincide. Revisa el código impreso.'),
       edited.runHint && h('p', { class: 'scan-meta' }, 'Corrida impresa · ', edited.runHint, ' · OCR'),
