@@ -773,11 +773,13 @@ async function run() {
       chrome.kill();
       await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 1600))]);
     }
-    if (!chrome.pid || chrome.exitCode !== null || chrome.signalCode !== null) await fs.rm(profile, { recursive: true, force: true });
     await new Promise(resolve => {
       server.close(resolve);
       server.closeAllConnections();
     });
+    if (!chrome.pid || chrome.exitCode !== null || chrome.signalCode !== null) {
+      await fs.rm(profile, { recursive: true, force: true, maxRetries: 5 });
+    }
   }
 }
 
