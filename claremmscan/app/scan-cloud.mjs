@@ -272,7 +272,7 @@ export function createScanCloud({ store, source, context, isOnline, onReceipt = 
       if (row.cloudError || row.state === 'error') return 'Error recuperable';
       if (row.receipt) return 'Movimiento confirmado';
       if (row.intent) return 'Movimiento pendiente';
-      return changed('captures', row, context) ? 'Captura pendiente de respaldo' : 'Captura sincronizada';
+      return changed('captures', row, context) ? 'Guardada localmente · pendiente de sincronización' : 'Sincronizada con Supabase';
     },
     evidence: async id => {
       if (!online()) return null;

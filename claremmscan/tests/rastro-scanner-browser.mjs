@@ -136,6 +136,18 @@ export async function scannerScenarios() {
   await attempt(() => flow.confirm(one.id), /ya no admite cambios/);
   flow.close();
 
+  const { workflow: defaults } = await setup(scope());
+  const defaultSession = await defaults.createSession('juarez', location);
+  const source = await defaults.manual(defaultSession.id, { style: 'LIBETY', color: 'GRIS' });
+  const empty = await defaults.manual(defaultSession.id, { style: 'LIBETY', color: 'NEGRO' });
+  const established = await defaults.manual(defaultSession.id, { style: 'LIBETY', color: 'AZUL', brand: 'Marca conservada' });
+  assert(await defaults.applyDefaults(source.id, { brand: 'OCMI', productType: 'ropa', material: 'TEXTIL' }) === 2);
+  const drafts = (await defaults.overview()).captures;
+  assert(drafts.find(row => row.id === empty.id).reading.brand === 'OCMI');
+  assert(drafts.find(row => row.id === empty.id).reading.material === 'TEXTIL');
+  assert(drafts.find(row => row.id === established.id).reading.brand === 'Marca conservada');
+  defaults.close();
+
   const img = document.createElement('canvas');
   img.width = 100;
   img.height = 60;

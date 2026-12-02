@@ -473,9 +473,13 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       !changed && source?.confidence != null && source.confidence < .75 ? ' · Verificar' : ''));
   }
 
+  function pendingReview() {
+    return { reading: edited, candidate: edited.candidate, quantity: edited.quantity,
+      physicalDistinct: edited.physicalDistinct, reviewReason: edited.reviewReason, expected: edited.expected, escalated: false };
+  }
+
   function saveReading(row) {
-    return workflow.review(row.id, { reading: edited, candidate: edited.candidate, quantity: edited.quantity,
-      physicalDistinct: edited.physicalDistinct, reviewReason: edited.reviewReason, expected: edited.expected, escalated: false });
+    return workflow.review(row.id, pendingReview());
   }
 
   function dynamicRuns(row, available) {
@@ -497,6 +501,15 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         render();
       } }),
       selected && h('p', { class: 'scan-meta' }, 'Tallas · ', selected.size_values.join(' · ')),
+      selected?.id.startsWith('draft:') && h('p', { class: 'scan-meta' }, 'Propuesta local'),
+      selected?.id.startsWith('draft:') && available && !workflow.draftOnly && workflow.canDefineRun &&
+        Button({ label: 'Publicar propuesta en el catálogo', disabled: busy || !isOnline() || outside,
+          onClick: () => ConfirmDialog({ title: 'Publicar corrida maestra',
+            description: [selected.nombre, selected.size_system, selected.size_values.join(' · ')].join(' · '),
+            confirmLabel: 'Publicar corrida', onConfirm: () => action(async () => {
+              choose(await workflow.promoteRun(row.id, pendingReview()));
+            }, 'Corrida maestra publicada y seleccionada.') }),
+        }),
       outside && h('p', { class: 'scan-error', role: 'status' }, 'La talla queda fuera de esta corrida. Corrige la talla, elige otra corrida o solicita revisión.'),
       available && workflow.canDefineRun && Button({ label: runDraft ? 'Cerrar nueva corrida' : workflow.draftOnly ? 'Proponer corrida' : 'Crear corrida', disabled: busy || !workflow.draftOnly && !isOnline(),
         onClick: () => { runDraft = runDraft ? null : emptyRunDraft(); render(); } }),
@@ -533,13 +546,14 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const symbolWarning = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
     const matchingRun = (row.runChoices || []).find(run => run.id === edited.run);
     const canCreate = available && !workflow.draftOnly && workflow.canDefineRun && isDynamicType(edited.productType) && !row.candidate
-      && edited.style && edited.color && edited.material && edited.brand && matchingRun?.size_values.includes(dynamicSizeKey(edited.size))
+      && edited.style && edited.color && edited.material && edited.brand && matchingRun?.size_values.includes(dynamicSizeKey(edited.size)) && !matchingRun.id.startsWith('draft:')
       && !row.candidates.some(item => item.legacy && item.brand === edited.brand && item.material === edited.material)
       && !['invalid', 'mismatch'].includes(symbolWarning);
     return h('section', { class: 'panel scan-panel scan-detail', id: 'scan-reading-detail', tabindex: '-1' },
       h('div', { class: 'scan-panel-title' }, h('h2', {}, `Foto ${row.photoId ? row.sequence : 'manual'} · Etiqueta ${row.ordinal}`), badge(row.state)),
       h('p', { class: 'scan-meta' }, branchName(row.branch), ' · ', locationName(row.location), ' · ', formatDate(row.capturedAt)),
-      workflow.cloud && h('p', { class: 'scan-meta' }, workflow.cloud.captureStatus(row)),
+      workflow.cloud ? h('p', { class: 'scan-meta' }, workflow.cloud.captureStatus(row))
+        : !row.cloudVersion && !row.receipt && h('p', { class: 'scan-meta' }, 'Borrador local en este dispositivo'),
       workflow.cloud && h('dl', { class: 'scan-meta trace-metadata' },
         [['Sesión', row.sessionId], ['Origen', row.source], ['Capturó', row.actor], ['Recibida por Supabase', formatDate(row.cloudReceivedAt)],
           ['Confirmó', row.confirmedBy], ['Movimiento', row.movementId]].filter(([, value]) => value)

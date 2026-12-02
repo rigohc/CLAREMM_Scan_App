@@ -1,4 +1,4 @@
-const CACHE = 'rastro-shell-3';
+const CACHE = 'rastro-shell-4';
 const entry = '/app/index.html';
 const assetPaths = [
   '/', entry, '/manifest.webmanifest', '/rastro/commercial.css', '/rastro/media/inicio.webp',
@@ -23,9 +23,7 @@ self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(assetPaths)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys
-    .filter(key => key !== CACHE && (/^claremmscan-v\d+(?:-release)?$/.test(key) || /^rastro-(?:v2-)?shell-\d+$/.test(key)))
-    .map(key => caches.delete(key)))).then(() => self.clients.claim()));
+  event.waitUntil(self.clients.claim());
 });
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);

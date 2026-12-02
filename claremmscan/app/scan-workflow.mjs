@@ -73,20 +73,27 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
     if (!capture || cloudOnly(capture) || capture.cloudConflict || capture.intent || pendingStates.has(capture.state)) throw Error('La lectura ya no admite cambios.');
     return capture;
   }
+  async function localRuns(reading) {
+    const brand = referenceKey(reading.brand || reading.brandCandidate);
+    const runs = await store.read(['runs'], tx => tx.all('runs'));
+    return runs.filter(run => run.product_type === reading.productType && (!run.size_brand || run.size_brand === brand));
+  }
   async function draftLookup(reading, _branch, lookupSignal) {
-    const marks = referenceKey(reading.brand || reading.brandCandidate);
     const [runs, catalog] = await Promise.all([
-      store.read(['runs'], tx => tx.all('runs')),
+      localRuns(reading),
       isOnline() ? lookup(reading.style, lookupSignal).catch(() => null) : null,
     ]);
     const exact = styleKey(reading.style);
     const products = (catalog?.products || []).filter(row => styleKey(row.estilo) === exact)
       .map(row => ({ ...row, legacy: true, size_run_id: null }));
-    return { products, runs: runs.filter(run => run.product_type === reading.productType &&
-      (!run.size_brand || run.size_brand === marks)), complete: catalog?.complete !== false };
+    return { products, runs, complete: catalog?.complete !== false };
+  }
+  async function catalogLookup(reading, branch, lookupSignal) {
+    const [catalog, drafts] = await Promise.all([dynamicCatalog.lookup(reading, branch, lookupSignal), localRuns(reading)]);
+    return { ...catalog, runs: [...(catalog.runs || []), ...drafts] };
   }
   async function evaluate(reading, branch, lookupSignal = signal) {
-    const dynamicLookup = draftOnly ? draftLookup : dynamicCatalog?.lookup;
+    const dynamicLookup = draftOnly ? draftLookup : dynamicCatalog && catalogLookup;
     try { return await classify(reading, lookup, lookupSignal, { branch, dynamicLookup }); }
     catch (error) {
       signal.throwIfAborted();
@@ -109,8 +116,8 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
     const incident = duplicate && candidate && !physicalDistinct && !conflict ? 'duplicate' : result.incident;
     const ready = !draftOnly && candidate && !conflict && incident !== 'duplicate' && !(patch.escalated ?? row.escalated);
     return { ...row, reading, readingKey: readingKey(reading), incident, candidates: result.candidates, candidate,
-      runChoices: result.runs || [],
-      references: (result.references || []).map(({ estilo, color, marca, acabado, corrida }) => ({ estilo, color, marca, acabado, corrida })),
+      runChoices: result.runs || row.runChoices || [],
+      references: (result.references || row.references || []).map(({ estilo, color, marca, acabado, corrida }) => ({ estilo, color, marca, acabado, corrida })),
       physicalDistinct, duplicate, state: ready ? 'ready' : 'review', error: '',
       escalated: patch.escalated ?? row.escalated ?? false,
       reviewReason: text(patch.reviewReason ?? row.reviewReason, 240), quantity: patch.quantity ?? row.quantity, revision: (row.revision || 0) + 1 };
@@ -358,6 +365,26 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
         await tx.put('runs', value);
         return { ...value, created: true };
       });
+    },
+    async promoteRun(id, patch) {
+      allowed();
+      if (draftOnly || !dynamicCatalog?.define || !workflow.canDefineRun) {
+        throw Error('La cuenta no puede publicar corridas maestras en este entorno.');
+      }
+      const row = await store.read(['captures'], tx => editable(tx, id));
+      if (patch.expected && (patch.expected.revision !== row.revision || patch.expected.cloudVersion !== row.cloudVersion)) {
+        throw Error('La lectura cambió. Abre su versión actual.');
+      }
+      branchAllowed(row.branch);
+      const reading = reviewedReading(row.reading, patch.reading);
+      const proposal = (await localRuns(reading)).find(run => run.id === reading.run);
+      if (!proposal || !proposal.size_values.includes(dynamicSizeKey(reading.size))) {
+        throw Error('Selecciona una propuesta local que incluya la talla de esta lectura.');
+      }
+      const master = await dynamicCatalog.define({ ...reading, brand: proposal.size_brand }, row.branch,
+        { name: proposal.nombre, system: proposal.size_system, sizes: proposal.size_values }, signal);
+      return workflow.review(id, { ...patch, candidate: '', reading: { ...reading, run: master.id,
+        provenance: { ...reading.provenance, run: { source: 'catalog' } } } });
     },
     async createPresentation(id, values, expected) {
       allowed();

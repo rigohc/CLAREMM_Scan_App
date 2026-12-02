@@ -46,7 +46,7 @@ module.exports = async ({ send, evaluate, go, until, viewport, screenshotsDir, t
   assert.ok(await evaluate("new URLSearchParams(location.search).get('rol')==='operator'"));
   await until(async()=>JSON.stringify(await registrations()) === JSON.stringify(['/']));
   await until(()=>evaluate("navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js')"));
-  assert.deepEqual((await evaluate('caches.keys()')).sort(), ['independiente',cache[1]]);
+  assert.deepEqual((await evaluate('caches.keys()')).sort(), ['claremmscan-v58-release','independiente',previousCache,cache[1],'rastro-v2-shell-10'].sort());
   assert.equal(await evaluate('localStorage.getItem('+JSON.stringify(original)+')'),sample);
   assert.equal(await evaluate('localStorage.getItem('+JSON.stringify(unrelated)+')'),'[]');
   assert.equal(await evaluate(`new Promise((resolve,reject)=>{
@@ -105,6 +105,6 @@ module.exports = async ({ send, evaluate, go, until, viewport, screenshotsDir, t
   await go('/platform');
   await heading('Plataforma');
   assert.ok(await evaluate("document.querySelector('#rastro-main').textContent.includes('Inicia sesión en Rastro')"));
-  console.log(JSON.stringify({deepLinks:controls.length,legacyAlias:true,offline:true,legacyCachesRetired:true,
+  console.log(JSON.stringify({deepLinks:controls.length,legacyAlias:true,offline:true,legacyCachesPreserved:true,
     indexedDBPreserved:true,queuesPreserved:true,realLogin,platformProtected:true}));
 };

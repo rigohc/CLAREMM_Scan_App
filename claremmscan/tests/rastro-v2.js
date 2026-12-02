@@ -133,10 +133,20 @@ function stubSupabase(userId = 'test-user') {
       getUser: async () => ({ data: { user: state.session.user } }),
       onAuthStateChange: listener => { state.auth = listener; },
     },
-    rpc(name, { p_intent: intent, p_style: exactStyle }) {
+    rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand }) {
       return { async abortSignal(signal) {
         signal.throwIfAborted();
+        if (name === 'rastro_scan_define_run' && userId === 'draft-operator' && state.role === 'admin') {
+          state.masterRun = { id: 'master-ropa-eu', nombre: '36 a 46', size_system: 'EU', size_brand: brand,
+            product_type: 'ropa', size_values: sizes };
+          return { data: state.masterRun };
+        }
         if (name === 'rastro_scan_presentations') {
+          if (userId === 'draft-operator') return { data: {
+            products: state.masterRun ? [{ id: 'fixture-ropa', estilo: 'LIBETY', color: 'GRIS', marca: 'OCMI',
+              acabado: 'TEXTIL', corrida: '36 a 46', size_run_id: state.masterRun.id, product_type: 'ropa' }] : [],
+            runs: state.masterRun ? [state.masterRun] : [], complete: true,
+          } };
           const data = exactStyle === 'LIBETY' ? {
             products: [{ id: 'fixture-ropa', estilo: 'LIBETY', color: 'GRIS', marca: 'CMI', acabado: 'TEXTIL',
               corrida: '36 a 46', size_run_id: 'run-eu', product_type: 'ropa', precio: 1999 }],
@@ -863,6 +873,39 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('#scan-review-run').value.startsWith('draft:')"));
     assert.equal(await evaluate('window.fixture.receipts.length'),0);
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    const readDraft = () => evaluate(`(async () => {
+      const {openScanStore} = await import('/app/scan-store.mjs');
+      const db = await openScanStore('test-company','draft-operator');
+      try {
+        const stored = await db.read(['captures','photos','evidence','runs'], async tx => {
+          const [row] = await tx.all('captures');
+          const photo = await tx.get('photos',row.photoId);
+          const evidence = await tx.get('evidence',row.photoId);
+          const {id,eventId,sessionId,photoId,branch,actor,capturedAt,quantity,original} = row;
+          return {id,eventId,sessionId,photoId,branch,actor,capturedAt,quantity,original,brand:row.reading.brand,raw:photo.raw,runs:await tx.all('runs'),blob:evidence.blob};
+        });
+        const {blob,...result}=stored;
+        result.evidence = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())));
+        return result;
+      } finally { db.close(); }
+    })()`);
+    const beforeActivation = await readDraft();
+    await go('/app/?scan-pilot=1#/revision');
+    await ready('Centro de revisión');
+    await until(() => evaluate("document.querySelector('.scan-review-list')?.textContent.includes('LIBETY')"));
+    await click('.scan-review-list .scan-row-button');
+    await until(() => evaluate("document.querySelector('#scan-review-run')?.value.startsWith('draft:')"));
+    assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('Borrador local en este dispositivo')"));
+    assert.deepEqual(await readDraft(), beforeActivation);
+    await click('.scan-detail form button[type=submit]');
+    await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Publicar propuesta en el catálogo'&&!b.disabled)"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Publicar propuesta en el catálogo').click()");
+    await until(() => evaluate("document.querySelector('dialog[open] .button--primary')"));
+    await click('dialog[open] .button--primary');
+    await until(() => evaluate("document.querySelector('#scan-review-run')?.value==='master-ropa-eu'"));
+    assert.deepEqual(await readDraft(), beforeActivation);
+    assert.equal(await evaluate('window.fixture.receipts.length'),0);
+    console.log(JSON.stringify({ scannerRecovery: 'mismo borrador, evidencia, identificadores y datos al publicar la propuesta' }));
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: draftsScript.identifier });
     console.log(JSON.stringify({ scannerDraft: 'OCR de referencia, propuesta local, recarga offline y cero recibos de stock' }));
     if (cloudFixture) await require('./rastro-scan-cloud-browser.js')({
