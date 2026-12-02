@@ -56,7 +56,7 @@ module.exports = async function cloudBrowser({ send, evaluate, go, click, until,
   for (const size of ['21.0', '21.5']) {
     await evaluate(`{const input=document.getElementById('scan-review-size');input.value=${JSON.stringify(size)};input.dispatchEvent(new Event('input'));}`);
     await click('.scan-detail form button[type=submit]');
-    await until(() => evaluate("document.querySelector('.scan-feedback')?.textContent.includes('Lectura cotejada') && !document.querySelector('.scan-detail form button[type=submit]')?.disabled"));
+    await until(() => evaluate("document.querySelector('.scan-validation-status')?.textContent.includes('Lectura guardada') && document.querySelector('#scan-review-primary')?.disabled === false"));
   }
   const scopePresentBeforeReload = await evaluate("Boolean(localStorage.getItem('rastro-verified-scan-scope-v1'))");
   await send('Page.reload');

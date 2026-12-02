@@ -1,4 +1,4 @@
-const CACHE = 'rastro-shell-6';
+const CACHE = 'rastro-shell-7';
 const entry = '/app/index.html';
 const assetPaths = [
   '/', entry, '/saz-catalog/product-option-values.json', '/manifest.webmanifest', '/rastro/commercial.css', '/rastro/media/inicio.webp',

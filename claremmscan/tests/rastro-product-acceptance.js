@@ -176,7 +176,10 @@ module.exports=async ({send,evaluate,go,click,until,viewport,screenshotsDir,traf
   await measure('operator','Validar y confirmar la lectura de muestra',[
     ()=>tap('Revisar lecturas'),async()=>{await title('Centro de revisión');await until(()=>seen('.scan-review-list .scan-row-button'));await click('.scan-review-list .scan-row-button');},
     ()=>evaluate("{const input=document.querySelector('.scan-check input');if(input){input.checked=true;input.dispatchEvent(new Event('change'));}}"),
-    ()=>tap('Validar lectura'),()=>tap('Confirmar pares'),()=>tap('Confirmar pares'),
+    ()=>tap('Validar lectura'),
+    async()=>{await until(()=>evaluate("document.querySelector('#scan-queue-ready')?.textContent.includes('(1)')"));await click('#scan-queue-ready');},
+    ()=>tap('Confirmar pares'),()=>tap('Confirmar pares'),
+    async()=>{await until(()=>evaluate("!document.querySelector('.scan-review-list .scan-row-button')"));await click('#scan-queue-history');},
   ],()=>until(()=>evaluate("document.querySelector('main').textContent.includes('Recibo de muestra')")));
   await capture('Centro de revisión',390,'operator','Captura confirmada de muestra','La captura pasa de revisión a confirmada y tiene un recibo de demostración.');
   assert.equal(await dashboardPairs(),operatorPairs+1);
