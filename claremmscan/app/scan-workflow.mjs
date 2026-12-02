@@ -1,5 +1,5 @@
 import { classify, createCapture, evidenceFields, identity, orderedCaptures, readingFromLabel, readingKey, stockIntent, text, timestamp } from './scan-domain.mjs';
-import { styleKey } from './inventory-domain.mjs';
+import { colorKey, styleKey } from './inventory-domain.mjs';
 import { PHOTO_LIMIT } from './scan-store.mjs';
 import { similarFingerprint } from './recognition.mjs';
 import { barcodeStatus, dynamicSizeKey, isDynamicType, labelPrice, referenceKey } from './size-runs.mjs';
@@ -78,19 +78,21 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
     const runs = await store.read(['runs'], tx => tx.all('runs'));
     return runs.filter(run => run.product_type === reading.productType && (!run.size_brand || run.size_brand === brand));
   }
-  async function draftLookup(reading, _branch, lookupSignal) {
-    const [runs, catalog] = await Promise.all([
-      localRuns(reading),
-      isOnline() ? lookup(reading.style, lookupSignal).catch(() => null) : null,
-    ]);
+  async function historicalLookup(reading, lookupSignal) {
+    const catalog = isOnline() ? await lookup(reading.style, lookupSignal).catch(() => null) : null;
     const exact = styleKey(reading.style);
-    const products = (catalog?.products || []).filter(row => styleKey(row.estilo) === exact)
-      .map(row => ({ ...row, legacy: true, size_run_id: null }));
-    return { products, runs, complete: catalog?.complete !== false };
+    return { products: (catalog?.products || []).filter(row => styleKey(row.estilo) === exact)
+      .map(row => ({ ...row, legacy: true })), complete: catalog?.complete !== false };
+  }
+  async function draftLookup(reading, _branch, lookupSignal) {
+    const [runs, catalog] = await Promise.all([localRuns(reading), historicalLookup(reading, lookupSignal)]);
+    return { ...catalog, products: catalog.products.map(row => ({ ...row, size_run_id: null })), runs };
   }
   async function catalogLookup(reading, branch, lookupSignal) {
     const [catalog, drafts] = await Promise.all([dynamicCatalog.lookup(reading, branch, lookupSignal), localRuns(reading)]);
-    return { ...catalog, runs: [...(catalog.runs || []), ...drafts] };
+    const hasPresentation = catalog.products?.some(row => !row.legacy && colorKey(row.color) === colorKey(reading.color));
+    const historical = hasPresentation ? [] : (await historicalLookup(reading, lookupSignal)).products;
+    return { ...catalog, historical, runs: [...(catalog.runs || []), ...drafts] };
   }
   async function evaluate(reading, branch, lookupSignal = signal) {
     const dynamicLookup = draftOnly ? draftLookup : dynamicCatalog && catalogLookup;
@@ -117,7 +119,7 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
     const ready = !draftOnly && candidate && !conflict && incident !== 'duplicate' && !(patch.escalated ?? row.escalated);
     return { ...row, reading, readingKey: readingKey(reading), incident, candidates: result.candidates, candidate,
       runChoices: result.runs || row.runChoices || [],
-      references: (result.references || row.references || []).map(({ estilo, color, marca, acabado, corrida }) => ({ estilo, color, marca, acabado, corrida })),
+      references: (result.references || row.references || []).map(({ estilo, color, marca, acabado, corrida, legacy }) => ({ estilo, color, marca, acabado, corrida, legacy })),
       physicalDistinct, duplicate, state: ready ? 'ready' : 'review', error: '',
       escalated: patch.escalated ?? row.escalated ?? false,
       reviewReason: text(patch.reviewReason ?? row.reviewReason, 240), quantity: patch.quantity ?? row.quantity, revision: (row.revision || 0) + 1 };

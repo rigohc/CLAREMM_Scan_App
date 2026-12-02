@@ -57,7 +57,9 @@ async function classifyDynamic(reading, lookup, signal, branch) {
   const incident = result.complete === false ? 'conflict' : !key.size || !key.run || !key.brand || !key.material
     ? 'incomplete' : !run || !eligibleRuns.includes(run) ? 'size' : key.run.startsWith('draft:') ? 'draft' : eligible.length > 1 ? 'ambiguous'
       : eligible.length ? 'exact' : references.length && !colors.length ? 'color' : 'style';
-  return { incident, candidates, eligible, runs, references };
+  const known = new Set(references.map(row => row.id));
+  return { incident, candidates, eligible, runs,
+    references: [...references, ...(result.historical || []).filter(row => !known.has(row.id))] };
 }
 
 export async function classify(reading, lookup, signal, { dynamicLookup, branch } = {}) {

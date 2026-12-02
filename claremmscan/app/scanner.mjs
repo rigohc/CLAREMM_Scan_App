@@ -5,6 +5,7 @@ import { productHref } from './inventory-repository.mjs';
 import { dayKey } from './data.mjs';
 import { captureStates, incidents, text, timestamp } from './scan-domain.mjs';
 import { canvasBlob, prepareEvidence } from './recognition.mjs';
+import { loadScanReferences, scanReferenceHints, scanRunReferences } from './scan-references.mjs';
 import { barcodeStatus, dynamicSizeKey, inventoryUnit, isDynamicType, orderedSizes, productTypes } from './size-runs.mjs';
 
 const locations = [['room', 'Cuarto'], ['zone', 'Zona'], ['shelf', 'Estante']];
@@ -13,7 +14,8 @@ const readingFields = [['style', 'Estilo'], ['color', 'Color'], ['size', 'Talla'
 const provenanceLabels = { ocr: 'OCR', decoded: 'Código decodificado', inferred: 'Inferido',
   catalog: 'Catálogo', manual: 'Manual' };
 const suggestionFields = { style: 'estilo', color: 'color', brand: 'marca', material: 'acabado' };
-const emptyRunDraft = () => ({ mode: 'list', name: '', system: '', list: '', start: '', end: '', step: '' });
+const referenceFields = new Set(['marca', 'color', 'acabado']);
+const emptyRunDraft = () => ({ base: '', mode: 'list', name: '', system: '', list: '', start: '', end: '', step: '' });
 const auditNames = { capture: 'Captura', correct: 'Corrección', review: 'Revisión', reject: 'Rechazo',
   confirm: 'Confirmación', import_confirmed: 'Recibo anterior recuperado' };
 const sessionStates = { active: 'Activa', paused: 'En pausa', closed: 'Cerrada' };
@@ -293,8 +295,10 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     } }, h('div', { class: 'scan-fields' },
       Select({ id: 'scan-manual-type', label: 'Tipo de producto', current: manualReading.productType || '',
         values: [all('Por identificar'), ...entries(productTypes)], onChange: value => { manualReading.productType = value; } }),
-      readingFields.map(([key, label]) =>
-      Input({ id: 'scan-manual-' + key, label, value: manualReading[key], onInput: value => { manualReading[key] = value; } }))),
+      readingFields.map(([key, label]) => referenceInput({
+        id: 'scan-manual-' + key, key, label, value: manualReading[key],
+        onInput: value => { manualReading[key] = value; },
+      }))),
     h('button', { class: 'button button--primary', type: 'submit', disabled: busy }, 'Guardar lectura'));
   }
 
@@ -439,6 +443,20 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       && (!catalog || row.escalated);
   }
 
+  function referenceInput({ id, key, label, value, disabled, onInput, hints = [], remoteHints = false }) {
+    const field = suggestionFields[key];
+    const useCatalog = referenceFields.has(field);
+    const list = !disabled && (hints.length || useCatalog || remoteHints) ? id + '-options' : null;
+    const options = input => (useCatalog ? scanReferenceHints(field, input, hints) : hints).map(value => h('option', { value }));
+    return [
+      Input({ id, label, value, disabled, list, onInput: next => {
+        if (useCatalog && list) element.querySelector('#' + list)?.replaceChildren(...options(next));
+        onInput(next, list);
+      } }),
+      list && h('datalist', { id: list }, options(value)),
+    ];
+  }
+
   function readingInput(row, key, label, available) {
     const field = suggestionFields[key];
     const source = edited.provenance?.[key];
@@ -446,8 +464,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const hints = field ? [...new Set([...(row.references || []).map(item => item[field]),
       ...model.captures.filter(item => item.sessionId === row.sessionId).map(item => item.reading[key])].filter(Boolean))].slice(0, 20) : [];
     const styleHints = key === 'style' && available && workflow.styleHints;
-    const list = hints.length || styleHints ? 'scan-suggest-' + key : null;
-    function change(value) {
+    function change(value, list) {
       edited[key] = value;
       edited.provenance = { ...edited.provenance, [key]: { source: 'manual' } };
       if (!styleHints) return;
@@ -465,9 +482,9 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         } catch { /* Local and exact-style suggestions remain available offline. */ }
       }, 250);
     }
-    return h('div', { class: key === 'barcode' ? 'scan-barcode-field' : null }, Input({ id: 'scan-review-' + key, label, value: edited[key], disabled: !available, list,
-      onInput: change }),
-    list && h('datalist', { id: list }, hints.map(value => h('option', { value }))),
+    return h('div', { class: key === 'barcode' ? 'scan-barcode-field' : null }, referenceInput({
+      id: 'scan-review-' + key, key, label, value: edited[key], disabled: !available, onInput: change, hints, remoteHints: Boolean(styleHints),
+    }),
     (changed || source) && h('small', { class: 'scan-meta' }, provenanceLabels[changed && source?.source !== 'catalog' ? 'manual' : source?.source],
       !changed && source?.confidence != null ? ' · ' + Math.round(source.confidence * 100) + '%' : '',
       !changed && source?.confidence != null && source.confidence < .75 ? ' · Verificar' : ''));
@@ -489,6 +506,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const missing = edited.run && !selected ? [{ id: edited.run, name: 'Corrida guardada · vuelve a validar' }] : [];
     const size = dynamicSizeKey(edited.size);
     const outside = selected && size && !selected.size_values.includes(size);
+    const relatedRanges = (row.references || []).filter(item => colorKey(item.color) === colorKey(edited.color)).map(item => item.corrida);
+    const bases = runDraft ? scanRunReferences(relatedRanges, size) : [];
     const field = (key, label) => Input({ id: 'scan-run-' + key, label, value: runDraft[key], disabled: busy,
       onInput: value => { runDraft[key] = value; } });
     return h('div', { class: 'scan-location-form' },
@@ -514,6 +533,15 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       available && workflow.canDefineRun && Button({ label: runDraft ? 'Cerrar nueva corrida' : workflow.draftOnly ? 'Proponer corrida' : 'Crear corrida', disabled: busy || !workflow.draftOnly && !isOnline(),
         onClick: () => { runDraft = runDraft ? null : emptyRunDraft(); render(); } }),
       runDraft && available && h('div', { class: 'scan-fields' },
+        bases.length > 0 && Select({ id: 'scan-run-base', label: 'Corrida base CLAREMM',
+          values: [all('Elegir rango'), ...bases.map(base => ({
+            id: base.name, name: base.name + (Number(size) > 0 && !base.covers ? ' · talla fuera' : ''),
+          }))], current: runDraft.base, onChange: value => {
+            const base = bases.find(item => item.name === value);
+            runDraft.base = value;
+            if (base) Object.assign(runDraft, { mode: 'range', name: base.name, start: base.start, end: base.end, step: '' });
+            render();
+          } }),
         field('name', 'Nombre'), field('system', 'Sistema de tallas (MX, EU, letras…)'),
         Select({ id: 'scan-run-mode', label: 'Tipo de corrida', values: [{ id: 'list', name: 'Lista ordenada' }, { id: 'range', name: 'Rango numérico' }],
           current: runDraft.mode, onChange: value => { runDraft.mode = value; render(); } }),
@@ -595,7 +623,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       row.escalated && h('p', { class: 'scan-notice' }, 'En revisión de catálogo. Abre la ficha para cualquier cambio maestro.'),
       row.candidates.some(item => item.legacy) && h('p', { class: 'scan-notice' },
         'El catálogo contiene una ficha histórica del estilo. Verifica que corresponda a la etiqueta.'),
-      workflow.draftOnly && row.references?.filter(item => colorKey(item.color) === colorKey(edited.color))
+      row.references?.filter(item => item.legacy && colorKey(item.color) === colorKey(edited.color))
         .slice(0, 5).map(item => h('div', { class: 'scan-actions' },
           h('p', { class: 'scan-meta' }, 'Catálogo · ', [item.marca, item.acabado, item.corrida].filter(Boolean).join(' · ')),
           available && item.marca && edited.brand !== item.marca && Button({
@@ -752,6 +780,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     refreshTimer = setTimeout(() => { refreshTimer = null; void refresh(); }, 90);
   };
   workflow.changes.addEventListener('change', changed);
+  void loadScanReferences().then(() => { if (view && !closed) render(); }).catch(() => {});
   return {
     mount(next) {
       if (next.route.sessionId && next.route.sessionId !== view?.route.sessionId) {

@@ -846,10 +846,17 @@ async function run() {
     assert.deepEqual(await evaluate("['style','color','size','material','barcode','price'].map(k=>document.getElementById('scan-review-'+k).value)"),
       ['LIBETY','GRIS','40.0','TEXTIL','0000569764009','1999.00']);
     assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('OCMI · TEXTIL · 44.00-60.00')"));
+    await evaluate("{const field=document.getElementById('scan-review-brand');field.value='OCM';field.dispatchEvent(new Event('input'))}");
+    await until(() => evaluate("document.querySelector('#scan-review-brand-options option[value=OCMI]')"));
+    assert.ok(await evaluate("document.querySelector('#scan-review-color-options option[value=GRIS]')"));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Usar marca OCMI').click()");
     assert.equal(await evaluate("document.querySelector('#scan-review-brand').value"), 'OCMI');
     await evaluate("document.querySelector('.scan-transcription summary').click()");
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Proponer corrida').click()");
+    await until(() => evaluate("document.querySelector('#scan-run-base option[value=\"28.0–42.0\"]')"));
+    await evaluate("{const base=document.getElementById('scan-run-base');base.value='28.0–42.0';base.dispatchEvent(new Event('change'))}");
+    assert.deepEqual(await evaluate("['start','end','step'].map(k=>document.getElementById('scan-run-'+k).value)"), ['28.0','42.0','']);
+    await evaluate("{const mode=document.getElementById('scan-run-mode');mode.value='list';mode.dispatchEvent(new Event('change'))}");
     await evaluate(`{
       for (const [id,value] of Object.entries({name:'36 a 46',system:'EU',list:'36;38;40;42;44;46'})) {
         const field=document.getElementById('scan-run-'+id);field.value=value;field.dispatchEvent(new Event('input'));

@@ -1,14 +1,14 @@
-const CACHE = 'rastro-shell-4';
+const CACHE = 'rastro-shell-5';
 const entry = '/app/index.html';
 const assetPaths = [
-  '/', entry, '/manifest.webmanifest', '/rastro/commercial.css', '/rastro/media/inicio.webp',
+  '/', entry, '/saz-catalog/product-option-values.json', '/manifest.webmanifest', '/rastro/commercial.css', '/rastro/media/inicio.webp',
   '/rastro/media/inicio-movil.webp', '/rastro/media/escaner.webp',
   ...[
     'tokens.css', 'app.css', 'components.mjs', 'data.mjs', 'demo.mjs', 'dashboard.mjs', 'app.mjs',
     'navigation.mjs', 'legacy-entry.mjs', 'legacy-recovery.mjs', 'login.mjs',
     'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/inter.woff2', 'fonts/manrope.woff2',
     'inventory.css', 'inventory.mjs', 'inventory-domain.mjs', 'inventory-repository.mjs', 'inventory-demo.mjs', 'product.mjs',
-    'scanner.css', 'scanner.mjs', 'size-runs.mjs', 'scan-domain.mjs', 'scan-store.mjs', 'scan-workflow.mjs', 'scan-cloud.mjs', 'recognition.mjs',
+    'scanner.css', 'scanner.mjs', 'size-runs.mjs', 'scan-domain.mjs', 'scan-store.mjs', 'scan-workflow.mjs', 'scan-references.mjs', 'scan-cloud.mjs', 'recognition.mjs',
     'labels.mjs', 'labels.css', 'labels-domain.mjs', 'labels-symbols.mjs', 'labels-render.mjs',
     'labels-export.mjs', 'labels-repository.mjs', 'labels-worker.mjs', 'tenant.mjs', 'tenant-service.mjs', 'tenant.css',
     'operations.mjs', 'operations.css', 'operations-domain.mjs', 'operations-service.mjs', 'operations-files.mjs',
