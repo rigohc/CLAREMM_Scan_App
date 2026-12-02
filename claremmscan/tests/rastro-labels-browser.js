@@ -30,16 +30,6 @@ module.exports = async function labelsBrowser({ entry, send, evaluate, go, click
   };
   const button = async name => evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent===${JSON.stringify(name)}).click()`);
   await until(() => contains('#label-session', 'Selecciona una sesión'));
-  const sample = (await fs.readFile(path.join(screenshotsDir, 'rastro-decoder-prueba.png'))).toString('base64');
-  const decoded = await evaluate(`(async()=>{
-    const image = new Image();
-    image.src = 'data:image/png;base64,${sample}';
-    await image.decode();
-    const detector = new BarcodeDetector({formats:['code_128','qr_code']});
-    return (await detector.detect(image)).map(entry => [entry.format, entry.rawValue]);
-  })()`);
-  assert.ok(decoded.some(([format, value]) => format === 'code_128' && value === 'R000000001'), JSON.stringify(decoded));
-  assert.ok(decoded.some(([format, value]) => format === 'qr_code' && value === 'R000000001'), JSON.stringify(decoded));
   const background = await evaluate(`(async()=>{
     const { buildLabelFile } = await import('./labels-export.mjs');
     const { templates } = await import('./labels-domain.mjs');
@@ -50,7 +40,6 @@ module.exports = async function labelsBrowser({ entry, send, evaluate, go, click
     return {mime:pdf.type,pages:(await pdf.text()).includes('/Count 201 /Kids')};
   })()`);
   assert.deepEqual(background, { mime:'application/pdf', pages: true });
-  console.log(JSON.stringify({ decodedLabels: decoded }));
   await choose('#label-session', fixture.labelSession);
   await until(() => evaluate("!document.querySelector('#label-session')?.disabled && document.querySelectorAll('.label-table tbody tr').length >= 5"), 12_000);
   await click('#label-tab-template');
@@ -132,5 +121,5 @@ module.exports = async function labelsBrowser({ entry, send, evaluate, go, click
   }
   await until(() => contains('.label-table', 'Colocada'));
   console.log(JSON.stringify({ labelsBrowser: 'Plantilla, recorrido, impresión del navegador, verificación, colocación y recuperación de lote',
-    printCalls: printer.prints, pages: printer.pages, decoded, widths: [320,375,414,768,1440] }));
+    printCalls: printer.prints, pages: printer.pages, widths: [320,375,414,768,1440] }));
 };

@@ -105,8 +105,14 @@ jobs:
           RASTRO_CUTOVER_LOGIN=1 RASTRO_TEST_SCAN=1 RASTRO_TEST_SCAN_CLOUD=1 RASTRO_TEST_LABELS=1 RASTRO_TEST_OPERATIONS=1 RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" node claremmscan/tests/rastro-supabase-http.mjs
           node claremmscan/tests/rastro-operations.mjs entregables/rastro-ci
           node claremmscan/tests/rastro-labels.mjs entregables/rastro-ci
-          command -v pdftoppm >/dev/null || (sudo apt-get update && sudo apt-get install -y poppler-utils)
+          if ! command -v pdftoppm >/dev/null || ! command -v zbarimg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y poppler-utils zbar-tools
+          fi
           pdftoppm -png -r 576 -f 1 -l 1 -singlefile entregables/rastro-ci/rastro-etiquetas-prueba.pdf entregables/rastro-ci/rastro-decoder-prueba
+          decoded=$(zbarimg --quiet entregables/rastro-ci/rastro-decoder-prueba.png)
+          printf '%s\n' "$decoded" | grep -Fx 'CODE-128:R000000001'
+          printf '%s\n' "$decoded" | grep -Fx 'QR-Code:R000000001'
           RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" RASTRO_TEST_LABELS=1 RASTRO_TEST_OPERATIONS=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci
           RASTRO_CUTOVER_ACCEPTANCE=1 RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" node claremmscan/tests/rastro-v2.js entregables/rastro-ci/cutover
       - name: Optional capacity benchmark
