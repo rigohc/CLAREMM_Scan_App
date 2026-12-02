@@ -196,12 +196,13 @@ export async function connect() {
     onlyOrganization && pilot.capabilities?.includes(capability));
   const catalogWrites = isolated && settings.rastroCatalogWrites === true || allows('catalog');
   const normalizedKeys = isolated && (catalogWrites || settings.rastroInventoryKeys === true) || allows('normalized');
+  const scanDrafts = (isolated && settings.rastroScanDrafts === true) || allows('scan-drafts');
   const scanCloud = isolated && settings.rastroScanWrites === true && settings.rastroScanCloud === true || allows('scan');
   return { client, catalogWrites, normalizedKeys, permittedTenants, onlyOrganization, workerReady:pilot ? pilot.workerReady : undefined,
     scanWrites: isolated && settings.rastroScanWrites === true || scanCloud,
     tenantPilot: isolated && settings.rastroTenantPilot === true || Boolean(permittedTenants?.length), legacyOrganization: settings.rastroLegacyOrganization,
     authStorageKey: 'sb-' + new URL(settings.url).hostname.split('.')[0] + '-auth-token',
-    operationsPilot: isolated && settings.rastroOperationsPilot === true || allows('operations'), scanCloud,
+    operationsPilot: isolated && settings.rastroOperationsPilot === true || allows('operations'), scanCloud, scanDrafts,
     labelPilot: scanCloud && (isolated && settings.rastroLabelPilot === true || allows('labels')) };
 }
 

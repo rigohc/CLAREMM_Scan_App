@@ -85,6 +85,7 @@ let catalogWrites = false;
 let normalizedKeys = false;
 let scanWrites = false;
 let scanCloud = false;
+let scanDrafts = false;
 let labelPilot = false;
 let labelsView;
 let operationsPilot = false;
@@ -176,9 +177,10 @@ function startScanner(view) {
       const cloud = enabled && scanCloud ? createScanCloud({
         store, source: scanCloudSource(client, context), context, isOnline, onReceipt: invalidateStock,
       }) : null;
-      const workflow = scanWorkflow({ store, context, isOnline, cloud, lookup: repository.captureLookup,
+      const draftOnly = (scanDrafts || context.offlineScanDrafts) && !scanWrites && !context.offlineScanCloud;
+      const workflow = scanWorkflow({ store, context, isOnline, cloud, draftOnly, lookup: repository.captureLookup,
         dynamicCatalog: enabled ? scanPresentationCatalog(client, context.organization.id, invalidateStock) : null,
-        recognition: view.demo ? sample.recognition : recognitionService({ remote: !context.offline && (!onlyOrganization || scanCloud), isOnline,
+        recognition: view.demo ? sample.recognition : recognitionService({ remote: !context.offline && (!onlyOrganization || scanCloud || scanDrafts), isOnline,
           authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token }),
         allowConfirmation: context.canOperate && (view.demo || (context.managed ? scanCloud || context.offlineScanCloud
           : scanWrites || context.offlineScanWrites === true)),
@@ -563,7 +565,7 @@ function cacheVerifiedScope(context) {
       localStorage.setItem(verifiedScopeKey, JSON.stringify({ checkedAt: Date.now(), authStorageKey,
         context: { user: { id: user.id, email: user.email }, organization, branches, role, canOperate, offline: true,
           managed:context.managed, scoped:context.scoped, tenantPilot:context.tenantPilot,
-          offlineScanCloud: scanCloud, offlineScanWrites: scanWrites && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) } }));
+          offlineScanCloud: scanCloud, offlineScanDrafts: scanDrafts, offlineScanWrites: scanWrites && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) } }));
     }
   } catch { /* The app can continue without a reload fallback. */ }
 }
@@ -627,7 +629,7 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
     if (current.user) clearSessionViews(userId);
     state.set({ context, branch: context.organization ? rememberedBranch(context) : ALL_BRANCHES,
       pending: context.managed ? null : pendingCaptures(userId), loading: false });
-    if (scanWrites && context.canOperate) startScanner(state.get());
+    if ((scanWrites || scanDrafts) && context.canOperate) startScanner(state.get());
     await refreshDashboard();
   } catch {
     if (!request.signal.aborted && navigator.onLine) {
@@ -657,7 +659,7 @@ async function initialize() {
   }
   initializing = true;
   try {
-    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, labelPilot, operationsPilot,
+    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, scanDrafts, labelPilot, operationsPilot,
       tenantPilot,legacyOrganization,authStorageKey,permittedTenants,onlyOrganization,workerReady } = await connect());
     client.auth.onAuthStateChange((event, session) => {
       const version = ++authEventVersion;

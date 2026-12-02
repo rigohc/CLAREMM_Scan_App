@@ -82,10 +82,12 @@ const printedCode = /^(?:C[ÓO]DIGO(?: DE BARRAS)?\s*[:#]?\s*)?(\d{8}|\d{12,14})
 
 function literalLabel(value) {
   const lines = String(value || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const heading = lines[0]?.match(/^([A-Z0-9]+(?:-[A-Z0-9]+)*)\s+(.+)$/i);
+  const first = lines[0] || '';
+  const fieldLine = /^(?:TALLA|MARCA|PRECIO|CORRIDA|COLOR|ACABADO|C[ÓO]DIGO)\b/i;
+  const heading = fieldLine.test(first) ? null : first.match(/^([A-Z0-9]+(?:-[A-Z0-9]+)*)\s+(.+)$/i);
   const tail = heading?.[2] || '';
   const material = tail.match(finish);
-  const fields = lines.slice(1);
+  const fields = heading ? lines.slice(1) : lines;
   const priceLine = fields.find(line => line.startsWith('$'));
   const sizeLine = fields.map(line => line.match(/^(?:TALLA\s*[:#]?\s*)?(\d{1,6}(?:[.,]\d{1,3})?|\d{1,3}x\d{1,3}|(?:[2-9])?X{0,4}[SL]|M|UNITALLA)$/i)?.[1]).find(Boolean);
   const barcode = fields.map(line => line.match(printedCode)?.[1]).find(Boolean);

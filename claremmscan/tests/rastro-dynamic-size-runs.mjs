@@ -44,7 +44,17 @@ assert.equal((await classify(reviewed, null, null, lookup)).incident, 'exact');
 assert.equal((await classify({ ...reviewed, size: '40.5' }, null, null, lookup)).incident, 'size');
 assert.equal((await classify({ ...reviewed, material: 'PIEL' }, null, null, lookup)).incident, 'style');
 assert.equal(stockIntent({ reading: reviewed, candidate: 'presentation' }).size, '40.0');
-assert.equal(stockRows([{ type: 'ropa', unit:'pieza', size: 'XS' }], 'Juárez', false)[1][12], 'pieza');
+const [, exported] = stockRows([{ type: 'ropa', unit:'pieza', size: 'XS', price: 1999, barcode: label.barcode }], 'Juárez', false);
+assert.deepEqual([exported[12],exported[15],exported[16]], ['pieza',label.barcode,1999]);
+assert.equal(stockRows([{ type: 'calzado' }], 'Juárez', false)[0].length, 11);
+const compound = localLabels('LIBETY GRIS AZUL TEXTILZXY\nTALLA XS\n$1999\nCódigo de barras: 0000569764009\nROD410 NEGRO BLANCO PIEL\n21.5\n$450.50');
+assert.equal(compound.length, 2);
+assert.deepEqual([compound[0].color,compound[0].size,compound[0].brand,compound[0].price],
+  ['GRIS AZUL','XS',undefined,'1999.00']);
+assert.deepEqual([compound[1].color,compound[1].material,compound[1].price], ['NEGRO BLANCO','PIEL','450.50']);
+const partial = interpretedLabel({ size:'XS', productType:'ropa' }, 'TALLA XS', []);
+assert.equal(partial.style, '');
+assert.equal(partial.size, 'XS');
 console.log('Hotfix · transcripción LIBETY, códigos, tallas, corridas e identidad de presentación.');
 
 if (process.env.RASTRO_SUPABASE_STATUS_FILE) {

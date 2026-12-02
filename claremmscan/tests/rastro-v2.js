@@ -43,6 +43,13 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Content-Type', 'text/javascript');
     return res.end("self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));");
   }
+  const drafts = !serve && req.headers.referer?.includes('scan-drafts=1');
+  if (pathname === '/api/ocr' && drafts && req.method === 'POST') {
+    req.resume();
+    res.setHeader('Content-Type', 'application/json');
+    return res.end(JSON.stringify({ provider: 'fixture', labels: [{ style: 'LIBETY', productType: 'ropa', confidence: .82 }],
+      rawText: 'LIBETY GRIS TEXTILOCMI\n40.0\n$1999.0\nCódigo de barras: 0000569764009' }));
+  }
   if (pathname === '/api/supabase-config') {
     const scanPilot = req.headers.referer?.includes('scan-pilot=1');
     const cloud = !serve && cloudFixture && req.headers.referer?.includes('scan-cloud=1');
@@ -53,8 +60,8 @@ const server = http.createServer(async (req, res) => {
       : cloud
       ? { url: cloudFixture.url, publishableKey: cloudFixture.publishableKey,
         rastroScanWrites: true, rastroScanCloud: true, rastroInventoryKeys: true, rastroLabelPilot: Boolean(process.env.RASTRO_TEST_LABELS), rastroOperationsPilot: Boolean(process.env.RASTRO_TEST_OPERATIONS) }
-      : { url: scanPilot ? 'http://127.0.0.1:54321' : 'https://example.invalid',
-        publishableKey: 'fixture', rastroScanWrites: scanPilot };
+      : { url: scanPilot || drafts ? 'http://127.0.0.1:54321' : 'https://example.invalid',
+        publishableKey: 'fixture', rastroScanWrites: scanPilot, rastroScanDrafts: drafts };
     res.setHeader('Cache-Control', 'no-store');
     if (!config) {
       res.writeHead(503);
@@ -167,7 +174,9 @@ function stubSupabase(userId = 'test-user') {
           state.requests.push({ table, selected, scoped });
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
-            branches, products: selected.startsWith('id,estilo,color') ? inventory.map(row => ({ ...row, estilo: state.style })) : review,
+            branches, products: selected.startsWith('id,estilo,color') ? (userId === 'draft-operator'
+              ? [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', corrida:'44.00-60.00' }]
+              : inventory.map(row => ({ ...row, estilo: state.style }))) : review,
             estilo_corridas: [{ corridas: { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
             inventory_levels: levels, inventory_movements_relational: movements,
           }[table];
@@ -792,8 +801,70 @@ async function run() {
     await until(() => evaluate("window.fixture.lastIntent?.productType==='ropa' && document.querySelector('.scan-detail').textContent.includes('Confirmada')"));
     assert.deepEqual(await evaluate("[window.fixture.lastIntent.size, window.fixture.lastIntent.quantity, window.fixture.lastIntent.run]"), ['40.0',1,'run-eu']);
     console.log(JSON.stringify({ scannerClothing: 'talla exacta, corrida elegida y confirmación en piezas desde el navegador' }));
-
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    const draftsScript = await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: '(' + stubSupabase.toString() + ')("draft-operator"); window.fixture.role="admin";',
+    });
+    await go('/app/?scan-drafts=1#/escaner');
+    await until(() => evaluate("document.querySelector('#scan-new-room')"));
+    await click('.scan-side form button[type=submit]');
+    await until(() => evaluate("document.querySelector('#scan-open-camera')?.disabled === false"));
+    await evaluate(`(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 650; canvas.height = 460;
+      const c = canvas.getContext('2d');
+      c.fillStyle = '#625f59'; c.fillRect(0,0,650,460);
+      c.translate(55,95); c.rotate(-.12);
+      c.fillStyle = '#fff'; c.fillRect(0,0,548,330);
+      c.fillStyle = '#20251d'; c.font = 'bold 27px sans-serif'; c.fillText('LIBETY GRIS TEXTILOCMI', 32, 57);
+      c.font = 'bold 55px sans-serif'; c.fillText('40.0', 32, 134);
+      c.font = 'bold 34px sans-serif'; c.fillText('$1999.0', 32, 188);
+      c.font = '26px monospace'; c.fillText('0000569764009', 32, 260);
+      c.font = '20px sans-serif'; c.fillText('ETIQUETA SINTÉTICA · PRUEBA LOCAL', 32, 301);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([blob], 'libety-prueba-local.png', {type:'image/png'}));
+      const input = document.getElementById('scan-file-multi');
+      input.files = transfer.files; input.dispatchEvent(new Event('change'));
+    })()`);
+    await until(() => evaluate("document.querySelector('.scan-history').textContent.includes('1 foto')"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Procesar fotos').click()");
+    await until(() => evaluate("document.querySelector('.scan-history').textContent.includes('Por revisar')"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Revisar lecturas').click()");
+    await ready('Centro de revisión');
+    await click('.scan-review-list .scan-row-button');
+    assert.deepEqual(await evaluate("['style','color','size','material','barcode','price'].map(k=>document.getElementById('scan-review-'+k).value)"),
+      ['LIBETY','GRIS','40.0','TEXTIL','0000569764009','1999.00']);
+    assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('OCMI · TEXTIL · 44.00-60.00')"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Usar marca OCMI').click()");
+    assert.equal(await evaluate("document.querySelector('#scan-review-brand').value"), 'OCMI');
+    await evaluate("document.querySelector('.scan-transcription summary').click()");
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Proponer corrida').click()");
+    await evaluate(`{
+      for (const [id,value] of Object.entries({name:'36 a 46',system:'EU',list:'36;38;40;42;44;46'})) {
+        const field=document.getElementById('scan-run-'+id);field.value=value;field.dispatchEvent(new Event('input'));
+      }
+      [...document.querySelectorAll('button')].find(b=>b.textContent==='Guardar propuesta y seleccionar').click();
+    }`);
+    await until(() => evaluate("document.querySelector('#scan-review-run')?.value.startsWith('draft:')"));
+    assert.ok(await evaluate("![...document.querySelectorAll('button')].some(b=>/^Confirmar (pares|piezas)$/.test(b.textContent))"));
+    assert.equal(await evaluate('window.fixture.receipts.length'),0);
+    for (const width of [375, 1440]) {
+      await viewport(width);
+      await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), 'Revisión de ropa en modo borrador ' + width);
+      const proof = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, fromSurface: true });
+      await fs.writeFile(path.join(screenshotsDir, `rastro-libety-borrador-${width}.png`), Buffer.from(proof.data, 'base64'));
+    }
+    await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    await send('Page.reload');
+    await until(() => evaluate("document.querySelector('.scan-review-list')?.textContent.includes('LIBETY')"));
+    await click('.scan-review-list .scan-row-button');
+    assert.ok(await evaluate("document.querySelector('#scan-review-run').value.startsWith('draft:')"));
+    assert.equal(await evaluate('window.fixture.receipts.length'),0);
+    await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: draftsScript.identifier });
+    console.log(JSON.stringify({ scannerDraft: 'OCR de referencia, propuesta local, recarga offline y cero recibos de stock' }));
     if (cloudFixture) await require('./rastro-scan-cloud-browser.js')({
       send, evaluate, go, click, until, viewport, screenshotsDir, fixture: cloudFixture, sdk: await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_SDK, 'utf8'),
     });

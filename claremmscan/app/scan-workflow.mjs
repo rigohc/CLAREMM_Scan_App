@@ -1,7 +1,8 @@
 import { classify, createCapture, evidenceFields, identity, orderedCaptures, readingFromLabel, readingKey, stockIntent, text, timestamp } from './scan-domain.mjs';
+import { styleKey } from './inventory-domain.mjs';
 import { PHOTO_LIMIT } from './scan-store.mjs';
 import { similarFingerprint } from './recognition.mjs';
-import { barcodeStatus, labelPrice } from './size-runs.mjs';
+import { barcodeStatus, dynamicSizeKey, isDynamicType, labelPrice, referenceKey } from './size-runs.mjs';
 
 const pendingStates = new Set(['pending', 'confirmed', 'rejected']);
 const leaseTime = 150_000;
@@ -41,7 +42,7 @@ function reviewedReading(previous, patch = {}) {
 
 const recordLease = () => ({ token: crypto.randomUUID(), until: Date.now() + leaseTime });
 
-export function scanWorkflow({ store, context, lookup, dynamicCatalog, recognition, writer, cloud, allowConfirmation = Boolean(writer), isOnline, onReceipt = () => {} }) {
+export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly = false, recognition, writer, cloud, allowConfirmation = Boolean(writer), isOnline, onReceipt = () => {} }) {
   const actor = context.user.id;
   const organization = context.organization.id;
   const cancel = new AbortController();
@@ -72,8 +73,21 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, recogniti
     if (!capture || cloudOnly(capture) || capture.cloudConflict || capture.intent || pendingStates.has(capture.state)) throw Error('La lectura ya no admite cambios.');
     return capture;
   }
+  async function draftLookup(reading, _branch, lookupSignal) {
+    const marks = referenceKey(reading.brand || reading.brandCandidate);
+    const [runs, catalog] = await Promise.all([
+      store.read(['runs'], tx => tx.all('runs')),
+      isOnline() ? lookup(reading.style, lookupSignal).catch(() => null) : null,
+    ]);
+    const exact = styleKey(reading.style);
+    const products = (catalog?.products || []).filter(row => styleKey(row.estilo) === exact)
+      .map(row => ({ ...row, legacy: true, size_run_id: null }));
+    return { products, runs: runs.filter(run => run.product_type === reading.productType &&
+      (!run.size_brand || run.size_brand === marks)), complete: catalog?.complete !== false };
+  }
   async function evaluate(reading, branch, lookupSignal = signal) {
-    try { return await classify(reading, lookup, lookupSignal, { branch, dynamicLookup: dynamicCatalog?.lookup }); }
+    const dynamicLookup = draftOnly ? draftLookup : dynamicCatalog?.lookup;
+    try { return await classify(reading, lookup, lookupSignal, { branch, dynamicLookup }); }
     catch (error) {
       signal.throwIfAborted();
       if (error.code !== 'offline' && isOnline()) throw error;
@@ -93,10 +107,10 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, recogniti
       || (result.incident === 'exact' ? result.eligible[0]?.id : '') || '';
     const conflict = result.incident === 'conflict';
     const incident = duplicate && candidate && !physicalDistinct && !conflict ? 'duplicate' : result.incident;
-    const ready = candidate && !conflict && incident !== 'duplicate' && !(patch.escalated ?? row.escalated);
+    const ready = !draftOnly && candidate && !conflict && incident !== 'duplicate' && !(patch.escalated ?? row.escalated);
     return { ...row, reading, readingKey: readingKey(reading), incident, candidates: result.candidates, candidate,
       runChoices: result.runs || [],
-      references: (result.references || []).map(({ estilo, color, marca, acabado }) => ({ estilo, color, marca, acabado })),
+      references: (result.references || []).map(({ estilo, color, marca, acabado, corrida }) => ({ estilo, color, marca, acabado, corrida })),
       physicalDistinct, duplicate, state: ready ? 'ready' : 'review', error: '',
       escalated: patch.escalated ?? row.escalated ?? false,
       reviewReason: text(patch.reviewReason ?? row.reviewReason, 240), quantity: patch.quantity ?? row.quantity, revision: (row.revision || 0) + 1 };
@@ -115,7 +129,8 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, recogniti
   const workflow = {
     changes: store.changes,
     canCapture,
-    canConfirm: Boolean(allowConfirmation && canCapture),
+    canConfirm: Boolean(!draftOnly && allowConfirmation && canCapture),
+    draftOnly,
     async overview() {
       signal.throwIfAborted();
       return store.read(['sessions', 'photos', 'captures'], async tx => {
@@ -320,12 +335,29 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, recogniti
       });
     },
     styleHints: dynamicCatalog?.styleHints,
-    canDefineRun: Boolean(dynamicCatalog?.define && !context.scoped && ['admin', 'editor'].includes(context.role)),
+    canDefineRun: Boolean((draftOnly || dynamicCatalog?.define) && !context.scoped && ['admin', 'editor'].includes(context.role)),
     async defineRun(id, reading, run) {
       allowed();
       const row = await store.read(['captures'], tx => editable(tx, id));
       branchAllowed(row.branch);
-      return dynamicCatalog.define(reading, row.branch, run, signal);
+      if (!workflow.canDefineRun) throw Error('Se requiere permiso de catálogo para definir corridas.');
+      if (!draftOnly) return dynamicCatalog.define(reading, row.branch, run, signal);
+      const type = reading.productType;
+      const name = text(run.name);
+      const system = referenceKey(run.system).slice(0, 32);
+      const brand = referenceKey(reading.brand);
+      const sizes = run.sizes.map(dynamicSizeKey);
+      if (!isDynamicType(type) || !name || !system || !sizes.length || sizes.length > 100 ||
+        sizes.some(size => !size) || sizes.length !== new Set(sizes).size) throw Error('Completa nombre, sistema y tallas válidas.');
+      return store.write(['runs'], async tx => {
+        const key = JSON.stringify([type, brand, system, sizes.toSorted()]);
+        const existing = (await tx.all('runs')).find(item => item.key === key);
+        if (existing) return { ...existing, created: false };
+        const value = { id: 'draft:' + crypto.randomUUID(), key, nombre: name, size_system: system, size_brand: brand,
+          product_type: type, size_values: sizes };
+        await tx.put('runs', value);
+        return { ...value, created: true };
+      });
     },
     async createPresentation(id, values, expected) {
       allowed();
@@ -380,7 +412,7 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, recogniti
     },
     async confirm(id) {
       allowed();
-      if (!allowConfirmation) throw Error('La confirmación oficial está habilitada en el entorno de pruebas.');
+      if (!workflow.canConfirm) throw Error('La confirmación de existencias permanece deshabilitada en este modo.');
       await store.write(['captures', 'photos'], async tx => {
         const row = await editable(tx, id);
         branchAllowed(row.branch);
@@ -397,7 +429,7 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, recogniti
       return workflow.sync();
     },
     async sync(retry = false) {
-      if (!writer || !isOnline() || signal.aborted) return;
+      if (draftOnly || !writer || !isOnline() || signal.aborted) return;
       if (syncing) {
         await syncing;
         if (!signal.aborted) return workflow.sync(retry);

@@ -16,10 +16,18 @@ La transcripción de referencia produce estilo `LIBETY`, color `GRIS`, acabado `
 
 La foto preparada para evidencia se conserva al generar la copia para análisis. La lectura aplica la orientación EXIF y puede corregir una inclinación o sesgo moderado cuando detecta las esquinas de un solo código. Cuando `BarcodeDetector` está disponible, se compara el valor decodificado con el impreso. El OCR impreso y la revisión manual cubren las plataformas donde no está disponible el detector. [Especificación de BarcodeDetector](https://wicg.github.io/shape-detection-api/#barcode-detection-api)
 
+El preflight de solo lectura encontró cuatro fichas LIBETY. Para GRIS, el catálogo CLAREMM registra la marca `OCMI`, el acabado `TEXTIL` y la corrida `44.0–60.0`. En revisión se muestra como referencia editable. La talla transcrita `40.0` queda fuera de ese rango.
+
+## Piloto de captura
+
+La capacidad `scan-drafts` habilita OCR autenticado mediante el contrato de admisión existente. El navegador guarda las fotos, lecturas y propuestas de corridas en IndexedDB por empresa y usuario, con recarga sin conexión. Administradores y editores pueden proponer corridas numéricas u ordenadas en ese dispositivo. La confirmación y el guardado de corridas maestras mantienen su control independiente.
+
+En un despliegue de producción de Vercel, `scan-drafts` se activa cuando la configuración del piloto supera la validación del host y UUID. `RASTRO_PILOT_SCAN_DRAFTS=0` suspende el modo. `RASTRO_PILOT_SCAN_DRAFTS=1` permite probarlo explícitamente en otro despliegue del piloto. Las capacidades `scan`, `labels`, `operations` y el worker conservan sus controles previos. [Variables de sistema de Vercel](https://vercel.com/docs/environment-variables/system-environment-variables#vercel_env)
+
 ## Migración y verificación
 
 La migración adicional es `20261202000001_rastro-dynamic-size-runs.sql`. Extiende `corridas` y `products` y utiliza las tablas de variantes, existencias y movimientos existentes. Las corridas históricas conservan sus requisitos numéricos. La migración se ejecuta en una transacción y verifica las funciones previas que modifica. No requiere actualizar fichas, tallas, saldos ni migraciones históricas.
 
 El ensayo de publicación usa el manifiesto versionado de Supabase en un entorno local aislado. La suite de este hotfix se ejecuta con `node claremmscan/tests/rastro-dynamic-size-runs.mjs`. Con `RASTRO_SUPABASE_STATUS_FILE` y `RASTRO_TEST_DEPS` configurados para el Supabase local, la misma suite verifica los RPC, permisos, recibos, existencias, ficha, etiquetas y exclusión de SAZ. La prueba de Chromium usa `RASTRO_TEST_SCAN=1 node claremmscan/tests/rastro-v2.js <directorio-temporal>`.
 
-Antes de habilitar el flujo en CLAREMM, validar la lectura con la fotografía física y la cámara objetivo. La publicación requiere autorización para esta migración exacta y la capacidad existente de escáner, con los permisos de las sucursales y del catálogo comprobados.
+El modo borrador utiliza los contratos instalados y permite que el equipo valide el OCR con la fotografía física. Para habilitar corridas maestras y confirmación oficial se requiere autorización para esta migración exacta y las pruebas controladas de permisos por sucursal y catálogo.

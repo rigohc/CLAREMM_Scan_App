@@ -10,7 +10,7 @@ const response = request => new Promise((resolve, reject) => {
 
 export async function openScanStore(organization, actor) {
   const key = JSON.stringify([organization, actor]);
-  const opening = indexedDB.open('rastro-scan-v1:' + key, 2);
+  const opening = indexedDB.open('rastro-scan-v1:' + key, 3);
   opening.onupgradeneeded = event => {
     const db = opening.result;
     const upgrade = opening.transaction;
@@ -19,6 +19,8 @@ export async function openScanStore(organization, actor) {
       upgrade.objectStore('photos').createIndex('fingerprint', 'fingerprint', { unique: true });
       for (const name of ['photos', 'captures']) upgrade.objectStore(name).createIndex('sessionId', 'sessionId');
     }
+    db.createObjectStore('runs', { keyPath: 'id' });
+    if (event.oldVersion >= 2) return;
     db.createObjectStore('usage', { keyPath: 'id' });
     const captures = upgrade.objectStore('captures');
     captures.createIndex('readingKey', 'readingKey');

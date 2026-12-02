@@ -105,7 +105,7 @@ export function readingFromLabel(label = {}) {
     barcode: text(label.barcode, 100), barcodeFormat: text(label.barcodeFormat, 24),
     decodedBarcode: text(label.decodedBarcode, 100), barcodeWarning: text(label.barcodeWarning, 24),
     unresolved: text(label.unresolved), brandCandidate: text(label.brandCandidate),
-    currency: label.currency === 'MXN' ? label.currency : '', runHint: text(label.runHint), run: text(label.run, 36),
+    currency: label.currency === 'MXN' ? label.currency : '', runHint: text(label.runHint), run: text(label.run, 42),
     provenance,
     confidence: Number.isFinite(label.confidence) ? Math.max(0, Math.min(1, label.confidence)) : null,
   };

@@ -364,7 +364,7 @@ select pg_temp.rastro_hotfix_replace('public.rastro_ops_stock(uuid,uuid,uuid,tex
   'group by p.id,public.rastro_ops_size(v.size)', 'group by p.id,sizes.size');
 select pg_temp.rastro_hotfix_replace('public.rastro_ops_stock(uuid,uuid,uuid,text,integer,boolean)',
   '''brand'',p.marca,''run'',p.corrida', $part$'brand',p.marca,'run',p.corrida,'type',p.product_type,
-    'material',p.acabado,'barcode',p.codigo_barras,'sizeSystem',(select c.size_system from public.corridas c
+    'material',p.acabado,'barcode',p.codigo_barras,'price',p.precio,'sizeSystem',(select c.size_system from public.corridas c
       where c.id=p.size_run_id and c.organization_id=p_org),'unit',case when p.product_type='calzado' then 'par' else 'pieza' end$part$);
 select pg_temp.rastro_hotfix_replace('public.rastro_ops_stock(uuid,uuid,uuid,text,integer,boolean)',
   'peer.organization_id=p_org and peer.activo and peer.id<>p.id', 'peer.organization_id=p_org and peer.activo and peer.product_type=''calzado'' and peer.id<>p.id');

@@ -292,7 +292,7 @@ async function recognize(req, res) {
   if (process.env.RASTRO_ENVIRONMENT === 'pilot') {
     const { pilotCapabilities } = require('./supabase-config');
     const pilot = pilotCapabilities(process.env.SUPABASE_URL);
-    if (!pilot?.capabilities.includes('scan')) {
+    if (!pilot?.capabilities.some(capability => capability === 'scan' || capability === 'scan-drafts')) {
       return send(res, 503, {error:'pilot_scan_unavailable',message:'El reconocimiento cloud está pendiente de habilitar en el piloto.'});
     }
     if (typeof body.organization !== 'string' || body.organization.toLowerCase() !== pilot.organization) {

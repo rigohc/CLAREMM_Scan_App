@@ -66,6 +66,14 @@ async function run() {
   assert.match(saasDenied.headers['X-Request-Id'],/^[a-f0-9-]{36}$/);
   assert.equal(saasDenied.headers['Cache-Control'],'no-store');
   assert.equal((await request({image,organization:'no-válida',branch:scope.branch},{authorization})).code,400);
+  Object.assign(process.env, { RASTRO_ENVIRONMENT: 'pilot', VERCEL_ENV: 'production',
+    SUPABASE_URL: 'https://pilot.example.test', RASTRO_PILOT_SUPABASE_HOST: 'pilot.example.test',
+    RASTRO_PILOT_ORGANIZATION_ID: scope.organization, RASTRO_PILOT_SCHEMA_READY: '0' });
+  assert.equal((await request({image,...scope,preserveTranscription:true},{authorization})).code,200);
+  assert.equal((await request({image,...scope,preserveTranscription:true})).code,401);
+  assert.equal((await request({image,...scope,organization:scope.branch,preserveTranscription:true},{authorization})).code,403);
+  process.env.RASTRO_PILOT_SCAN_DRAFTS='0';
+  assert.equal((await request({image,...scope,preserveTranscription:true},{authorization})).code,503);
   console.log('OCR · contratos anterior y literal, Gemini, OpenAI, conteo de intentos y validación, con proveedores simulados.');
 }
 

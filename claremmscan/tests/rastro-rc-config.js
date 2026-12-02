@@ -5,8 +5,10 @@ const id='60000000-0000-4000-8000-000000000001';
 
 async function test(){
  const keys=['RASTRO_ENVIRONMENT','SUPABASE_URL','SUPABASE_PUBLISHABLE_KEY','RASTRO_STAGING_SUPABASE_HOST','RASTRO_STAGING_ORGANIZATIONS','RASTRO_STAGING_CAPABILITIES',
-  'RASTRO_PILOT_SUPABASE_HOST','RASTRO_PILOT_ORGANIZATION_ID','RASTRO_PILOT_SCHEMA_READY','RASTRO_PILOT_ADOPTED','RASTRO_PILOT_CAPABILITIES','RASTRO_PILOT_WORKER_READY'];
+  'RASTRO_PILOT_SUPABASE_HOST','RASTRO_PILOT_ORGANIZATION_ID','RASTRO_PILOT_SCHEMA_READY','RASTRO_PILOT_ADOPTED','RASTRO_PILOT_CAPABILITIES','RASTRO_PILOT_WORKER_READY','RASTRO_PILOT_SCAN_DRAFTS','VERCEL_ENV'];
  const initial=keys.map(key=>process.env[key]);
+ delete process.env.VERCEL_ENV;
+ delete process.env.RASTRO_PILOT_SCAN_DRAFTS;
  const config=(environment,url,host,organizations,expected=200)=>{
   Object.assign(process.env,{RASTRO_ENVIRONMENT:environment,SUPABASE_URL:url,SUPABASE_PUBLISHABLE_KEY:'public-fixture',
     RASTRO_STAGING_SUPABASE_HOST:host,RASTRO_STAGING_ORGANIZATIONS:organizations,RASTRO_STAGING_CAPABILITIES:'scan,operations,bogus'});
@@ -27,6 +29,13 @@ async function test(){
   assert.equal((await config('pilot','https://otro.example.test','pilot.example.test',id,503)).error,'pilot_not_configured');
   assert.deepEqual((await config('pilot','https://pilot.example.test','pilot.example.test',id)).pilot,
     {organization:id,capabilities:[],managed:false,workerReady:false});
+  process.env.VERCEL_ENV='production';
+  assert.deepEqual((await config('pilot','https://pilot.example.test','pilot.example.test',id)).pilot,
+    {organization:id,capabilities:['scan-drafts'],managed:false,workerReady:false});
+  process.env.RASTRO_PILOT_SCAN_DRAFTS='0';
+  assert.deepEqual((await config('pilot','https://pilot.example.test','pilot.example.test',id)).pilot.capabilities,[]);
+  delete process.env.RASTRO_PILOT_SCAN_DRAFTS;
+  process.env.VERCEL_ENV='preview';
   process.env.RASTRO_PILOT_SCHEMA_READY='1';
   assert.deepEqual((await config('pilot','https://pilot.example.test','pilot.example.test',id)).pilot,
     {organization:id,capabilities:['scan','operations'],managed:true,workerReady:true});

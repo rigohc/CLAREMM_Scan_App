@@ -1,5 +1,6 @@
 import { navigate } from './navigation.mjs';
 import { Button, ConfirmDialog, EmptyState, Icon, Input, PageHeader, Select, StatusBadge, Toast, h, replaceContents } from './components.mjs';
+import { colorKey } from './inventory-domain.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { dayKey } from './data.mjs';
 import { captureStates, incidents, text, timestamp } from './scan-domain.mjs';
@@ -368,6 +369,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   function notice() {
     return h('div', { class: 'scan-feedback', role: 'status', 'aria-live': 'polite' },
       error && h('p', { class: 'scan-error' }, error), message && h('p', { class: 'scan-notice' }, message),
+      workflow.draftOnly && h('p', { class: 'scan-notice' },
+        'Modo borrador. Las fotos, lecturas y propuestas se guardan en este dispositivo. La confirmación de existencias está deshabilitada.'),
       !isOnline() && h('p', { class: 'scan-notice' }, 'Sin conexión. Las capturas se guardan en este dispositivo.'));
   }
 
@@ -495,7 +498,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       } }),
       selected && h('p', { class: 'scan-meta' }, 'Tallas · ', selected.size_values.join(' · ')),
       outside && h('p', { class: 'scan-error', role: 'status' }, 'La talla queda fuera de esta corrida. Corrige la talla, elige otra corrida o solicita revisión.'),
-      available && workflow.canDefineRun && Button({ label: runDraft ? 'Cerrar nueva corrida' : 'Crear corrida', disabled: busy || !isOnline(),
+      available && workflow.canDefineRun && Button({ label: runDraft ? 'Cerrar nueva corrida' : workflow.draftOnly ? 'Proponer corrida' : 'Crear corrida', disabled: busy || !workflow.draftOnly && !isOnline(),
         onClick: () => { runDraft = runDraft ? null : emptyRunDraft(); render(); } }),
       runDraft && available && h('div', { class: 'scan-fields' },
         field('name', 'Nombre'), field('system', 'Sistema de tallas (MX, EU, letras…)'),
@@ -504,7 +507,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         runDraft.mode === 'range' ? [field('start', 'Inicial'), field('end', 'Final'), field('step', 'Incremento')]
           : field('list', 'Tallas separadas por punto y coma'),
         h('p', { class: 'scan-meta' }, edited.brand ? 'Marca · ' + edited.brand : 'Disponible para todas las marcas de esta categoría.'),
-        Button({ label: 'Guardar corrida y seleccionar', disabled: busy, onClick: () => action(async () => {
+        Button({ label: workflow.draftOnly ? 'Guardar propuesta y seleccionar' : 'Guardar corrida y seleccionar', disabled: busy, onClick: () => action(async () => {
           const sizes = orderedSizes(runDraft);
           if (!sizes.includes(dynamicSizeKey(edited.size))) throw Error('Incluye la talla capturada o corrígela antes de guardar la corrida.');
           const run = await workflow.defineRun(row.id, edited, { ...runDraft, sizes });
@@ -512,7 +515,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
           edited.provenance = { ...edited.provenance, run: { source: 'catalog' } };
           edited.candidate = '';
           choose(await saveReading(row));
-          message = run.created ? 'Corrida guardada y seleccionada.' : 'Se seleccionó la corrida equivalente del catálogo.';
+          message = workflow.draftOnly ? 'Corrida guardada como propuesta en este dispositivo.' :
+            run.created ? 'Corrida guardada y seleccionada.' : 'Se seleccionó la corrida equivalente del catálogo.';
         }) })));
   }
 
@@ -528,7 +532,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const unit = inventoryUnit(edited.productType);
     const symbolWarning = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
     const matchingRun = (row.runChoices || []).find(run => run.id === edited.run);
-    const canCreate = available && workflow.canDefineRun && isDynamicType(edited.productType) && !row.candidate
+    const canCreate = available && !workflow.draftOnly && workflow.canDefineRun && isDynamicType(edited.productType) && !row.candidate
       && edited.style && edited.color && edited.material && edited.brand && matchingRun?.size_values.includes(dynamicSizeKey(edited.size))
       && !row.candidates.some(item => item.legacy && item.brand === edited.brand && item.material === edited.material)
       && !['invalid', 'mismatch'].includes(symbolWarning);
@@ -576,7 +580,17 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       h('div', { class: 'scan-panel-title' }, h('h3', {}, 'Lectura y ficha'), StatusBadge({ label: incidents[row.incident], tone: row.incident === 'exact' ? 'success' : 'warning' })),
       row.escalated && h('p', { class: 'scan-notice' }, 'En revisión de catálogo. Abre la ficha para cualquier cambio maestro.'),
       row.candidates.some(item => item.legacy) && h('p', { class: 'scan-notice' },
-        'Hay una ficha histórica del estilo. Solicita revisión de catálogo si corresponde a esta presentación.'),
+        'El catálogo contiene una ficha histórica del estilo. Verifica que corresponda a la etiqueta.'),
+      workflow.draftOnly && row.references?.filter(item => colorKey(item.color) === colorKey(edited.color))
+        .slice(0, 5).map(item => h('div', { class: 'scan-actions' },
+          h('p', { class: 'scan-meta' }, 'Catálogo · ', [item.marca, item.acabado, item.corrida].filter(Boolean).join(' · ')),
+          available && item.marca && edited.brand !== item.marca && Button({
+            label: 'Usar marca ' + item.marca, onClick: () => {
+              edited.brand = item.marca;
+              edited.provenance = { ...edited.provenance, brand: { source: 'catalog' } };
+              render();
+            },
+          }))),
       row.error && h('p', { class: 'scan-error' }, row.error),
       h('form', { class: 'scan-location-form', onsubmit: event => {
         event.preventDefault();
