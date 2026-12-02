@@ -1,3 +1,4 @@
+import { dynamicSizeKey, isDynamicType, productCategory } from './size-runs.mjs';
 import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
 
 export const MAX_LABELS = 5000;
@@ -57,12 +58,15 @@ export function flattenLabels(lines, facts, tracked = new Map(), currency) {
       && Number(run.talla_final) === corrida.final
       && globalThis.ClaremmCorridas.normalizeLine(run.linea) === globalThis.ClaremmCorridas.normalizeLine(product.linea));
     const step = assigned.length === 1 ? Number(assigned[0].incremento) : .5;
-    const valid = Boolean(line.receipt?.movement_id && product && sizeKey(line.receipt.size) === sizeKey(line.size)
+    const dynamic = isDynamicType(productCategory(product));
+    const valid = dynamic ? Boolean(line.receipt?.movement_id && dynamicSizeKey(line.receipt.size) === dynamicSizeKey(line.size)
+      && product?.size_run?.size_values.includes(dynamicSizeKey(line.size))) : Boolean(line.receipt?.movement_id && product && sizeKey(line.receipt.size) === sizeKey(line.size)
       && corrida.valid && assigned.length <= 1 && [.5, 1].includes(step) && numer >= corrida.inicial && numer <= corrida.final
       && ((numer - corrida.inicial) * 2) % (step * 2) === 0);
     return { ...line, ...unit, boxOrdinal: line.ordinal, unitOrdinal: unit.ordinal, ordinal: line.ordinal, snapshot: {
       ...(currency ? {currency} : {}),
       product: line.product, style: product?.estilo || line.style, color: product?.color || line.color, brand: product?.marca || '', size: line.size,
+      ...(dynamic && { type: productCategory(product), unit: 'pieza', sizeSystem: product?.size_run?.size_system }),
       price: product?.precio ?? null, run: product?.corrida || '', barcode: product?.codigo_barras || '', sku: product?.sku || '',
     }, state: current?.state || 'available', valid, code: current?.code || '', batch: current?.latest_batch,
     requested: current?.latest_batch ? 1 : 0, placedAt: current?.placed_at,
@@ -88,6 +92,7 @@ export function selectLabels(rows, filters) {
     if (filters.from && !(captured >= new Date(filters.from).getTime())) return false;
     if (filters.to && !(captured <= new Date(filters.to).getTime())) return false;
     if (!raw) return true;
+    if (row.snapshot.type && dynamicSizeKey(raw) === dynamicSizeKey(row.size)) return true;
     if (numericSize) return sizeKey(row.size) === numericSize;
     if (/^\d+$/.test(raw)) return styleKey(row.snapshot.style) === styleKey(raw) || sizeKey(raw) === sizeKey(row.size);
     const values = Object.values(row.snapshot).map(search.normalize);

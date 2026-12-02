@@ -3,6 +3,9 @@ import {
   identitySpellings, listItem, lookup, normalizeFilters, runStyleKey, sizeKey, styleKey, legacyRunKey,
 } from './inventory-domain.mjs';
 
+import { dynamicSizeKey, isDynamicType, productCategory } from './size-runs.mjs';
+
+const DYNAMIC_RUN = 'size_run:corridas!products_size_run_scope_fkey(id,nombre,linea,product_type,size_system,size_values)';
 const BASE_COLUMNS = 'id,estilo,color,marca,linea,sublinea,corrida,precio,estado,source_system,imagen,codigo_barras,updated_at';
 const REGISTRY = 'registry:saz_product_registry(id,estilo,color)';
 const LEVELS = 'variants:product_variants(id,size,levels:inventory_levels(branch_id,quantity))';
@@ -75,6 +78,36 @@ async function request(builder, signal) {
   return data || [];
 }
 
+export function scanPresentationCatalog(client, organization, invalidate) {
+  async function call(name, args, signal) {
+    const query = client.rpc(name, { p_org: organization, ...args });
+    const { data, error } = await (signal ? query.abortSignal(signal) : query);
+    if (error?.code === 'PGRST202') throw Error('El catálogo de tallas por tipo aún no está disponible en este entorno.');
+    if (error) throw Error(error.message);
+    return data;
+  }
+  return {
+    styleHints: (value, branch, signal) => {
+      const plan = search().plan(value);
+      const style = styleKey(value);
+      if (plan.wait || style.length < 3) return Promise.resolve([]);
+      return call('rastro_scan_style_hints', { p_branch: branch, p_style: style, p_prefix: plan.allowPrefix || (plan.mode === 'text' && /^[A-Z]{3,}$/.test(style)) }, signal);
+    },
+    lookup: (reading, branch, signal) => call('rastro_scan_presentations', { p_branch: branch,
+      p_style: styleKey(reading.style), p_type: reading.productType, p_brand: reading.brand || reading.brandCandidate || '' }, signal),
+    define: (reading, branch, run, signal) => call('rastro_scan_define_run', { p_branch: branch,
+      p_type: reading.productType, p_brand: reading.brand || '', p_name: run.name, p_system: run.system, p_sizes: run.sizes }, signal),
+    async create(reading, branch, signal) {
+      const id = await call('rastro_scan_create_presentation', { p_branch: branch, p_value: {
+        style: reading.style, color: reading.color, brand: reading.brand, material: reading.material, run: reading.run,
+        type: reading.productType, size: reading.size, price: reading.price || null, barcode: reading.barcode || '',
+      } }, signal);
+      invalidate();
+      return id;
+    },
+  };
+}
+
 export function supabaseInventorySource(client, context, { normalizedKeys = false } = {}) {
   const organization = context.organization.id;
   const branches = context.branches.map(branch => branch.id);
@@ -86,14 +119,16 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     const field = prefix ? prefix + '.branch_id' : 'branch_id';
     return branch === 'all' ? query.in(field, branches) : query.eq(field, branch);
   };
-  const sizeFilter = (query, alias, size) => normalizedKeys
-    ? query.eq(alias + '.rastro_inventory_size', size)
-    : query.in(alias + '.size', sizeSpellings(size));
+  const sizeFilter = (query, alias, size) => {
+    if (!sizeKey(size)) return query.eq(alias + '.size', size);
+    return normalizedKeys ? query.eq(alias + '.rastro_inventory_size', size)
+      : query.in(alias + '.size', sizeSpellings(size));
+  };
 
   return {
     async list({ filters, spec, branch, cursor, limit }, signal) {
       const hasBranch = branch !== 'all';
-      const size = sizeKey(filters.size);
+      const size = sizeKey(filters.size) || dynamicSizeKey(filters.size);
       const embeds = [BASE_COLUMNS, REGISTRY, LEVELS];
       if (size || hasBranch) embeds.push('matched:product_variants!inner(id' + (hasBranch ? ',present:inventory_levels!inner(branch_id)' : '') + ')');
       if (spec.globalSize) {
@@ -119,6 +154,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
           query.or(colorSpellings(filters.color).map(value => 'color.ilike.' + q(value)).join(','));
       }
       query = applySaz(applyText(query, spec, normalizedKeys), filters.saz);
+      if (filters.saz !== 'all') query = query.neq('source_system', 'rastro_dynamic_catalog');
       const [column, direction] = filters.order.split(':');
       const ascending = direction === 'asc';
       query = afterCursor(query, column, direction, cursor);
@@ -142,7 +178,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         return new Map(rows.map(({ product, runs }) => [product.id, { ...product, runs }]));
       }
       const records = await fetchGroups(ids, group => request(
-        products('id,estilo,color,marca,linea,corrida,precio,codigo_barras').in('id', group), signal));
+        products('id,estilo,color,marca,linea,corrida,precio,codigo_barras,source_system').in('id', group), signal));
       const styles = [...new Set(records.map(row => runStyleKey(row.estilo)))];
       const rows = await fetchGroups(styles, group => request(client.from('estilo_corridas')
         .select('estilo_key,corridas!inner(linea,talla_inicial,talla_final,incremento)')
@@ -154,7 +190,11 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         current.push(row.corridas);
         runs.set(row.estilo_key, current);
       }
-      return new Map(records.map(row => [row.id, { ...row, runs: runs.get(runStyleKey(row.estilo)) || [] }]));
+      const dynamic = records.filter(row => isDynamicType(productCategory(row)));
+      const details = dynamic.length ? await fetchGroups(dynamic.map(row => row.id), group => request(
+        products('id,' + DYNAMIC_RUN).in('id', group), signal)) : [];
+      const byId = new Map(details.map(row => [row.id, row.size_run]));
+      return new Map(records.map(row => [row.id, { ...row, size_run: byId.get(row.id), runs: runs.get(runStyleKey(row.estilo)) || [] }]));
     },
 
     async captureLookup(style, keys, signal) {
@@ -164,7 +204,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         return { products: rows.slice(0, MAX_RESULTS).map(row => row.product), runs: [...runs.values()].slice(0, MAX_RESULTS),
           complete: rows.length <= MAX_RESULTS && runs.size <= MAX_RESULTS };
       }
-      const base = products(BASE_COLUMNS);
+      const base = products(BASE_COLUMNS + ',acabado,departamento');
       const query = normalizedKeys ? base.eq('rastro_inventory_style', style) : base.in('estilo', keys);
       const [rows, links] = await Promise.all([
         request(query.order('id').limit(MAX_RESULTS + 1), signal),
@@ -180,7 +220,13 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       const [anchor] = await request(products(BASE_COLUMNS).eq('id', id).limit(1), signal);
       if (!anchor) return null;
       const keys = [...new Set([anchor.estilo, ...identitySpellings(anchor.estilo)])];
-      const group = products([BASE_COLUMNS, DETAILS, REGISTRY, LEVELS].join(','));
+      const dynamic = isDynamicType(productCategory(anchor));
+      if (dynamic) {
+        const [record] = await request(scope(products([BASE_COLUMNS, DETAILS, LEVELS, DYNAMIC_RUN].join(',')).eq('id', id), 'all'), signal);
+        return record ? { id, estilo: anchor.estilo, products: [record], runs: record.size_run ? [record.size_run] : [],
+          next: null, complete: true } : null;
+      }
+      const group = products([BASE_COLUMNS, DETAILS, REGISTRY, LEVELS].join(',')).neq('source_system', 'rastro_dynamic_catalog');
       const query = scope(normalizedKeys ? group.eq('rastro_inventory_style', styleKey(anchor.estilo)) : group.in('estilo', keys), 'all')
         .eq('registry.organization_id', organization).order('color').order('id').limit(DETAIL_PAGE_SIZE + 1);
       const [rows, links] = await Promise.all([

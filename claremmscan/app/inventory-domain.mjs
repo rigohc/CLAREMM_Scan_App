@@ -1,3 +1,5 @@
+import { dynamicSizeKey, isDynamicType, productCategory } from './size-runs.mjs';
+
 const search = () => globalThis.ClaremmInventorySearch;
 const runsCore = () => globalThis.ClaremmCorridas;
 const saz = () => globalThis.ClaremmSazPrepExcel;
@@ -64,6 +66,7 @@ export function normalizeFilters(value = {}) {
 }
 
 export function integrationStatus(product) {
+  if (isDynamicType(productCategory(product))) return { key: 'outside', label: 'Fuera del flujo SAZ', tone: 'neutral' };
   const state = search().normalize(product.estado);
   if (state === 'PRECARGADO SIN STOCK') return { key: 'pending', label: 'Precargado sin stock', tone: 'warning' };
   if (PENDING_SAZ.includes(state)) return { key: 'pending', label: 'Pendiente en SAZ', tone: 'warning' };
@@ -77,12 +80,13 @@ export function integrationStatus(product) {
 export function listItem(product, branches) {
   const allowed = new Set(branches.map(branch => branch.id));
   const run = runsCore().parseCorridaText(product.corrida, product.linea);
+  const dynamic = isDynamicType(productCategory(product));
   let pairs = 0;
   let outsidePairs = 0;
   const sizes = new Set();
   for (const variant of product.variants || []) {
-    const normalized = sizeKey(variant.size);
-    const inside = !run.valid || runsCore().corridaContainsSize(run, normalized);
+    const normalized = dynamic ? dynamicSizeKey(variant.size) : sizeKey(variant.size);
+    const inside = dynamic || !run.valid || runsCore().corridaContainsSize(run, normalized);
     for (const level of variant.levels) {
       if (!allowed.has(level.branch_id) || level.quantity <= 0) continue;
       if (inside) {
@@ -103,6 +107,8 @@ function rowRun(product, allRuns) {
 }
 
 export function presentRuns(detail, products) {
+  const dynamic = detail.runs.filter(run => run.size_values?.length);
+  if (dynamic.length) return dynamic;
   const canonical = detail.runs.map(row => ({
     id: row.id, linea: runsCore().normalizeLine(row.linea), inicial: Number(row.talla_inicial),
     final: Number(row.talla_final), incremento: Number(row.incremento), canonical: true,
@@ -127,6 +133,10 @@ export function productPresentation(detail, color, runId) {
   const products = detail.products.filter(product => colorKey(product.color) === color);
   const runs = presentRuns(detail, products);
   const preferred = products.find(product => product.id === detail.id) || products[0];
+  if (isDynamicType(productCategory(preferred))) {
+    return { products, product: preferred, run: preferred.size_run || null, runs, sources: products,
+      price: Number(preferred.precio), priceConflict: false };
+  }
   const run = runs.find(run => run.id === runId) || rowRun(preferred || {}, runs) || runs[0] || null;
   const sources = run ? products.filter(product => rowRun(product, runs)?.id === run.id) : products;
   const product = sources.find(entry => entry.id === preferred?.id) || sources[0] || preferred;
@@ -137,6 +147,27 @@ export function productPresentation(detail, color, runId) {
 
 export function buildSizeMatrix(presentation, branches) {
   const { products, runs, run } = presentation;
+  if (isDynamicType(productCategory(presentation.product))) {
+    const observed = new Map();
+    for (const variant of presentation.product.variants || []) {
+      const size = dynamicSizeKey(variant.size) || variant.size;
+      const quantities = observed.get(size) || branches.map(() => 0);
+      for (const level of variant.levels || []) {
+        const index = branches.findIndex(branch => branch.id === level.branch_id);
+        if (index >= 0) quantities[index] += Number(level.quantity);
+      }
+      observed.set(size, quantities);
+    }
+    const materialize = (size, note = '') => {
+      const quantities = observed.get(size) || branches.map(() => 0);
+      return { size, quantities, total: quantities.reduce((sum, value) => sum + value, 0), note };
+    };
+    const sizes = run?.size_values || [];
+    const rows = sizes.map(size => materialize(size));
+    const discrepancy = [...observed.keys()].filter(size => !sizes.includes(size)).map(size => materialize(size, 'Fuera de la corrida'));
+    const totals = branches.map((_, index) => rows.reduce((sum, row) => sum + row.quantities[index], 0));
+    return { rows, discrepancy, totals, total: totals.reduce((sum, value) => sum + value, 0), unit: 'pieza' };
+  }
   const branchIds = new Set(branches.map(branch => branch.id));
   const observed = new Map();
   for (const product of products) {

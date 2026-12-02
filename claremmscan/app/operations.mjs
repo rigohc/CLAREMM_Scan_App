@@ -434,11 +434,11 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
       h('section', { class: 'panel operations-panel' },
         h('h2', {}, registered ? 'Fichas vinculadas y precargadas' : pending ? 'Pendientes SAZ' : 'Existencias'),
         entries.length ? table(['Ficha','Talla', ...(registered ? ['Registro SAZ','Saldo registrado','Referencia']
-          : ['Pares Rastro', ...(pending ? ['Registro SAZ','Saldo registrado','Diferencia'] : ['Marca','Corrida'])])],
+          : [pending ? 'Pares Rastro' : 'Existencia', ...(pending ? ['Registro SAZ','Saldo registrado','Diferencia'] : ['Marca','Corrida'])])],
           entries.map(row => {
             const status = row.registered ? 'Vinculada' : /precargado/i.test(row.state + row.source) ? 'Precargada' : 'Sin vínculo';
             return [h('div', {}, context.scoped&&!context.demo ? h('strong',{},row.style) : h('a', { href: productHref(row.product) }, row.style), h('small', {}, row.color)), row.size || '—',
-              ...(registered ? [status,row.external,row.reference] : [row.pairs,
+              ...(registered ? [status,row.external,row.reference] : [pending ? row.pairs : row.pairs + ' ' + (row.unit || 'par'),
                 ...(pending ? [status,row.external,row.pairs - row.external] : [row.brand,row.run])])];
           }), 'Existencias por talla')
           : !busy && EmptyState({ title: activeBranch() ? 'Sin registros en este alcance' : 'Selecciona una sucursal', icon: 'report' }), pager()),

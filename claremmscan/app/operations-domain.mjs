@@ -109,8 +109,9 @@ export function batchRows(batch, rows) {
 }
 
 export function stockRows(rows, branch, pending) {
-  return [['Sucursal','Ficha','Estilo','Color','Marca','Talla','Corrida','Existencia Rastro','Registro SAZ','Existencia registrada','Diferencia'],
+  return [['Sucursal','Ficha','Estilo','Color','Marca','Talla','Corrida','Existencia Rastro','Registro SAZ','Existencia registrada','Diferencia', ...(!pending ? ['Tipo', 'Unidad', 'Sistema de talla', 'Acabado', 'Código de barras'] : [])],
     ...rows.map(row => [branch,row.product,row.style,row.color,row.brand,row.size,row.run,row.pairs,
       pending ? row.registered ? 'Vinculada' : /precargado/i.test(row.state + row.source) ? 'Precargada' : 'Sin vínculo' : '',
-      pending ? row.external : '', pending ? row.pairs - row.external : ''])];
+      pending ? row.external : '', pending ? row.pairs - row.external : '',
+      ...(!pending ? [row.type || 'calzado',row.unit || 'par',row.sizeSystem,row.material,row.barcode] : [])])];
 }

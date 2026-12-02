@@ -4,9 +4,15 @@ import { productHref } from './inventory-repository.mjs';
 import { dayKey } from './data.mjs';
 import { captureStates, incidents, text, timestamp } from './scan-domain.mjs';
 import { canvasBlob, prepareEvidence } from './recognition.mjs';
+import { barcodeStatus, dynamicSizeKey, inventoryUnit, isDynamicType, orderedSizes, productTypes } from './size-runs.mjs';
 
 const locations = [['room', 'Cuarto'], ['zone', 'Zona'], ['shelf', 'Estante']];
-const readingFields = [['style', 'Estilo'], ['color', 'Color'], ['size', 'Talla']];
+const readingFields = [['style', 'Estilo'], ['color', 'Color'], ['size', 'Talla'], ['brand', 'Marca'],
+  ['material', 'Acabado'], ['price', 'Precio (MXN)'], ['barcode', 'Código de barras']];
+const provenanceLabels = { ocr: 'OCR', decoded: 'Código decodificado', inferred: 'Inferido',
+  catalog: 'Catálogo', manual: 'Manual' };
+const suggestionFields = { style: 'estilo', color: 'color', brand: 'marca', material: 'acabado' };
+const emptyRunDraft = () => ({ mode: 'list', name: '', system: '', list: '', start: '', end: '', step: '' });
 const auditNames = { capture: 'Captura', correct: 'Corrección', review: 'Revisión', reject: 'Rechazo',
   confirm: 'Confirmación', import_confirmed: 'Recibo anterior recuperado' };
 const sessionStates = { active: 'Activa', paused: 'En pausa', closed: 'Cerrada' };
@@ -56,7 +62,9 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   let auditRows = null;
   let auditVersion;
   let auditError = '';
-  const manualReading = { style: '', color: '', size: '' };
+  let manualReading = {};
+  let runDraft;
+  let styleHintRequest;
   const filter = { branch: '', session: '', date: '', location: '', incident: '', actor: '', state: '', catalog: '' };
   const branchName = id => context.branches.find(branch => branch.id === id)?.name || 'Sucursal anterior';
   const current = () => model.sessions.find(session => session.status === 'active' && session.actor === context.user.id);
@@ -276,12 +284,15 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         edited = { ...capture.reading, candidate: '', quantity: 1, physicalDistinct: false, photo: capture.photoId,
           expected: { revision: capture.revision, cloudVersion: capture.cloudVersion } };
         filter.session = session.id;
-        Object.assign(manualReading, { style: '', color: '', size: '' });
+        manualReading = {};
         manualPhoto = '';
         showManual = false;
         navigate('#/revision');
       }, 'Lectura guardada para revisión.');
-    } }, h('div', { class: 'scan-fields' }, readingFields.map(([key, label]) =>
+    } }, h('div', { class: 'scan-fields' },
+      Select({ id: 'scan-manual-type', label: 'Tipo de producto', current: manualReading.productType || '',
+        values: [all('Por identificar'), ...entries(productTypes)], onChange: value => { manualReading.productType = value; } }),
+      readingFields.map(([key, label]) =>
       Input({ id: 'scan-manual-' + key, label, value: manualReading[key], onInput: value => { manualReading[key] = value; } }))),
     h('button', { class: 'button button--primary', type: 'submit', disabled: busy }, 'Guardar lectura'));
   }
@@ -386,6 +397,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   }
 
   function choose(row) {
+    styleHintRequest?.abort();
+    runDraft = null;
     selectedCapture = row.id;
     edited = { ...row.reading, candidate: row.candidate, quantity: row.quantity, physicalDistinct: row.physicalDistinct, photo: row.photoId || row.clarification?.[0], reviewReason: row.reviewReason,
       expected: { revision: row.revision, cloudVersion: row.cloudVersion } };
@@ -423,6 +436,86 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       && (!catalog || row.escalated);
   }
 
+  function readingInput(row, key, label, available) {
+    const field = suggestionFields[key];
+    const source = edited.provenance?.[key];
+    const changed = (edited[key] || '') !== (row.reading[key] || '');
+    const hints = field ? [...new Set([...(row.references || []).map(item => item[field]),
+      ...model.captures.filter(item => item.sessionId === row.sessionId).map(item => item.reading[key])].filter(Boolean))].slice(0, 20) : [];
+    const styleHints = key === 'style' && available && workflow.styleHints;
+    const list = hints.length || styleHints ? 'scan-suggest-' + key : null;
+    function change(value) {
+      edited[key] = value;
+      edited.provenance = { ...edited.provenance, [key]: { source: 'manual' } };
+      if (!styleHints) return;
+      styleHintRequest?.abort();
+      if (!isOnline() || value.trim().length < 3) return;
+      const request = new AbortController();
+      styleHintRequest = request;
+      setTimeout(async () => {
+        if (request.signal.aborted || closed || selectedCapture !== row.id) return;
+        try {
+          const suggestions = await styleHints(value, row.branch, request.signal);
+          if (request.signal.aborted || closed || selectedCapture !== row.id) return;
+          element.querySelector('#' + list)?.replaceChildren(
+            ...[...new Set([...suggestions, ...hints])].slice(0, 20).map(option => h('option', { value: option })));
+        } catch { /* Local and exact-style suggestions remain available offline. */ }
+      }, 250);
+    }
+    return h('div', {}, Input({ id: 'scan-review-' + key, label, value: edited[key], disabled: !available, list,
+      onInput: change }),
+    list && h('datalist', { id: list }, hints.map(value => h('option', { value }))),
+    (changed || source) && h('small', { class: 'scan-meta' }, provenanceLabels[changed && source?.source !== 'catalog' ? 'manual' : source?.source],
+      !changed && source?.confidence != null ? ' · ' + Math.round(source.confidence * 100) + '%' : '',
+      !changed && source?.confidence != null && source.confidence < .75 ? ' · Verificar' : ''));
+  }
+
+  function saveReading(row) {
+    return workflow.review(row.id, { reading: edited, candidate: edited.candidate, quantity: edited.quantity,
+      physicalDistinct: edited.physicalDistinct, reviewReason: edited.reviewReason, expected: edited.expected, escalated: false });
+  }
+
+  function dynamicRuns(row, available) {
+    if (!isDynamicType(edited.productType)) return null;
+    const choices = (row.runChoices || []).filter(run => run.product_type === edited.productType);
+    const selected = choices.find(run => run.id === edited.run);
+    const missing = edited.run && !selected ? [{ id: edited.run, name: 'Corrida guardada · vuelve a validar' }] : [];
+    const size = dynamicSizeKey(edited.size);
+    const outside = selected && size && !selected.size_values.includes(size);
+    const field = (key, label) => Input({ id: 'scan-run-' + key, label, value: runDraft[key], disabled: busy,
+      onInput: value => { runDraft[key] = value; } });
+    return h('div', { class: 'scan-location-form' },
+      Select({ id: 'scan-review-run', label: 'Corrida', values: [all('Sin seleccionar'), ...missing, ...choices.map(run => ({
+        id: run.id, name: [run.nombre, run.size_system, run.size_brand, size && !run.size_values.includes(size) ? 'talla fuera' : ''].filter(Boolean).join(' · '),
+      }))], current: edited.run || '', disabled: !available, onChange: value => {
+        edited.run = value;
+        edited.candidate = '';
+        edited.provenance = { ...edited.provenance, run: { source: 'catalog' } };
+        render();
+      } }),
+      selected && h('p', { class: 'scan-meta' }, 'Tallas · ', selected.size_values.join(' · ')),
+      outside && h('p', { class: 'scan-error', role: 'status' }, 'La talla queda fuera de esta corrida. Corrige la talla, elige otra corrida o solicita revisión.'),
+      available && workflow.canDefineRun && Button({ label: runDraft ? 'Cerrar nueva corrida' : 'Crear corrida', disabled: busy || !isOnline(),
+        onClick: () => { runDraft = runDraft ? null : emptyRunDraft(); render(); } }),
+      runDraft && available && h('div', { class: 'scan-fields' },
+        field('name', 'Nombre'), field('system', 'Sistema de tallas (MX, EU, letras…)'),
+        Select({ id: 'scan-run-mode', label: 'Tipo de corrida', values: [{ id: 'list', name: 'Lista ordenada' }, { id: 'range', name: 'Rango numérico' }],
+          current: runDraft.mode, onChange: value => { runDraft.mode = value; render(); } }),
+        runDraft.mode === 'range' ? [field('start', 'Inicial'), field('end', 'Final'), field('step', 'Incremento')]
+          : field('list', 'Tallas separadas por punto y coma'),
+        h('p', { class: 'scan-meta' }, edited.brand ? 'Marca · ' + edited.brand : 'Disponible para todas las marcas de esta categoría.'),
+        Button({ label: 'Guardar corrida y seleccionar', disabled: busy, onClick: () => action(async () => {
+          const sizes = orderedSizes(runDraft);
+          if (!sizes.includes(dynamicSizeKey(edited.size))) throw Error('Incluye la talla capturada o corrígela antes de guardar la corrida.');
+          const run = await workflow.defineRun(row.id, edited, { ...runDraft, sizes });
+          edited.run = run.id;
+          edited.provenance = { ...edited.provenance, run: { source: 'catalog' } };
+          edited.candidate = '';
+          choose(await saveReading(row));
+          message = run.created ? 'Corrida guardada y seleccionada.' : 'Se seleccionó la corrida equivalente del catálogo.';
+        }) })));
+  }
+
   function reviewDetail(row) {
     if (!row || !edited) return h('section', { class: 'panel scan-panel' }, EmptyState({
       title: traceMessage || 'Selecciona una lectura', description: 'Aquí puedes comparar la etiqueta con la ficha y resolver la lectura.', icon: 'scan',
@@ -432,8 +525,15 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const photo = model.photos.find(item => item.id === row.photoId);
     const evidence = [row.photoId, ...row.clarification].filter(Boolean);
     const candidate = (row.candidates || []).find(item => item.id === row.candidate);
+    const unit = inventoryUnit(edited.productType);
+    const symbolWarning = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
+    const matchingRun = (row.runChoices || []).find(run => run.id === edited.run);
+    const canCreate = available && workflow.canDefineRun && isDynamicType(edited.productType) && !row.candidate
+      && edited.style && edited.color && edited.material && edited.brand && matchingRun?.size_values.includes(dynamicSizeKey(edited.size))
+      && !row.candidates.some(item => item.legacy && item.brand === edited.brand && item.material === edited.material)
+      && !['invalid', 'mismatch'].includes(symbolWarning);
     return h('section', { class: 'panel scan-panel scan-detail', id: 'scan-reading-detail', tabindex: '-1' },
-      h('div', { class: 'scan-panel-title' }, h('h2', {}, `Foto ${row.photoId ? row.sequence : 'manual'} · Caja ${row.ordinal}`), badge(row.state)),
+      h('div', { class: 'scan-panel-title' }, h('h2', {}, `Foto ${row.photoId ? row.sequence : 'manual'} · Etiqueta ${row.ordinal}`), badge(row.state)),
       h('p', { class: 'scan-meta' }, branchName(row.branch), ' · ', locationName(row.location), ' · ', formatDate(row.capturedAt)),
       workflow.cloud && h('p', { class: 'scan-meta' }, workflow.cloud.captureStatus(row)),
       workflow.cloud && h('dl', { class: 'scan-meta trace-metadata' },
@@ -463,7 +563,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       evidence.length > 1 && Select({ id: 'scan-select-evidence', label: 'Evidencia', current: edited.photo,
         values: evidence.map((id, index) => ({ id, name: index ? `Aclaración ${index}` : 'Fotografía de captura' })),
         onChange: id => { edited.photo = id; render(); } }),
-      (photo?.raw || workflow.cloud) && h('details', { class: 'scan-transcription' }, h('summary', {}, 'Lectura original · ' + (photo.provider || 'OCR')),
+      (photo?.raw || workflow.cloud) && h('details', { class: 'scan-transcription' }, h('summary', {}, 'Lectura original · ' + (photo?.provider || 'OCR')),
         h('p', {}, [row.original.style, row.original.color, row.original.size].filter(Boolean).join(' · ')),
         photo?.raw?.text && h('pre', {}, photo.raw.text)),
       workflow.cloud && row.cloudVersion && h('details', { class: 'scan-transcription' }, h('summary', {}, 'Historial de correcciones'),
@@ -475,31 +575,50 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
             [formatDate(edit.deviceAt), edit.reading?.style, edit.reading?.color, edit.reading?.size, edit.reason].filter(Boolean).join(' · ')))))))),
       h('div', { class: 'scan-panel-title' }, h('h3', {}, 'Lectura y ficha'), StatusBadge({ label: incidents[row.incident], tone: row.incident === 'exact' ? 'success' : 'warning' })),
       row.escalated && h('p', { class: 'scan-notice' }, 'En revisión de catálogo. Abre la ficha para cualquier cambio maestro.'),
+      row.candidates.some(item => item.legacy) && h('p', { class: 'scan-notice' },
+        'Hay una ficha histórica del estilo. Solicita revisión de catálogo si corresponde a esta presentación.'),
       row.error && h('p', { class: 'scan-error' }, row.error),
       h('form', { class: 'scan-location-form', onsubmit: event => {
         event.preventDefault();
         void action(async () => {
-          const updated = await workflow.review(row.id, { reading: edited, candidate: edited.candidate, quantity: edited.quantity,
-            physicalDistinct: edited.physicalDistinct, reviewReason: edited.reviewReason, expected: edited.expected, escalated: false });
-          choose(updated);
+          choose(await saveReading(row));
         }, 'Lectura cotejada con el catálogo.');
       } },
-      h('div', { class: 'scan-fields' }, readingFields.map(([key, label]) => Input({ id: 'scan-review-' + key, label,
-        value: edited[key], disabled: !available, onInput: value => { edited[key] = value; } }))),
-      !row.photoId && Input({ id: 'scan-review-quantity', label: 'Pares físicos', type: 'number', value: edited.quantity,
-        disabled: !available, onInput: value => { edited.quantity = value; } }),
-      row.candidates.length > 0 && Select({ id: 'scan-candidate', label: 'Ficha candidata', values: [all('Seleccionar'),
-        ...row.candidates.map(item => ({ id: item.id, name: [item.style, item.color, item.run, item.brand].filter(Boolean).join(' · ') }))],
+      h('div', { class: 'scan-fields' },
+        Select({ id: 'scan-review-type', label: 'Tipo de producto', values: [all('Por identificar'), ...entries(productTypes)],
+          current: edited.productType || '', disabled: !available, onChange: value => {
+            edited.productType = value; edited.run = ''; edited.candidate = ''; runDraft = null; render();
+          } }),
+        readingFields.map(([key, label]) => readingInput(row, key, label, available))),
+      edited.unresolved && h('p', { class: 'scan-notice' }, 'Texto por confirmar · ', edited.unresolved,
+        edited.brandCandidate && ' · Posible marca ' + edited.brandCandidate),
+      ['invalid', 'mismatch'].includes(symbolWarning) && h('p', { class: 'scan-error' },
+        symbolWarning === 'mismatch' ? 'El código decodificado difiere del impreso. Revisa la fotografía.' : 'El dígito de control no coincide. Revisa el código impreso.'),
+      edited.runHint && h('p', { class: 'scan-meta' }, 'Corrida impresa · ', edited.runHint, ' · OCR'),
+      dynamicRuns(row, available),
+      Input({ id: 'scan-review-quantity', label: unit === 'par' ? 'Pares físicos' : 'Piezas físicas', type: 'number', value: edited.quantity,
+        disabled: !available || Boolean(row.photoId), onInput: value => { edited.quantity = value; } }),
+      row.candidates.some(item => !item.legacy) && Select({ id: 'scan-candidate', label: 'Ficha candidata', values: [all('Seleccionar'),
+        ...row.candidates.filter(item => !item.legacy).map(item => ({ id: item.id, name: [item.style, item.color, item.run, item.brand, item.material].filter(Boolean).join(' · ') }))],
       current: edited.candidate, disabled: !available, onChange: id => {
         edited.candidate = id;
         const choice = row.candidates.find(item => item.id === id);
-        if (choice) { edited.style = choice.style; edited.color = choice.color; }
+        if (choice) {
+          const values = { style: choice.style, color: choice.color };
+          if (choice.type) Object.assign(values, { productType: choice.type, run: choice.runId, brand: choice.brand, material: choice.material,
+            ...(!edited.barcode && choice.barcode && { barcode: choice.barcode }), ...(!edited.price && choice.price > 0 && { price: String(choice.price) }) });
+          for (const [key, value] of Object.entries(values)) {
+            if (edited[key] === value) continue;
+            edited[key] = value;
+            edited.provenance = { ...edited.provenance, [key]: { source: 'catalog' } };
+          }
+        }
         render();
       } }),
       (row.duplicate || edited.physicalDistinct) && h('label', { class: 'scan-check' }, h('input', {
         type: 'checkbox', checked: edited.physicalDistinct, disabled: !available,
         onchange: event => { edited.physicalDistinct = event.target.checked; },
-      }), 'Es otra caja física'),
+      }), unit === 'par' ? 'Es otra caja física' : 'Es otra pieza física'),
       photo?.similarTo?.length > 0 && h('div', { class: 'scan-notice' }, 'Esta foto se parece a una anterior. Registra la decisión después de comparar ambas cajas.',
         h('div', { class: 'scan-actions' }, [row.photoId, ...photo.similarTo].map((id, index) => Button({
           label: index ? 'Foto parecida ' + index : 'Foto de captura', onClick: () => { edited.photo = id; render(); },
@@ -508,18 +627,32 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         value: edited.reviewReason || '', disabled: !available, onInput: value => { edited.reviewReason = value; } }),
       available && h('button', { class: 'button button--secondary', type: 'submit', disabled: busy }, 'Validar lectura')),
       h('div', { class: 'scan-actions' },
+        canCreate && Button({ label: 'Crear ficha de esta presentación', disabled: busy || !isOnline(), onClick: () => ConfirmDialog({
+          title: 'Crear ficha de catálogo', description: [edited.style, edited.color, edited.brand, edited.material, matchingRun.nombre].join(' · '),
+          confirmLabel: 'Crear ficha', onConfirm: () => action(async () => {
+            choose(await workflow.createPresentation(row.id, edited, edited.expected));
+          }, 'Ficha de la presentación disponible para confirmar.'),
+        }) }),
+        available && Button({ label: 'Completar otras lecturas de la sesión', disabled: busy, onClick: () => ConfirmDialog({
+          title: 'Aplicar valores a esta sesión',
+          description: 'Completa marca, tipo, acabado y corrida en campos vacíos de lecturas por revisar.',
+          confirmLabel: 'Aplicar a campos vacíos', onConfirm: () => action(async () => {
+            const count = await workflow.applyDefaults(row.id, edited);
+            message = count + ' lecturas completadas para revisión.';
+          }),
+        }) }),
         candidate && Button({ label: 'Abrir ficha', href: productHref(candidate.id) }),
         available && session && !context.demo && fileButton('Adjuntar aclaración', files => importPhotos(session, files, 'file', row.id), { disabled: busy }),
         available && Button({ label: 'Revisión de catálogo', disabled: busy || row.escalated, onClick: () => action(() => workflow.resolve(row.id, 'catalog')) }),
         available && Button({ label: 'Marcar duplicada', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'duplicate', edited.reviewReason)) }),
         available && Button({ label: 'Rechazar', disabled: busy, onClick: () => action(() => workflow.resolve(row.id, 'rejected', edited.reviewReason)) }),
-        row.state === 'ready' && !row.cloudConflict && Button({ label: 'Confirmar pares', kind: 'primary', disabled: busy || !workflow.canConfirm, onClick: () => {
-          const readingChanged = readingFields.some(([key]) => row.reading[key] !== edited[key]) || Number(edited.quantity) !== row.quantity
+        row.state === 'ready' && !row.cloudConflict && Button({ label: unit === 'par' ? 'Confirmar pares' : 'Confirmar piezas', kind: 'primary', disabled: busy || !workflow.canConfirm, onClick: () => {
+          const readingChanged = [...readingFields, ['productType'], ['run']].some(([key]) => (row.reading[key] || '') !== (edited[key] || '')) || Number(edited.quantity) !== row.quantity
             || edited.candidate !== row.candidate || edited.physicalDistinct !== row.physicalDistinct || (edited.reviewReason || '') !== (row.reviewReason || '');
           if (readingChanged) { error = 'Valida primero los cambios de la lectura.'; render(); return; }
           ConfirmDialog({ title: context.demo?'Confirmar captura de muestra':'Confirmar existencia física',
-            description: `${row.quantity} par(es) de ${row.reading.style} · ${row.reading.color} · ${row.reading.size} en ${branchName(row.branch)}.`,
-            confirmLabel: 'Confirmar pares', onConfirm: () => action(() => workflow.confirm(row.id)) });
+            description: `${row.quantity} ${unit === 'par' ? 'par(es)' : 'pieza(s)'} de ${row.reading.style} · ${row.reading.color} · ${row.reading.size} en ${branchName(row.branch)}.`,
+            confirmLabel: unit === 'par' ? 'Confirmar pares' : 'Confirmar piezas', onConfirm: () => action(() => workflow.confirm(row.id)) });
         } }),
         row.state === 'ready' && !workflow.canConfirm && h('p', { class: 'scan-meta' }, 'La confirmación oficial está disponible en el entorno de pruebas.'),
         row.receipt && h('p', { class: 'scan-meta' }, context.demo?'Recibo de muestra ':'Recibo ', row.receipt.movement_id, ' · ', formatDate(row.receipt.received_at))));
@@ -605,7 +738,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       try { await workflow.synchronize(); }
       catch (failure) { if (!closed) Toast({ message: failure.message, tone: 'error' }); }
     },
-    leave() { cancelCamera(); clearPreview(); },
+    leave() { styleHintRequest?.abort(); cancelCamera(); clearPreview(); },
     close() { closed = true; this.leave(); clearTimeout(refreshTimer); workflow.changes.removeEventListener('change', changed); workflow.close(); },
   };
 }

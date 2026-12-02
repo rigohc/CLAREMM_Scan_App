@@ -1,4 +1,5 @@
 import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
+import { dynamicSizeKey, isDynamicType, productCategory, productTypes, referenceKey } from './size-runs.mjs';
 
 export const captureStates = {
   captured: 'Capturada', queued: 'Pendiente de procesamiento', processing: 'Procesando',
@@ -14,12 +15,16 @@ export const incidents = {
 
 export const timestamp = () => new Date().toISOString();
 export const text = (value, limit = 90) => String(value ?? '').trim().slice(0, limit);
-export const identity = reading => ({
-  style: styleKey(reading.style), color: colorKey(reading.color), size: sizeKey(reading.size),
-});
+export function identity(reading) {
+  const dynamic = isDynamicType(reading.productType);
+  const key = { style: styleKey(reading.style), color: colorKey(reading.color),
+    size: dynamic ? dynamicSizeKey(reading.size) : sizeKey(reading.size) };
+  return dynamic ? { ...key, productType: reading.productType, material: referenceKey(reading.material),
+    brand: referenceKey(reading.brand), run: reading.run || '' } : key;
+}
 export function readingKey(reading) {
   const key = identity(reading);
-  return key.style && key.color && key.size ? JSON.stringify([key.style, key.color, key.size]) : null;
+  return key.style && key.color && key.size ? JSON.stringify(Object.values(key)) : null;
 }
 export const orderedCaptures = captures => [...captures].sort((a, b) => a.sequence - b.sequence ||
   (a.photoId && a.photoId === b.photoId ? a.ordinal - b.ordinal :
@@ -33,11 +38,34 @@ export function coversSize(run, size) {
   return Number(size) >= run.inicial && Number(size) <= run.final && step > 0 && offset % step === 0;
 }
 
-export async function classify(reading, lookup, signal) {
+async function classifyDynamic(reading, lookup, signal, branch) {
+  const key = identity(reading);
+  if (!key.style || !key.color || !lookup) return { incident: 'incomplete', candidates: [] };
+  const result = await lookup(reading, branch, signal);
+  const references = result.products || [];
+  const colors = references.filter(row => colorKey(row.color) === key.color);
+  const runs = result.runs || [];
+  const eligibleRuns = runs.filter(run => run.size_values.includes(key.size));
+  const run = runs.find(item => item.id === key.run);
+  const candidates = colors.map(row => ({
+    id: row.id, style: row.estilo, color: row.color, brand: row.marca, material: row.acabado,
+    run: row.corrida, runId: row.size_run_id, type: row.product_type, legacy: row.legacy, price: row.precio, barcode: row.codigo_barras,
+    matches: Boolean(key.brand && key.material && key.run && row.size_run_id === key.run
+      && referenceKey(row.marca) === key.brand && referenceKey(row.acabado) === key.material && eligibleRuns.includes(run)),
+  }));
+  const eligible = candidates.filter(item => item.matches);
+  const incident = result.complete === false ? 'conflict' : !key.size || !key.run || !key.brand || !key.material
+    ? 'incomplete' : !run || !eligibleRuns.includes(run) ? 'size' : eligible.length > 1 ? 'ambiguous'
+      : eligible.length ? 'exact' : references.length && !colors.length ? 'color' : 'style';
+  return { incident, candidates, eligible, runs, references };
+}
+
+export async function classify(reading, lookup, signal, { dynamicLookup, branch } = {}) {
+  if (isDynamicType(reading.productType)) return classifyDynamic(reading, dynamicLookup, signal, branch);
   const key = identity(reading);
   if (!key.style || !key.color || !key.size) return { incident: 'incomplete', candidates: [] };
   const result = await lookup(text(reading.style), signal);
-  const styleRows = result.products.filter(row => styleKey(row.estilo) === key.style);
+  const styleRows = result.products.filter(row => productCategory(row) === 'calzado' && styleKey(row.estilo) === key.style);
   const colors = styleRows.filter(row => colorKey(row.color) === key.color);
   const candidates = (colors.length ? colors : styleRows).map(row => {
     const core = globalThis.ClaremmCorridas;
@@ -57,13 +85,28 @@ export async function classify(reading, lookup, signal) {
         : eligible.length > 1 ? 'ambiguous'
           : colors.length && candidates.some(row => !row.valid) ? 'conflict'
             : !eligible.length ? 'size' : 'exact';
-  return { incident, candidates, eligible };
+  return { incident, candidates, eligible, references: styleRows };
 }
 
+export const evidenceFields = ['style', 'color', 'size', 'brand', 'material', 'price', 'barcode', 'productType', 'run'];
 export function readingFromLabel(label = {}) {
+  const provenance = {};
+  for (const field of evidenceFields) {
+    const proof = label.provenance?.[field];
+    if (proof && ['ocr', 'inferred', 'decoded', 'catalog', 'manual'].includes(proof.source)) {
+      provenance[field] = { source: proof.source, confidence: Number.isFinite(proof.confidence) ?
+        Math.max(0, Math.min(1, proof.confidence)) : null };
+    }
+  }
   return {
     style: text(label.style), color: text(label.color), size: text(label.size, 24), brand: text(label.brand),
     line: text(label.line), material: text(label.material), price: text(label.price, 24),
+    productType: Object.hasOwn(productTypes, label.productType) ? label.productType : '',
+    barcode: text(label.barcode, 100), barcodeFormat: text(label.barcodeFormat, 24),
+    decodedBarcode: text(label.decodedBarcode, 100), barcodeWarning: text(label.barcodeWarning, 24),
+    unresolved: text(label.unresolved), brandCandidate: text(label.brandCandidate),
+    currency: label.currency === 'MXN' ? label.currency : '', runHint: text(label.runHint), run: text(label.run, 36),
+    provenance,
     confidence: Number.isFinite(label.confidence) ? Math.max(0, Math.min(1, label.confidence)) : null,
   };
 }

@@ -1,6 +1,7 @@
 import { navigate as navigateRoute } from './navigation.mjs';
 import { BranchSelector, Button, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, h, replaceContents } from './components.mjs';
 import { defaultFilters, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
+import { inventoryUnit, productCategory } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { ProductDetail, ProductIntegrationStatus, formatPairs, formatPrice } from './product.mjs';
 
@@ -170,7 +171,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   function stockIndicator(row, card = false) {
     const outside = row.outsidePairs ? row.outsidePairs + ' fuera de corrida' : '';
     return h('span', { class: 'inventory-stock', title: outside || null },
-      h('strong', { class: row.pairs ? null : 'stock-zero' }, formatPairs(row.pairs)), card && ' pares',
+      h('strong', { class: row.pairs ? null : 'stock-zero' }, formatPairs(row.pairs)), card && ' ' + inventoryUnit(productCategory(row)) + (row.pairs === 1 ? '' : inventoryUnit(productCategory(row)) === 'par' ? 'es' : 's'),
       outside && h('small', {}, outside));
   }
   function cards(rows) {
@@ -199,7 +200,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       { label: selectAll, dataLabel: 'Seleccionar', format: checkbox },
       { label: 'Estilo', format: row => primaryAction(row) }, { label: 'Color', key: 'color' },
       { label: 'Marca', key: 'marca' }, { label: 'Corrida de ficha', format: row => row.corrida || '—' },
-      { label: 'Pares', numeric: true, format: stockIndicator },
+      { label: 'Existencia', numeric: true, format: row => stockIndicator(row, true) },
       { label: 'Precio', numeric: true, format: row => formatPrice(row.precio,context.organization?.currency) },
       { label: 'Estado SAZ', format: row => ProductIntegrationStatus({ product: row }) },
     ] }));

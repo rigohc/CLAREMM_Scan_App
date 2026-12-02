@@ -1,12 +1,13 @@
-import { classify, createCapture, identity, orderedCaptures, readingFromLabel, readingKey, stockIntent, text, timestamp } from './scan-domain.mjs';
+import { classify, createCapture, evidenceFields, identity, orderedCaptures, readingFromLabel, readingKey, stockIntent, text, timestamp } from './scan-domain.mjs';
 import { PHOTO_LIMIT } from './scan-store.mjs';
 import { similarFingerprint } from './recognition.mjs';
+import { barcodeStatus, labelPrice } from './size-runs.mjs';
 
 const pendingStates = new Set(['pending', 'confirmed', 'rejected']);
 const leaseTime = 150_000;
 const sameLocation = (a, b) => a.room === b.room && a.zone === b.zone && a.shelf === b.shelf;
-const catalogFields = ['style', 'color', 'size'];
-const matchIdentity = (a, b) => catalogFields.every(key => a[key] && a[key] === b[key]);
+const matchIdentity = (a, b) => Object.keys(a).length === Object.keys(b).length &&
+  Object.keys(a).every(key => a[key] && a[key] === b[key]);
 const maxPhotos = 1000;
 async function evidenceUsage(tx) {
   const saved = await tx.get('usage', 'evidence');
@@ -20,9 +21,27 @@ function peers(tx, reading) {
   const key = readingKey(reading);
   return key ? tx.all('captures', key, 'readingKey', 2) : [];
 }
+function reviewedReading(previous, patch = {}) {
+  const reading = { ...previous, ...patch, provenance: { ...previous.provenance } };
+  for (const field of evidenceFields) {
+    if (patch[field] !== undefined && patch[field] !== previous[field]) {
+      const source = patch.provenance?.[field]?.source === 'catalog' ? 'catalog' : 'manual';
+      reading.provenance[field] = { source, confidence: null };
+    }
+  }
+  if (patch.productType !== undefined && previous.productType !== patch.productType && patch.run === previous.run) reading.run = '';
+  if (patch.price !== undefined) reading.price = labelPrice(patch.price) || patch.price;
+  if (patch.barcode !== undefined && patch.barcode !== previous.barcode) {
+    reading.barcodeWarning = barcodeStatus(patch.barcode);
+    reading.barcodeFormat = '';
+    reading.decodedBarcode = '';
+  }
+  return readingFromLabel(reading);
+}
+
 const recordLease = () => ({ token: crypto.randomUUID(), until: Date.now() + leaseTime });
 
-export function scanWorkflow({ store, context, lookup, recognition, writer, cloud, allowConfirmation = Boolean(writer), isOnline, onReceipt = () => {} }) {
+export function scanWorkflow({ store, context, lookup, dynamicCatalog, recognition, writer, cloud, allowConfirmation = Boolean(writer), isOnline, onReceipt = () => {} }) {
   const actor = context.user.id;
   const organization = context.organization.id;
   const cancel = new AbortController();
@@ -53,8 +72,8 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, clou
     if (!capture || cloudOnly(capture) || capture.cloudConflict || capture.intent || pendingStates.has(capture.state)) throw Error('La lectura ya no admite cambios.');
     return capture;
   }
-  async function evaluate(reading, lookupSignal = signal) {
-    try { return await classify(reading, lookup, lookupSignal); }
+  async function evaluate(reading, branch, lookupSignal = signal) {
+    try { return await classify(reading, lookup, lookupSignal, { branch, dynamicLookup: dynamicCatalog?.lookup }); }
     catch (error) {
       signal.throwIfAborted();
       if (error.code !== 'offline' && isOnline()) throw error;
@@ -63,7 +82,7 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, clou
   }
 
   function applyReview(row, patch, result, otherRows) {
-    const reading = readingFromLabel({ ...row.reading, ...patch.reading });
+    const reading = reviewedReading(row.reading, patch.reading);
     const key = identity(reading);
     const duplicate = otherRows.some(other => other.id !== row.id && other.state !== 'rejected' &&
       (other.photoId || other.intent || other.source === 'manual') && matchIdentity(key, identity(other.reading)));
@@ -74,8 +93,10 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, clou
       || (result.incident === 'exact' ? result.eligible[0]?.id : '') || '';
     const conflict = result.incident === 'conflict';
     const incident = duplicate && candidate && !physicalDistinct && !conflict ? 'duplicate' : result.incident;
-    const ready = candidate && !conflict && incident !== 'duplicate' && !patch.escalated && !row.escalated;
+    const ready = candidate && !conflict && incident !== 'duplicate' && !(patch.escalated ?? row.escalated);
     return { ...row, reading, readingKey: readingKey(reading), incident, candidates: result.candidates, candidate,
+      runChoices: result.runs || [],
+      references: (result.references || []).map(({ estilo, color, marca, acabado }) => ({ estilo, color, marca, acabado })),
       physicalDistinct, duplicate, state: ready ? 'ready' : 'review', error: '',
       escalated: patch.escalated ?? row.escalated ?? false,
       reviewReason: text(patch.reviewReason ?? row.reviewReason, 240), quantity: patch.quantity ?? row.quantity, revision: (row.revision || 0) + 1 };
@@ -204,7 +225,7 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, clou
         // A manual conversion consumes this photo and cancels further automatic recognition.
         const ordinal = rows.reduce((max, row) => Math.max(max, row.ordinal), 0) + 1;
         if (ordinal > 40) throw Error('La foto tiene el máximo de cajas.');
-        const capture = createCapture({ ...session, sequence: session.sequence + 1 }, { photo, ordinal, reading });
+        const capture = createCapture({ ...session, sequence: session.sequence + 1 }, { photo, ordinal, reading: reviewedReading({}, reading) });
         await tx.put('captures', capture);
         if (photo) await tx.put('photos', { ...photo, lease: null, state: 'review', error: '' });
         else await tx.put('sessions', { ...session, sequence: capture.sequence, updatedAt: timestamp() });
@@ -253,7 +274,7 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, clou
             const lookupSignal = AbortSignal.any([signal, AbortSignal.timeout(18_000)]);
             results = [];
             for (const label of labels) {
-              const result = await evaluate(label, lookupSignal).catch(() => ({ incident: 'offline', candidates: [] }));
+              const result = await evaluate(label, item.photo.branch, lookupSignal).catch(() => ({ incident: 'offline', candidates: [] }));
               results.push({ label, result });
             }
             signal.throwIfAborted();
@@ -286,9 +307,9 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, clou
       }
       const quantity = Number(patch.quantity ?? capture.quantity);
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100 || (capture.photoId && quantity !== 1)) {
-        throw Error('Confirma una caja por lectura de foto. La captura manual admite de 1 a 100 pares.');
+        throw Error('Confirma una caja por lectura de foto. La captura manual admite de 1 a 100 unidades.');
       }
-      const result = await evaluate({ ...capture.reading, ...patch.reading });
+      const result = await evaluate(reviewedReading(capture.reading, patch.reading), capture.branch);
       return store.write(['captures'], async tx => {
         const current = await editable(tx, id);
         if (capture.revision !== current.revision || capture.cloudVersion !== current.cloudVersion) throw Error('La lectura cambió. Abre su versión actual.');
@@ -296,6 +317,53 @@ export function scanWorkflow({ store, context, lookup, recognition, writer, clou
           await peers(tx, { ...current.reading, ...patch.reading })));
         await tx.put('captures', updated);
         return updated;
+      });
+    },
+    styleHints: dynamicCatalog?.styleHints,
+    canDefineRun: Boolean(dynamicCatalog?.define && !context.scoped && ['admin', 'editor'].includes(context.role)),
+    async defineRun(id, reading, run) {
+      allowed();
+      const row = await store.read(['captures'], tx => editable(tx, id));
+      branchAllowed(row.branch);
+      return dynamicCatalog.define(reading, row.branch, run, signal);
+    },
+    async createPresentation(id, values, expected) {
+      allowed();
+      const row = await store.read(['captures'], tx => editable(tx, id));
+      if (expected && (expected.revision !== row.revision || expected.cloudVersion !== row.cloudVersion)) {
+        throw Error('La lectura cambió. Abre su versión actual.');
+      }
+      branchAllowed(row.branch);
+      const reading = reviewedReading(row.reading, values);
+      await dynamicCatalog.create(reading, row.branch, signal);
+      return workflow.review(id, { reading: values, expected, escalated: false });
+    },
+    async applyDefaults(id, defaults) {
+      allowed();
+      const selected = await store.read(['captures'], async tx => {
+        const row = await editable(tx, id);
+        return (await tx.all('captures', row.sessionId)).filter(item => item.id !== id && item.state === 'review' && !item.intent
+          && !cloudOnly(item) && !item.cloudConflict);
+      });
+      const edits = [];
+      for (const row of selected) {
+        const sameType = row.reading.productType === defaults.productType;
+        const sameBrand = !row.reading.brand || row.reading.brand === defaults.brand;
+        const reading = Object.fromEntries(['brand', 'productType', 'material', 'run']
+          .filter(key => defaults[key] && !row.reading[key] && (key !== 'run' || sameBrand && (sameType || !row.reading.productType)))
+          .map(key => [key, defaults[key]]));
+        if (Object.keys(reading).length) edits.push({ row, reading, result: await evaluate(reviewedReading(row.reading, reading), row.branch) });
+      }
+      return store.write(['captures'], async tx => {
+        let count = 0;
+        for (const { row, reading, result } of edits) {
+          const current = await tx.get('captures', row.id);
+          if (!current || current.revision !== row.revision || current.cloudVersion !== row.cloudVersion || current.intent || current.state !== 'review') continue;
+          const next = applyReview(current, { reading }, result, await peers(tx, { ...current.reading, ...reading }));
+          await tx.put('captures', withPendingEdit({ ...next, state: 'review' }));
+          count++;
+        }
+        return count;
       });
     },
     async resolve(id, resolution, reviewReason) {

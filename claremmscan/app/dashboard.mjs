@@ -12,7 +12,7 @@ const operationNames = {
 };
 
 export const metrics = [
-  { key: 'pairs', label: 'Pares disponibles', detail: 'Existencia confirmada', icon: 'box', primary: true,
+  { key: 'pairs', label: 'Unidades disponibles', detail: 'Existencia confirmada', icon: 'box', primary: true,
     method: 'Suma de los niveles positivos de variantes activas en las sucursales seleccionadas.' },
   { key: 'styles', label: 'Estilos con stock', detail: 'Identidades de estilo', icon: 'tag',
     method: 'Estilos compactos distintos con al menos un par confirmado.' },
@@ -61,7 +61,7 @@ function barChart(activity) {
 
 function distributionList(items, kind) {
   if (!items.length || items.every(item => !item.value)) return EmptyState({
-    title: 'Sin pares que distribuir', description: 'El inventario confirmado en esta selección está vacío.',
+    title: 'Sin existencia para distribuir', description: 'El inventario confirmado en esta selección está vacío.',
   });
   const sum = items.reduce((acc, item) => acc + item.value, 0);
   const max = Math.max(...items.map(item => item.value));
@@ -118,7 +118,7 @@ function movementsTable(recent, { search = false, trace = false } = {}) {
     { key: 'branch', label: 'Sucursal' },
     { label: 'Tipo', format: movement => StatusBadge({ label: operationNames[movement.operation] || 'Movimiento',
       tone: movement.operation === 'add' ? 'success' : 'neutral', dot: false }) },
-    { label: 'Pares', numeric: true, format: delta },
+    { label: 'Unidades', numeric: true, format: delta },
   ];
   const results = h('div');
   const show = list => results.replaceChildren(list.length
@@ -179,7 +179,7 @@ export function Dashboard({ state, context, handlers }) {
       : h('div', { class: 'dashboard-data' },
         h('div', { class: 'metrics-topline' }, h('h2', {}, 'Inventario al corte'),
           h('span', {}, data?.readAt ? `Consulta ${time.format(new Date(data.readAt))}` : state.loading ? 'Consulta en curso' : 'Sin lectura disponible'),
-          Tooltip({ label: 'Fuentes de los indicadores', description: 'Los pares corresponden a niveles confirmados. En Configuración puedes consultar el significado de cada indicador.' })),
+          Tooltip({ label: 'Fuentes de los indicadores', description: 'Las unidades corresponden a niveles confirmados. En Configuración puedes consultar el significado de cada indicador.' })),
         h('div', { class: 'metrics' }, dashboardMetrics(state.demo).map(metric => MetricCard({
           ...metric, value: metricValues[metric.key] == null ? null : number.format(metricValues[metric.key]),
           busy: state.loading && metricValues[metric.key] == null,
@@ -192,7 +192,7 @@ export function Dashboard({ state, context, handlers }) {
             h('div', { id: 'capture-panel', role: 'tabpanel', 'aria-labelledby': `capture-panel-${state.days}`, tabindex: '0' },
               panelContent(data?.activity, state.loading, 'La actividad de captura no está disponible.', barChart))),
           h('section', { class: 'panel distribution-panel' },
-            sectionTitle('Distribución de inventario', 'Pares confirmados'),
+            sectionTitle('Distribución de inventario', 'Unidades confirmadas'),
             Tabs({ id: 'distribution-panel', label: 'Agrupar inventario', values: [{ id: 'brands', name: 'Por marca' }, { id: 'branches', name: 'Por sucursal' }],
               current: state.distribution, onChange: handlers.distribution }),
             h('div', { id: 'distribution-panel', role: 'tabpanel', 'aria-labelledby': `distribution-panel-${state.distribution}`, tabindex: '0' },
@@ -222,7 +222,7 @@ export function summaryAbout(demo) {
   const definitions = dashboardMetrics(demo).map(metric => [metric.label, metric.method]);
   definitions.push(
     ['Actividad de captura', 'Movimientos confirmados con motivo Captura scanner, agrupados por fecha de Ciudad de México.'],
-    ['Distribución de inventario', 'Pares de los niveles de existencia confirmados, agrupados por marca del catálogo o sucursal.'],
+    ['Distribución de inventario', 'Unidades de los niveles de existencia confirmados, agrupados por marca del catálogo o sucursal.'],
     ['Movimientos recientes', 'Últimos movimientos confirmados de las sucursales seleccionadas.'],
     ['Sincronización', 'Estado de conexión y número de capturas que esperan envío en la cola local de este dispositivo.'],
   );

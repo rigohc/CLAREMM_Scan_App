@@ -126,13 +126,23 @@ function stubSupabase(userId = 'test-user') {
       getUser: async () => ({ data: { user: state.session.user } }),
       onAuthStateChange: listener => { state.auth = listener; },
     },
-    rpc(name, { p_intent: intent }) {
+    rpc(name, { p_intent: intent, p_style: exactStyle }) {
       return { async abortSignal(signal) {
         signal.throwIfAborted();
+        if (name === 'rastro_scan_presentations') {
+          const data = exactStyle === 'LIBETY' ? {
+            products: [{ id: 'fixture-ropa', estilo: 'LIBETY', color: 'GRIS', marca: 'CMI', acabado: 'TEXTIL',
+              corrida: '36 a 46', size_run_id: 'run-eu', product_type: 'ropa', precio: 1999 }],
+            runs: [{ id: 'run-eu', nombre: '36 a 46', size_system: 'EU', size_brand: 'CMI', product_type: 'ropa',
+              size_values: ['36.0','38.0','40.0','42.0','44.0','46.0'] }], complete: true,
+          } : { products: [], runs: [], complete: true };
+          return { data };
+        }
         if (name !== 'rastro_confirm_scan' || state.role === 'viewer') return { error: { code: '42501', message: 'Sin permiso' } };
         const previous = state.receipts.find(receipt => receipt.event === intent.event);
         if (previous) return { data: previous };
         const receipt = { movement_id: 'm-fixture-scan', event: intent.event, received_at: new Date().toISOString() };
+        state.lastIntent = intent;
         state.receipts.push(receipt);
         const before = levels[0].quantity;
         levels[0].quantity += intent.quantity;
@@ -149,7 +159,7 @@ function stubSupabase(userId = 'test-user') {
       let scoped;
       const query = {
         select(value, options) { selected = value; head = options?.head; return query; },
-        eq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; }, gte() { return query; }, or() { return query; },
+        eq() { return query; }, neq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; }, gte() { return query; }, or() { return query; },
         in(field, values) { if (field === 'branch_id') scoped = values; return query; },
         order() { return query; }, limit() { return query; }, range() { return query; }, abortSignal() { return query; },
         // oxlint-disable-next-line unicorn/no-thenable -- Emula la ejecución diferida de las consultas Supabase.
@@ -755,6 +765,33 @@ async function run() {
     await evaluate("[...document.querySelectorAll('[role=tab]')].find(tab=>tab.textContent==='Historial').click()");
     await until(() => evaluate("document.querySelector('.product-tab-content')?.textContent.includes('Captura scanner · Rastro')"));
     console.log(JSON.stringify({ scannerPilot: 'recarga offline, recibo único y vistas actualizadas' }));
+    await evaluate("location.hash='#/escaner'");
+    await ready('Escáner');
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Captura manual').click()");
+    await evaluate(`{
+      const type = document.getElementById('scan-manual-type');
+      type.value = 'ropa';
+      type.dispatchEvent(new Event('change'));
+      for (const [id, value] of Object.entries({ style:'LIBETY', color:'GRIS', size:'40.0', brand:'CMI', material:'TEXTIL', barcode:'0000569764009' })) {
+        const field = document.getElementById('scan-manual-'+id);
+        field.value = value;
+        field.dispatchEvent(new Event('input'));
+      }
+    }`);
+    await click('.scan-camera form button[type=submit]');
+    await ready('Centro de revisión');
+    await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'LIBETY'"));
+    await click('.scan-detail form button[type=submit]');
+    await until(() => evaluate("document.querySelector('#scan-review-run option[value=run-eu]')"));
+    await evaluate("{const run=document.getElementById('scan-review-run');run.value='run-eu';run.dispatchEvent(new Event('change'))}");
+    assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('36.0 · 38.0 · 40.0')"));
+    await click('.scan-detail form button[type=submit]');
+    await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Confirmar piezas' && !b.disabled)"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Confirmar piezas').click()");
+    await click('dialog .button--primary');
+    await until(() => evaluate("window.fixture.lastIntent?.productType==='ropa' && document.querySelector('.scan-detail').textContent.includes('Confirmada')"));
+    assert.deepEqual(await evaluate("[window.fixture.lastIntent.size, window.fixture.lastIntent.quantity, window.fixture.lastIntent.run]"), ['40.0',1,'run-eu']);
+    console.log(JSON.stringify({ scannerClothing: 'talla exacta, corrida elegida y confirmación en piezas desde el navegador' }));
 
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     if (cloudFixture) await require('./rastro-scan-cloud-browser.js')({

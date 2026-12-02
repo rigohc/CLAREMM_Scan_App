@@ -2,6 +2,7 @@ import {
   BranchSelector, Button, ConfirmDialog, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, Select, Skeleton, StatusBadge, Tabs, Toast, h, replaceContents,
 } from './components.mjs';
 import { buildSizeMatrix, colorKey, EDIT_FIELDS, integrationStatus, productColors, productPresentation } from './inventory-domain.mjs';
+import { isDynamicType, productCategory, productTypes } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
 
 const money = new Map();
@@ -14,7 +15,7 @@ export function formatPrice(value,currency='MXN') {
   return money.get(currency).format(value);
 }
 export const formatPairs = value => integer.format(value);
-export const runLabel = run => run ? run.inicial.toFixed(1) + '–' + run.final.toFixed(1) : 'Sin corrida';
+export const runLabel = run => run?.nombre || (run ? run.inicial.toFixed(1) + '–' + run.final.toFixed(1) : 'Sin corrida');
 const tabs = [
   ['stock', 'Existencias'], ['general', 'Información general'], ['variants', 'Variantes y corridas'],
   ['photos', 'Fotografías'], ['history', 'Historial'], ['integrations', 'Integraciones'],
@@ -88,7 +89,7 @@ export function ProductRunSelector({ runs, current, onChange }) {
 
 export function BranchStockSummary({ branches, matrix }) {
   return h('div', { class: 'branch-stock-summary' },
-    h('div', { class: 'branch-stock-total' }, h('span', {}, 'Pares en la corrida'), h('strong', {}, formatPairs(matrix.total))),
+    h('div', { class: 'branch-stock-total' }, h('span', {}, matrix.unit === 'pieza' ? 'Piezas en la corrida' : 'Pares en la corrida'), h('strong', {}, formatPairs(matrix.total))),
     branches.map((branch, index) => h('div', {}, h('span', {}, branch.name), h('strong', {}, formatPairs(matrix.totals[index])))));
 }
 
@@ -107,7 +108,8 @@ export function ProductSizeMatrix({ presentation, branches }) {
   return h('section', { class: 'size-matrix' },
     h('div', { class: 'inventory-section-heading' },
       h('div', {}, h('h2', {}, 'Existencias por talla'),
-        h('p', {}, presentation.run ? presentation.run.linea + ' · ' + runLabel(presentation.run) + ' · incremento ' + presentation.run.incremento.toFixed(1) : 'Corrida pendiente de validar'))),
+        h('p', {}, presentation.run ? presentation.run.linea + ' · ' + runLabel(presentation.run) + ' · ' +
+          (presentation.run.size_system || 'incremento ' + presentation.run.incremento.toFixed(1)) : 'Corrida pendiente de validar'))),
     matrix.rows.length ? [
       BranchStockSummary({ branches, matrix }),
       DataTable({ label: 'Existencias en la corrida', columns: matrixColumns(branches), rows: matrix.rows }),
@@ -255,7 +257,7 @@ function variantList(detail) {
   const rows = byColor.flatMap(color => {
     const presentation = productPresentation(detail, color.id);
     return presentation.runs.length ? presentation.runs.map(run => ({
-      color: color.name, label: run.linea + ' · ' + runLabel(run), step: run.incremento.toFixed(1),
+      color: color.name, label: run.linea + ' · ' + runLabel(run), step: run.size_system ? '—' : run.incremento.toFixed(1),
       origin: run.canonical ? 'Catálogo de corridas' : 'Rango histórico',
     })) : [{ color: color.name, label: 'Sin corrida', step: '—', origin: 'Pendiente de validar' }];
   });
@@ -290,7 +292,8 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     const { product, run, sources } = presentation;
     const focal = document.activeElement?.id;
     const branches = context.branches.filter(item => selectedBranch === 'all' || item.id === selectedBranch);
-    const canEdit = repository.editable && isOnline();
+    const dynamic = isDynamicType(productCategory(product));
+    const canEdit = repository.editable && isOnline() && !dynamic;
     const edit = kind => async () => {
       try {
         const editableDetail = kind === 'fields' ? detail : await repository.editScope(detail, paintSignal);
@@ -308,7 +311,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
       general: () => h('section', { class: 'product-tab-content' },
         h('div', { class: 'inventory-section-heading' }, h('h2', {}, 'Información general'),
           canEdit && Button({ label: 'Editar datos', onClick: edit('fields') })),
-        fieldList([['Línea', product.linea], ...Object.entries(EDIT_FIELDS).map(([key, label]) => [label, product[key]]),
+        fieldList([['Tipo de producto', productTypes[productCategory(product)]], ['Línea', product.linea], ...Object.entries(EDIT_FIELDS).map(([key, label]) => [label, product[key]]),
           ['Código de barras', product.codigo_barras], ['Plantilla', product.plantilla], ['Forro', product.forro],
           ['Suela', product.suela], ['Tacón', product.tacon], ['Catálogo', product.catalogo]])),
       variants: () => variantList(detail),
@@ -320,8 +323,8 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
         ProductIntegrationStatus({ product }),
         fieldList([['Estado del catálogo', product.estado], ['Fuente de la ficha', product.source_system],
           ['Identidad en el registro', product.registry?.map(row => row.estilo + ' · ' + row.color).join(', ')]]),
-        h('p', { class: 'product-help' }, 'Consulta el cruce de cantidades en la conciliación de existencias SAZ.'),
-        Button({ label: 'Abrir Integraciones', href: '#/integraciones', trailing: 'arrow' })),
+        !dynamic && h('p', { class: 'product-help' }, 'Consulta el cruce de cantidades en la conciliación de existencias SAZ.'),
+        !dynamic && Button({ label: 'Abrir Integraciones', href: '#/integraciones', trailing: 'arrow' })),
     };
     replaceContents(root,
       h('div', { class: 'product-breadcrumb' }, Button(quick ? { label: 'Abrir ficha completa', href: productHref(id), trailing: 'arrow' }

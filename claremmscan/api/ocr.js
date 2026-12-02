@@ -50,10 +50,31 @@ Reglas de extracción:
 - confidence debe estar entre 0 y 1 y reflejar la certeza de lectura del estilo, color y talla.
 - raw_text debe ser una transcripción breve del texto útil realmente visible.`;
 
-const exactInstructions = instructions
-  .replace('Debe contener letras seguidas por dígitos.', 'Conserva cada carácter, incluso guiones y ceros iniciales. También hay códigos solo numéricos.')
-  .replace('normalmente entre 15.0 y 32.0', 'incluye tallas infantiles y de adulto')
-  + '\nConserva una entrada por caja visible aunque repita estilo, color y talla.';
+const exactInstructions = `Lee las etiquetas de inventario CLAREMM de calzado, ropa, accesorios y otros productos.
+Usa la posición de los campos en cada etiqueta para separarlos. Busca texto en cualquier orientación.
+- Conserva el estilo literal, incluidas letras sin dígitos, guiones y ceros iniciales. No autocorrijas ni adivines.
+- Separa estilo, color en su orden impreso y acabado visible (PIEL, SINTETICO, TEXTIL, etc.). Cuando el acabado y un sufijo estén pegados, conserva el sufijo ambiguo en unresolved. Marca solo si figura inequívocamente en la etiqueta. Deja vacío lo que no se distingue.
+- Conserva la talla impresa. Puede ser numérica, media talla, alfabética, UNITALLA o compuesta (32x30). No conviertas sistemas de talla.
+- Conserva el precio impreso y el código de barras como texto, incluidos sus ceros. No reconstruyas dígitos ilegibles ni deduzcas precios a partir de una talla.
+- productType puede ser calzado, ropa, accesorios, otros o vacío si es incierto. line solo si está visible o es inequívoca.
+- Devuelve una entrada por etiqueta física visible, incluso si se repiten todos los campos. quantity es 1. Incluye las etiquetas parciales y una transcripción en raw_text.
+- Para cada etiqueta devuelve labelText literal, barcode, unresolved, productType y runHint solo si la corrida está impresa. Incluye la confianza global y fieldConfidence de 0 a 1 para cada campo. Los campos ausentes van vacíos con confianza 0.`;
+
+const confidenceFields = ['style', 'color', 'size', 'material', 'brand', 'barcode', 'price', 'productType'];
+const exactOutputSchema = {
+  ...outputSchema,
+  properties: { ...outputSchema.properties, labels: {
+    ...outputSchema.properties.labels,
+    items: {
+      ...outputSchema.properties.labels.items,
+      properties: { ...outputSchema.properties.labels.items.properties, labelText: { type: 'string' },
+        barcode: { type: 'string' }, unresolved: { type: 'string' }, productType: { type: 'string' }, runHint: { type: 'string' },
+        fieldConfidence: { type: 'object', additionalProperties: false,
+          properties: Object.fromEntries(confidenceFields.map(field => [field, { type: 'number' }])), required: confidenceFields } },
+      required: [...outputSchema.properties.labels.items.required, 'labelText', 'barcode', 'unresolved', 'productType', 'runHint', 'fieldConfidence'],
+    },
+  } },
+};
 
 const STYLE_PREFIXES = ['LAP', 'ANG', 'GIO', 'ROD', 'OLP', 'UN', 'SP', 'PI', 'PA'];
 
@@ -157,7 +178,7 @@ async function analyzeWithGemini(image, signal, preserveTranscription, requests)
         { type: 'text', text: `${prompt}\n\nExtrae los datos de las etiquetas visibles siguiendo exactamente las reglas.` },
         { type: 'image', mime_type: match[1], data: match[2].replace(/\s/g, '') },
       ],
-      response_format: { type: 'text', mime_type: 'application/json', schema: outputSchema },
+      response_format: { type: 'text', mime_type: 'application/json', schema: preserveTranscription ? exactOutputSchema : outputSchema },
     }),
   };
   let upstream, response;
@@ -210,7 +231,7 @@ async function analyzeWithOpenAI(image, signal, preserveTranscription, requests)
           type: 'json_schema',
           name: 'claremmscan_labels',
           strict: true,
-          schema: outputSchema,
+          schema: preserveTranscription ? exactOutputSchema : outputSchema,
         },
       },
     }),

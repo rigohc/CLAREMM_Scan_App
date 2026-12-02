@@ -280,7 +280,9 @@ async function productsForEstilos(db, organizationId, estilos, { includeInactive
     for (const rows of batch) products.push(...rows);
   }
   const unique = new Map();
-  for (const product of products) unique.set(product.id, product);
+  for (const product of products) {
+    if (product.source_system !== 'rastro_dynamic_catalog') unique.set(product.id, product);
+  }
   return [...unique.values()];
 }
 
@@ -361,7 +363,7 @@ async function loadProductById(db, org, fichaId) {
   const id = parseFichaId(fichaId);
   const products = await db.rest(`products?select=${PRODUCT_SELECT}&id=eq.${id}&organization_id=eq.${org.organization.id}`);
   const product = products?.[0];
-  if (!product) throw fail(404, 'ficha_not_found', 'No existe esa ficha.', { ficha_id: id });
+  if (!product || product.source_system === 'rastro_dynamic_catalog') throw fail(404, 'ficha_not_found', 'No existe esa ficha.', { ficha_id: id });
   return product;
 }
 
@@ -470,7 +472,7 @@ async function handleCorridas(db, org, query = {}) {
   }
   if (linea) corridaFilter += `&linea=eq.${encodeURIComponent(linea)}`;
   if (query.activa != null && query.activa !== '') corridaFilter += `&activa=eq.${/^(1|true|si|sí|yes)$/i.test(String(query.activa).trim())}`;
-  const corridas = await db.allRows(`corridas?select=id,linea,nombre,talla_inicial,talla_final,incremento,activa,fuente,created_at,updated_at&organization_id=eq.${org.organization.id}${corridaFilter}&order=linea,talla_inicial,talla_final`);
+  const corridas = (await db.allRows(`corridas?select=id,linea,nombre,talla_inicial,talla_final,incremento,activa,fuente,created_at,updated_at&organization_id=eq.${org.organization.id}${corridaFilter}&order=linea,talla_inicial,talla_final`)).filter(row => row.talla_inicial != null);
   const sources = await corridaSources(db, org, corridas.map(row => row.id));
   const relationById = new Map(relations.map(row => [row.corrida_id, row]));
   return {
@@ -550,7 +552,7 @@ async function handleAssignCorrida(db, session, org, estiloValue, body = {}) {
   if (!corridaId) throw fail(400, 'corrida_id_required', 'Indica corrida_id.');
   const rows = await db.rest(`corridas?select=id,linea,nombre,talla_inicial,talla_final,incremento,activa&id=eq.${corridaId}&organization_id=eq.${org.organization.id}`);
   const corrida = rows?.[0];
-  if (!corrida) throw fail(404, 'corrida_not_found', 'No existe esa corrida en CLAREMM.');
+  if (!corrida || corrida.talla_inicial == null) throw fail(404, 'corrida_not_found', 'No existe esa corrida en CLAREMM.');
   if (corrida.activa === false) throw fail(409, 'corrida_inactive', 'La corrida está inactiva y no puede asignarse.');
   const orden = Math.max(1, Math.trunc(Number(body.orden) || 1));
   await db.rest('estilo_corridas?on_conflict=organization_id%2Cestilo_key%2Ccorrida_id', {
@@ -596,6 +598,7 @@ async function handleCatalog(db, org, query) {
     products = await db.allRows(`products?select=${PRODUCT_SELECT}&organization_id=eq.${org.organization.id}&activo=eq.true&${filter}`);
   }
   products = products.filter(product => {
+    if (product.source_system === 'rastro_dynamic_catalog') return false;
     if (estilo && !core.sameEstilo(product.estilo, estilo)) return false;
     if (color && core.colorKey(product.color) !== core.colorKey(color)) return false;
     if (marca && !core.normalize(product.marca).includes(core.normalize(marca))) return false;

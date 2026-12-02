@@ -3,7 +3,7 @@ import { h, AppShell, BranchSelector, EmptyState, PageHeader, Button, Drawer, Di
 import { connect, createStore, loadContext, loadDashboard, pendingCaptures, rememberedBranch, rememberBranch, ALL_BRANCHES } from './data.mjs';
 import { createDemo, demoRoles } from './demo.mjs';
 import { Dashboard, Movements, summaryAbout, formatReadAt } from './dashboard.mjs';
-import { createInventoryRepository, rpcCatalogWriter, supabaseInventorySource } from './inventory-repository.mjs';
+import { createInventoryRepository, rpcCatalogWriter, scanPresentationCatalog, supabaseInventorySource } from './inventory-repository.mjs';
 import { createInventoryView } from './inventory.mjs';
 import { openScanStore } from './scan-store.mjs';
 import { recognitionService } from './recognition.mjs';
@@ -177,6 +177,7 @@ function startScanner(view) {
         store, source: scanCloudSource(client, context), context, isOnline, onReceipt: invalidateStock,
       }) : null;
       const workflow = scanWorkflow({ store, context, isOnline, cloud, lookup: repository.captureLookup,
+        dynamicCatalog: enabled ? scanPresentationCatalog(client, context.organization.id, invalidateStock) : null,
         recognition: view.demo ? sample.recognition : recognitionService({ remote: !context.offline && (!onlyOrganization || scanCloud), isOnline,
           authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token }),
         allowConfirmation: context.canOperate && (view.demo || (context.managed ? scanCloud || context.offlineScanCloud

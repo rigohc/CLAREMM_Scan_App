@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
+import './rastro-identities.mjs';
+import { buildSizeMatrix, productPresentation } from '../app/inventory-domain.mjs';
+import { scanPresentationCatalog, supabaseInventorySource } from '../app/inventory-repository.mjs';
+import { flattenLabels, templates } from '../app/labels-domain.mjs';
+import { stockRows } from '../app/operations-domain.mjs';
+import { interpretedLabel, localLabels } from '../app/recognition.mjs';
+import { scanCloudSource } from '../app/scan-cloud.mjs';
+import { classify, readingKey, stockIntent } from '../app/scan-domain.mjs';
+import { barcodeStatus, dynamicSizeKey, orderedSizes } from '../app/size-runs.mjs';
+
+const transcript = 'LIBETY GRIS TEXTILOCMI\n40.0\n$1999.0\nCódigo de barras: 0000569764009';
+const [raw] = localLabels(transcript);
+const label = interpretedLabel(raw, transcript, []);
+assert.deepEqual([label.style,label.color,label.material,label.brand,label.brandCandidate,label.unresolved,
+  label.size,label.price,label.currency,label.productType,label.barcode,label.run],
+['LIBETY','GRIS','TEXTIL','','CMI','OCMI','40.0','1999.00','MXN','ropa','0000569764009','']);
+assert.equal(label.provenance.productType.source, 'inferred');
+assert.equal(label.barcodeWarning, 'valid');
+assert.equal(barcodeStatus('0000569764008', 'ean_13'), 'invalid');
+const decodedLabel = interpretedLabel(raw, transcript, [{ rawValue: '0000569764008', format: 'ean_13' }]);
+assert.equal(decodedLabel.barcode, label.barcode);
+assert.equal(decodedLabel.barcodeWarning, 'mismatch');
+assert.equal(decodedLabel.decodedBarcode, '0000569764008');
+assert.equal(interpretedLabel({}, '', [{ rawValue: label.barcode, format: 'ean_13' }]).barcode, label.barcode);
+assert.deepEqual(orderedSizes({ mode: 'range', start: '36', end: '46', step: '2' }), ['36.0','38.0','40.0','42.0','44.0','46.0']);
+assert.deepEqual(orderedSizes({ mode: 'list', list: 'XXS; S; M; 32x30; UNITALLA' }), ['XXS','S','M','32X30','UNITALLA']);
+assert.deepEqual(orderedSizes({ mode: 'range', start: '21', end: '22', step: '.5' }), ['21.0','21.5','22.0']);
+assert.throws(() => orderedSizes({ mode: 'range', start: '36', end: '45', step: '2' }));
+assert.throws(() => orderedSizes({ mode: 'list', list: '36;36.00' }));
+assert.equal(dynamicSizeKey('38,25'), '38.25');
+assert.notEqual(readingKey({ ...label, brand: 'CMI', run: 'a' }), readingKey({ ...label, brand: 'CMI', run: 'b' }));
+assert.notEqual(readingKey({ ...label, brand: 'CMI', run: 'a' }), readingKey({ ...label, brand: 'CMI', run: 'a', material: 'MEZCLILLA' }));
+const reviewed = { ...label, brand: 'CMI', run: 'run' };
+const runs = [{ id: 'run', size_values: ['38.0','40.0'], product_type: 'ropa' }];
+const products = [{ id: 'presentation', estilo: 'LIBETY', color: 'GRIS', marca: 'CMI', acabado: 'TEXTIL', size_run_id: 'run', product_type: 'ropa' }];
+const lookup = { dynamicLookup: async () => ({ runs, products, complete: true }) };
+assert.equal((await classify(label, null, null, lookup)).incident, 'incomplete');
+assert.equal((await classify(reviewed, null, null, lookup)).incident, 'exact');
+assert.equal((await classify({ ...reviewed, size: '40.5' }, null, null, lookup)).incident, 'size');
+assert.equal((await classify({ ...reviewed, material: 'PIEL' }, null, null, lookup)).incident, 'style');
+assert.equal(stockIntent({ reading: reviewed, candidate: 'presentation' }).size, '40.0');
+assert.equal(stockRows([{ type: 'ropa', unit:'pieza', size: 'XS' }], 'Juárez', false)[1][12], 'pieza');
+console.log('Hotfix · transcripción LIBETY, códigos, tallas, corridas e identidad de presentación.');
+
+if (process.env.RASTRO_SUPABASE_STATUS_FILE) {
+  const require = createRequire(join(resolve(process.env.RASTRO_TEST_DEPS || '.'), 'package.json'));
+  const { createClient } = require('@supabase/supabase-js');
+  const status = await readFile(process.env.RASTRO_SUPABASE_STATUS_FILE, 'utf8');
+  const env = Object.fromEntries([...status.matchAll(/^([A-Z_]+)="([^"\n]+)"$/gm)].map(([,key,value]) => [key,value]));
+  const url = new URL(env.API_URL);
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(url.hostname));
+  const connect = key => createClient(url.href, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  const admin = connect(env.SERVICE_ROLE_KEY);
+  const valid = async query => {
+    const { data,error } = await query;
+    assert.ok(!error, error?.code + ' ' + error?.message);
+    return data;
+  };
+  async function account() {
+    const email = randomUUID() + '@rastro.test';
+    const password = randomUUID() + 'Az0';
+    const { user } = await valid(admin.auth.admin.createUser({ email, password, email_confirm: true }));
+    const client = connect(env.ANON_KEY);
+    await valid(client.auth.signInWithPassword({ email, password }));
+    return { id: user.id, client };
+  }
+  const [editor, operator, outsider] = await Promise.all([account(),account(),account()]);
+  const [org, branch, otherBranch] = [randomUUID(),randomUUID(),randomUUID()];
+  await valid(admin.from('organizations').insert({ id: org, name: 'Hotfix sintético', created_by: editor.id }));
+  await valid(admin.from('organization_members').insert([
+    { organization_id: org, user_id: editor.id, role: 'admin' },
+    { organization_id: org, user_id: operator.id, role: 'operator' },
+  ]));
+  await valid(admin.from('branches').insert([
+    { id: branch, organization_id: org, code: 'JUAREZ', name: 'Juárez local' },
+    { id: otherBranch, organization_id: org, code: 'NUEVO_LEON', name: 'Nuevo León local' },
+  ]));
+  const definition = { p_org: org, p_branch: branch, p_type: 'ropa', p_brand: 'CMI', p_system: 'EU',
+    p_name: '36–46 inc. 2', p_sizes: ['36','38','40','42','44','46'] };
+  const numeric = await valid(editor.client.rpc('rastro_scan_define_run', definition));
+  assert.equal(numeric.created, true);
+  const duplicate = await valid(editor.client.rpc('rastro_scan_define_run', { ...definition, p_sizes: definition.p_sizes.toReversed(), p_name: 'Equivalente' }));
+  assert.equal(duplicate.created, false);
+  assert.equal(duplicate.id, numeric.id);
+  assert.deepEqual(duplicate.size_values, ['36.0','38.0','40.0','42.0','44.0','46.0']);
+  assert.equal((await operator.client.rpc('rastro_scan_define_run', definition)).error?.code, '42501');
+  const alpha = await valid(editor.client.rpc('rastro_scan_define_run', {
+    ...definition, p_system: 'LETRAS', p_name: 'Mezcla ordenada', p_sizes: ['XS','32X30','UNITALLA'],
+  }));
+  const maxRun = await valid(editor.client.rpc('rastro_scan_define_run', {
+    ...definition, p_name: 'Límite de tallas', p_sizes: Array.from({ length: 100 }, () => 'SZ' + randomUUID().replaceAll('-', '').slice(0, 22)),
+  }));
+  assert.equal(maxRun.size_values.length, 100);
+  const catalog = scanPresentationCatalog(editor.client, org, () => {});
+  const clothes = { ...reviewed, run: numeric.id };
+  const product = await catalog.create(clothes, branch);
+  assert.equal(await catalog.create(clothes, branch), product);
+  const differentFinish = await catalog.create({ ...clothes, material: 'MEZCLILLA' }, branch);
+  assert.notEqual(differentFinish, product);
+  const alphabetic = { ...clothes, run: alpha.id, size: 'XS' };
+  const alphabeticProduct = await catalog.create(alphabetic, branch);
+  assert.notEqual(alphabeticProduct, product);
+  assert.deepEqual(await catalog.styleHints('LIB', branch), ['LIBETY']);
+  assert.deepEqual(await catalog.styleHints('00', branch), []);
+  assert.equal((await catalog.lookup({ ...clothes, brand: '', brandCandidate: 'CMI' }, branch)).products.length, 3);
+  assert.equal((await outsider.client.rpc('rastro_scan_presentations', { p_org: org, p_branch: branch,
+    p_style: 'LIBETY', p_type: 'ropa', p_brand: 'CMI' })).error?.code, '42501');
+
+  const now = new Date().toISOString();
+  const session = randomUUID();
+  const scope = { organization: { id: org }, user: operator, branches: [{ id: branch }, { id: otherBranch }] };
+  const cloud = scanCloudSource(operator.client, scope);
+  const location = { room: '1', zone: 'A', shelf: 'A1' };
+  const request = () => AbortSignal.timeout(8000);
+  await cloud.save('sessions', 0, { id: session, organization: org, branch, actor: operator.id, location, sequence: 0,
+    startedAt: now, updatedAt: now, status: 'active' }, request());
+  let sequence = 0;
+  async function capture(reading, selected) {
+    const id = randomUUID();
+    const draft = await cloud.save('captures', 0, { id, organization: org, branch, actor: operator.id, location,
+      sessionId: session, source: 'manual', sequence: ++sequence, ordinal: 1, capturedAt: now, receivedAt: now,
+      eventId: randomUUID(), photoId: null, fingerprint: null, state: 'ready', original: reading, reading,
+      clarification: [], candidate: selected, candidates: [], quantity: 1 }, request());
+    return { id, version: draft.version };
+  }
+  const first = await capture(clothes, product);
+  const committed = await cloud.commit(first.id, first.version, request());
+  assert.equal(committed.receipt.size, '40.0');
+  assert.equal(committed.receipt.quantity, 1);
+  assert.deepEqual((await cloud.commit(first.id, first.version, request())).receipt, committed.receipt);
+  const second = await capture(clothes, product);
+  assert.equal((await cloud.commit(second.id, second.version, request())).receipt.new_quantity, 2);
+  const wrong = await capture({ ...clothes, size: '41' }, product);
+  await assert.rejects(cloud.commit(wrong.id, wrong.version, request()), { code: '22023' });
+  const mismatch = await capture({ ...clothes, material: 'MEZCLILLA' }, product);
+  await assert.rejects(cloud.commit(mismatch.id, mismatch.version, request()), { code: '22023' });
+  const letter = await capture(alphabetic, alphabeticProduct);
+  assert.equal((await cloud.commit(letter.id, letter.version, request())).receipt.size, 'XS');
+  assert.deepEqual((await valid(admin.from('product_variants').select('size').eq('product_id', product))).map(row => row.size), ['40.0']);
+  assert.deepEqual(await valid(admin.from('product_variants').select('size').eq('product_id', differentFinish)), []);
+  assert.equal((await operator.client.rpc('claremm_increase_stock', { p_branch: branch, p_product: product, p_size: '40.0',
+    p_quantity: 1, p_reason: 'Intenta saltar corrida', p_event_key: randomUUID() })).error?.code, '42501');
+  const stock = pending => valid(operator.client.rpc('rastro_ops_stock', { p_org: org, p_branch: branch, p_after: null, p_size: null,
+    p_limit: 50, p_pending: pending }));
+  assert.equal((await stock(false)).find(row => row.size === 'XS')?.unit, 'pieza');
+  assert.deepEqual(await stock(true), []);
+  const source = supabaseInventorySource(operator.client, scope, { normalizedKeys: true });
+  const detail = await source.detail(product, request());
+  const presentation = productPresentation(detail, 'GRIS');
+  const matrix = buildSizeMatrix(presentation, scope.branches);
+  assert.deepEqual(matrix.totals, [2, 0]);
+  assert.deepEqual(matrix.rows.map(row => row.total), [0, 0, 2, 0, 0, 0]);
+  const facts = await source.labelFacts([alphabeticProduct], request());
+  const labels = flattenLabels([{ product: alphabeticProduct, size: 'XS', receipt: { movement_id: 'receipt', size: 'XS' },
+    units: [{ id: 'unique', ordinal: 1 }] }], facts);
+  assert.equal(labels[0].valid, true);
+  assert.equal(labels[0].snapshot.unit, 'pieza');
+  const batch = randomUUID();
+  const printed = await valid(operator.client.rpc('rastro_label_command', {
+    p_org: org, p_branch: branch, p_id: randomUUID(), p_command: {
+      action: 'create', batch, session, kind: 'initial', template: templates[0],
+      units: [letter.id + '/1'], order: 'physical',
+    },
+  }));
+  assert.equal(printed.count, 1);
+  console.log('Hotfix · Supabase local: permisos, deduplicación, recibos cloud, tallas exactas, stock por sucursal, exportación y exclusión SAZ.');
+}

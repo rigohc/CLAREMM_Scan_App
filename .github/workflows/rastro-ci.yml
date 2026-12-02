@@ -39,6 +39,7 @@ jobs:
           for file in inventory-search branch-upload-core corridas-core saz-reconcile saz-prep-excel api-catalog api-corridas rastro-ocr rastro-rc-config; do
             node "claremmscan/tests/$file.js"
           done
+          node claremmscan/tests/rastro-dynamic-size-runs.mjs
           node claremmscan/tests/rastro-inventory.mjs
           node claremmscan/tests/rastro-cutover.mjs
           node claremmscan/scripts/rastro-stage-migrations.mjs
@@ -95,6 +96,7 @@ jobs:
       - name: SQL audit and two-company release journey
         timeout-minutes: 6
         run: |
+          node claremmscan/tests/rastro-dynamic-size-runs.mjs
           node claremmscan/tests/rastro-rc-audit.mjs
           RASTRO_RC_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-rc-e2e.mjs
           node claremmscan/tests/rastro-rc-adoption.mjs
