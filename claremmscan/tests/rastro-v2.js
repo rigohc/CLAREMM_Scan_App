@@ -136,7 +136,8 @@ function stubSupabase(userId = 'test-user') {
       getUser: async () => ({ data: { user: state.session.user } }),
       onAuthStateChange: listener => { state.auth = listener; },
     },
-    rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName, p_branch: branch }, options) {
+    rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName, p_system: system,
+      p_branch: branch, p_value: value }, options) {
       if (name === 'rastro_catalog_review_rows') {
         const query = {
           order() { return query; }, range() { return query; }, abortSignal() { return query; },
@@ -155,13 +156,18 @@ function stubSupabase(userId = 'test-user') {
           product:'fixture-product', style:'000034', color:'NEGRO', size:'44.0', pairs:2, brand:'Marca de prueba', unit:'par',
         }] : [] };
         if (name === 'rastro_scan_define_run' && userId === 'draft-operator' && state.role === 'admin') {
-          state.masterRun = { id: 'master-ropa-eu', nombre: runName, size_system: 'EU', size_brand: brand,
+          if (!system) return { error: { code: '22023', message: 'Completa nombre, tipo, sistema y tallas.' } };
+          state.masterRun = { id: 'master-ropa-eu', nombre: runName, size_system: system, size_brand: brand,
             product_type: 'ropa', size_values: sizes };
           return { data: state.masterRun };
         }
+        if (name === 'rastro_scan_create_presentation' && userId === 'draft-operator' && state.role === 'admin') {
+          state.presentation = value;
+          return { data: 'fixture-ropa' };
+        }
         if (name === 'rastro_scan_presentations') {
           if (userId === 'draft-operator') return { data: {
-            products: state.masterRun ? [{ id: 'fixture-ropa', estilo: 'LIBETY', color: 'GRIS', marca: 'OCMI',
+            products: state.presentation ? [{ id: 'fixture-ropa', estilo: 'LIBETY', color: 'GRIS', marca: 'OCMI',
               acabado: 'TEXTIL', corrida: state.masterRun.nombre, size_run_id: state.masterRun.id, product_type: 'ropa' }] : [],
             runs: state.masterRun ? [state.masterRun] : [], complete: true,
           } };
@@ -819,6 +825,7 @@ async function run() {
       assert.deepEqual(await download(), { name:'Inventario_Estructurado_CLAREM_SHOP_ONLINE.xlsx', signature:'80,75' });
     }
     assert.equal(await evaluate("document.querySelector('#ops-report')"), null);
+    await reportBranch('all');
 
     // The loopback fixture exercises the app wiring and reloads through the V2 service worker.
     await go('/app/?scan-pilot=1#/escaner');
@@ -989,27 +996,32 @@ async function run() {
     })()`), ['Corrida', false, 2]);
     await evaluate("{const field=document.getElementById('scan-candidate');field.value='type:ropa';field.dispatchEvent(new Event('change'))}");
     assert.equal(await evaluate("document.getElementById('scan-review-type').value"), 'ropa');
-    await until(() => evaluate("document.querySelector('#scan-review-run:not(:disabled) optgroup[label=\"Corridas base CLAREMM\"] option[value=\"base:28.0–42.0\"]')"));
+    await until(() => evaluate("document.querySelector('#scan-review-run:not(:disabled) optgroup[label=\"Corridas base CLAREMM\"] option[value=\"base:24.0–48.0\"]')"));
     assert.equal(await evaluate("document.getElementById('scan-run-name')"), null);
     assert.ok(await evaluate("Array.from(document.getElementById('scan-review-run').options).every(o=>!['base:44.0–60.0','base:21.5–27.0'].includes(o.value))"));
     await evaluate("{const field=document.getElementById('scan-review-run');field.value='new-run';field.dispatchEvent(new Event('change'))}");
     assert.ok(await evaluate("document.getElementById('scan-run-name')"));
-    const chooseBase = () => evaluate("{const run=document.getElementById('scan-review-run');run.value='base:28.0–42.0';run.dispatchEvent(new Event('change'))}");
+    const chooseBase = () => evaluate("{const run=document.getElementById('scan-review-run');run.value='base:24.0–48.0';run.dispatchEvent(new Event('change'))}");
     await chooseBase();
-    assert.deepEqual(await evaluate("['start','end','step'].map(k=>document.getElementById('scan-run-'+k).value)"), ['28.0','42.0','']);
+    assert.deepEqual(await evaluate("['start','end','step'].map(k=>document.getElementById('scan-run-'+k).value)"), ['24.0','48.0','']);
     assert.ok(await evaluate("document.querySelector('.scan-detail form button[type=submit]').disabled"));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Cancelar nueva corrida').click()");
     assert.equal(await evaluate("document.getElementById('scan-review-run').value"), '');
     assert.equal(await evaluate("document.getElementById('scan-run-name')"), null);
     await chooseBase();
-    await evaluate(`{
-      for (const [id,value] of Object.entries({system:'EU',step:'2'})) {
-        const field=document.getElementById('scan-run-'+id);field.value=value;field.dispatchEvent(new Event('input'));
-      }
-      [...document.querySelectorAll('button')].find(b=>b.textContent==='Guardar propuesta y seleccionar').click();
+    const editRunField = (id, value) => evaluate(`{
+      const field=document.getElementById('scan-run-'+${JSON.stringify(id)});
+      field.value=${JSON.stringify(value)};field.dispatchEvent(new Event('input'));
     }`);
+    await editRunField('step', '0.5');
+    await click('#scan-save-run');
+    assert.ok(await evaluate("document.querySelector('#scan-run-system-error')?.textContent.includes('Indica el sistema de tallas')"));
+    assert.equal(await evaluate("document.activeElement.id"), 'scan-run-system');
+    assert.equal(await evaluate("document.getElementById('scan-run-step').value"), '0.5');
+    await editRunField('system', 'Sin especificar');
+    await click('#scan-save-run');
     await until(() => evaluate(`document.querySelector('#scan-review-run')?.value.startsWith('draft:') &&
-      document.querySelector('.scan-detail').textContent.includes('28.0 · 30.0 · 32.0 · 34.0 · 36.0 · 38.0 · 40.0 · 42.0')`));
+      document.querySelector('.scan-detail').textContent.includes('39.5 · 40.0 · 40.5')`));
     assert.ok(await evaluate("![...document.querySelectorAll('button')].some(b=>/^Confirmar (pares|piezas)$/.test(b.textContent))"));
     assert.equal(await evaluate('window.fixture.receipts.length'),0);
     for (const width of [375, 1440]) {
@@ -1024,7 +1036,7 @@ async function run() {
     await until(() => evaluate("document.querySelector('.scan-review-list')?.textContent.includes('LIBETY')"));
     await click('.scan-review-list .scan-row-button');
     assert.ok(await evaluate("document.querySelector('#scan-review-run').value.startsWith('draft:')"));
-    assert.ok(await evaluate("document.querySelector('#scan-review-run option[value=\"base:28.0–42.0\"]')"));
+    assert.ok(await evaluate("document.querySelector('#scan-review-run option[value=\"base:24.0–48.0\"]')"));
     assert.equal(await evaluate('window.fixture.receipts.length'),0);
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     const readDraft = () => evaluate(`(async () => {
@@ -1056,12 +1068,22 @@ async function run() {
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Publicar propuesta en el catálogo').click()");
     await until(() => evaluate("document.querySelector('dialog[open] .button--primary')"));
     await click('dialog[open] .button--primary');
+    await until(() => evaluate("document.querySelector('#scan-review-primary:not(:disabled)')?.textContent==='Crear ficha y validar'"));
+    assert.deepEqual(await evaluate("[window.fixture.masterRun.size_system,window.fixture.masterRun.size_values.length,window.fixture.presentation ?? null]"),
+      ['SIN ESPECIFICAR',49,null]);
+    await click('#scan-review-primary');
+    await click('dialog[open] .button--primary');
     await until(() => evaluate("document.querySelector('#scan-queue-ready')?.textContent.includes('(1)')"));
     await click('#scan-queue-ready');
     await until(() => evaluate("document.querySelector('#scan-review-run')?.value==='master-ropa-eu'"));
     assert.deepEqual(await readDraft(), beforeActivation);
     assert.equal(await evaluate('window.fixture.receipts.length'),0);
-    console.log(JSON.stringify({ scannerRecovery: 'mismo borrador, evidencia, identificadores y datos al publicar la propuesta' }));
+    await click('#scan-review-primary');
+    await click('dialog[open] .button--primary');
+    await until(() => evaluate("window.fixture.receipts.length === 1"));
+    assert.deepEqual(await evaluate("[window.fixture.lastIntent.size,window.fixture.lastIntent.quantity,window.fixture.lastIntent.product]"),
+      ['40.0',1,'fixture-ropa']);
+    console.log(JSON.stringify({ scannerRecovery: 'validación junto al campo, misma evidencia, alta de ficha y recibo de una pieza sintética' }));
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: draftsScript.identifier });
     console.log(JSON.stringify({ scannerDraft: 'OCR de referencia, propuesta local, recarga offline y cero recibos de stock' }));
     if (cloudFixture) await require('./rastro-scan-cloud-browser.js')({

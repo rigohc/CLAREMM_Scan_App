@@ -417,7 +417,9 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
         sizes.some(size => !size) || sizes.length !== new Set(sizes).size) throw Error('Completa nombre, sistema y tallas válidas.');
       if (!sizes.includes(dynamicSizeKey(reading.size))) throw Error('Incluye la talla de la lectura en la corrida.');
       if (!workflow.canProposeRun) throw Error('Tu cuenta no puede proponer una corrida para esta sucursal.');
-      if (!draftOnly && workflow.canDefineRun && isOnline()) return dynamicCatalog.define(reading, row.branch, run, signal);
+      if (!draftOnly && workflow.canDefineRun && isOnline()) {
+        return dynamicCatalog.define(reading, row.branch, { name, system, sizes }, signal);
+      }
       return store.write(['runs'], async tx => {
         const key = JSON.stringify([type, brand, system, sizes.toSorted()]);
         const existing = (await tx.all('runs')).find(item => item.key === key);

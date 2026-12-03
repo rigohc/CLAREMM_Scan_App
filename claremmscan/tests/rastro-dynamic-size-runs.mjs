@@ -180,5 +180,33 @@ if (process.env.RASTRO_SUPABASE_STATUS_FILE) {
     },
   }));
   assert.equal(printed.count, 1);
+  const historical = await valid(admin.from('products').insert({
+    organization_id: org, source_system: 'historico_prueba', source_id: 'LIBETY-GRIS', match_key: 'LIBETY|GRIS|OCMI',
+    estilo: 'LIBETY', color: 'GRIS', marca: 'OCMI', acabado: 'TEXTIL', linea: 'ROPA CABALLERO DE LA 44 A LA 60',
+    corrida: '44.00-60.00', precio: 1999,
+  }).select('id').single());
+  const numericBase = {
+    ...definition, p_brand: 'OCMI', p_name: '24.0–48.0',
+    p_sizes: orderedSizes({ mode: 'range', start: '24.0', end: '48.0', step: '0.5' }),
+  };
+  assert.equal((await editor.client.rpc('rastro_scan_define_run', { ...numericBase, p_system: '' })).error?.code, '22023');
+  const fixedRun = await valid(editor.client.rpc('rastro_scan_define_run', { ...numericBase, p_system: 'Sin especificar' }));
+  assert.equal(fixedRun.size_system, 'SIN ESPECIFICAR');
+  assert.equal(fixedRun.size_values.length, 49);
+  const libety = { ...label, brand: 'OCMI', run: fixedRun.id };
+  const libetyId = await catalog.create(libety, branch);
+  assert.notEqual(libetyId, historical.id);
+  assert.equal(await catalog.create(libety, branch), libetyId);
+  assert.equal((await classify(libety, null, request(), {
+    dynamicLookup: (reading, _, signal) => catalog.lookup(reading, branch, signal),
+  })).incident, 'exact');
+  assert.deepEqual(await valid(admin.from('product_variants').select('size').eq('product_id', libetyId)), []);
+  const libetyDraft = await capture(libety, libetyId);
+  const libetyReceipt = (await cloud.commit(libetyDraft.id, libetyDraft.version, request())).receipt;
+  assert.equal(libetyReceipt.quantity, 1);
+  assert.equal(libetyReceipt.size, '40.0');
+  assert.deepEqual(await valid(admin.from('product_variants').select('size').eq('product_id', libetyId)), [{ size: '40.0' }]);
+  assert.deepEqual(await valid(admin.from('products').select('corrida,precio').eq('id', historical.id).single()),
+    { corrida: '44.00-60.00', precio: 1999 });
   console.log('Hotfix · Supabase local: permisos, deduplicación, recibos cloud, tallas exactas, stock por sucursal, exportación y exclusión SAZ.');
 }
