@@ -451,17 +451,20 @@ export function scanWorkflow({ store, context, lookup, dynamicCatalog, draftOnly
     },
     async applyDefaults(id, defaults) {
       allowed();
-      const selected = await store.read(['captures'], async tx => {
+      const { selected, run } = await store.read(['captures'], async tx => {
         const row = await editable(tx, id);
-        return (await tx.all('captures', row.sessionId)).filter(item => item.id !== id && item.state === 'review' && !item.intent
+        const selected = (await tx.all('captures', row.sessionId)).filter(item => item.id !== id && item.state === 'review' && !item.intent
           && !cloudOnly(item) && !item.cloudConflict);
+        const run = row.runChoices?.find(item => item.id === defaults.run && item.product_type === defaults.productType);
+        return { selected, run };
       });
       const edits = [];
       for (const row of selected) {
         const sameType = row.reading.productType === defaults.productType;
         const sameBrand = !row.reading.brand || row.reading.brand === defaults.brand;
+        const compatibleRun = sameBrand && (sameType || !row.reading.productType) && run?.size_values.includes(dynamicSizeKey(row.reading.size));
         const reading = Object.fromEntries(['brand', 'productType', 'material', 'run']
-          .filter(key => defaults[key] && !row.reading[key] && (key !== 'run' || sameBrand && (sameType || !row.reading.productType)))
+          .filter(key => defaults[key] && !row.reading[key] && (key !== 'run' || compatibleRun))
           .map(key => [key, defaults[key]]));
         if (Object.keys(reading).length) edits.push({ row, reading, result: await evaluate(reviewedReading(row.reading, reading), row.branch) });
       }

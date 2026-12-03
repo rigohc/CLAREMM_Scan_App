@@ -38,6 +38,14 @@ export function coversSize(run, size) {
   return Number(size) >= run.inicial && Number(size) <= run.final && step > 0 && offset % step === 0;
 }
 
+export function shoeCandidateFits(candidate, reading, original) {
+  const size = sizeKey(reading.size);
+  if (!size || candidate.valid === false || candidate.legacy || isDynamicType(candidate.type) ||
+    styleKey(candidate.style) !== styleKey(reading.style)) return false;
+  if (candidate.shoeRun) return coversSize(candidate.shoeRun, size);
+  return candidate.matches && size === sizeKey(original.size) && colorKey(reading.color) === colorKey(original.color);
+}
+
 async function classifyDynamic(reading, lookup, signal, branch) {
   const key = identity(reading);
   if (!key.style || !key.color || !lookup) return { incident: 'incomplete', candidates: [] };
@@ -78,6 +86,7 @@ export async function classify(reading, lookup, signal, { dynamicLookup, branch 
     return {
       id: row.id, style: row.estilo, color: row.color, brand: row.marca, run: row.corrida,
       matches: colorKey(row.color) === key.color && coversSize(run, key.size), valid: run.valid,
+      shoeRun: run.valid ? { valid: true, inicial: run.inicial, final: run.final, incremento: run.incremento } : null,
     };
   });
   const eligible = candidates.filter(row => row.matches);

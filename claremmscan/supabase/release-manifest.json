@@ -20,7 +20,8 @@
     ["20261130000003","rastro-release-acl.sql"],
     ["20261130000004","rastro-release-views.sql"],
     ["20261130000005","rastro-release-catalog-rls.sql"],
-    ["20261202000001","rastro-dynamic-size-runs.sql"]
+    ["20261202000001","rastro-dynamic-size-runs.sql"],
+    ["20261202000002","rastro-dashboard-catalog-reviews.sql"]
   ],
   "legacyFixtures": ["schema.sql","branch-upload-api.sql","sqlite-local-archive-schema.sql"],
   "optional": ["rastro-inventory-read-pilot.sql","saz-status-migration.sql","retire-legacy-inventory-access.sql"]

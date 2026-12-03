@@ -135,7 +135,7 @@ function withSignal(query, signal) {
 
 async function rows(query) {
   const { data, error } = await query;
-  if (error) throw new Error(error.message || 'La consulta fue rechazada.');
+  if (error) throw Object.assign(new Error(error.message || 'La consulta fue rechazada.'), { code: error.code });
   if (!Array.isArray(data)) throw new Error('La consulta no devolvió filas válidas.');
   return data;
 }
@@ -152,6 +152,16 @@ async function paged(build, signal) {
   const overflow = await rows(withSignal(build().range(boundary, boundary), signal));
   if (!overflow.length) return all;
   throw new Error('La lectura excede el límite de esta vista. Selecciona una sucursal.');
+}
+
+async function catalogReviewRows(client, organization, signal) {
+  try {
+    return await paged(() => client.rpc('rastro_catalog_review_rows', { p_org: organization }, { get: true }).order('id'), signal);
+  } catch (error) {
+    if (error.code !== 'PGRST202') throw error;
+    return paged(() => client.from('products').select('id,descripcion').eq('organization_id', organization)
+      .eq('activo', true).like('descripcion', '%CLAREMM_REVIEW:%').order('id'), signal);
+  }
 }
 
 function sdkScript() {
@@ -233,7 +243,7 @@ export async function loadContext(client, session, signal, organizationId, { ten
   return { user, organization, organizations: known.map(item => item.organizations), branches, role, canOperate: ['admin', 'editor', 'operator'].includes(role) };
 }
 
-export async function loadDashboard(client, context, branchId, days, signal, onOverview) {
+export async function loadDashboard(client, context, branchId, days, signal) {
   const organization = context.organization.id;
   const branches = branchId === ALL_BRANCHES ? context.branches : context.branches.filter(branch => branch.id === branchId);
   const branchIds = branches.map(branch => branch.id);
@@ -241,12 +251,8 @@ export async function loadDashboard(client, context, branchId, days, signal, onO
   const now = new Date();
   const firstDay = daySeries(days, now)[0].key;
   const selected = branches.find(branch => branch.id === branchId);
-  const sazBranch = !context.managed && !context.scoped && branches.find(branch => branch.code === 'JUAREZ');
   const movementQuery = columns => client.from('inventory_movements_relational').select(columns)
     .eq('organization_id', organization).in('branch_id', branchIds);
-  const reviews = context.scoped ? null : paged(() => client.from('products').select('id,descripcion').eq('organization_id', organization)
-    .eq('activo', true).like('descripcion', '%CLAREMM_REVIEW:%').order('id'), signal)
-    .then(result => ({ reviews: countPendingReviews(result, selected?.code) })).catch(() => ({ reviewsUnavailable: true }));
   const reads = {
     stock: context.managed ? tenantRpc(client,'rastro_tenant_summary',{p_org:organization,p_branch:branchId === ALL_BRANCHES ? null : branchId},signal)
       : branchIds.length ? paged(() => client.from('inventory_levels')
@@ -254,17 +260,14 @@ export async function loadDashboard(client, context, branchId, days, signal, onO
       .in('branch_id', branchIds).gt('quantity', 0)
       .eq('product_variants.products.organization_id', organization).eq('product_variants.products.activo', true)
       .order('branch_id').order('variant_id'), signal).then(levels => aggregateStock(levels, branches)) : aggregateStock([], branches),
+    reviews: context.scoped ? null : catalogReviewRows(client, organization, signal)
+      .then(result => countPendingReviews(result, selected?.code)),
     saz: context.managed || selected && selected.code !== 'JUAREZ' ? null : (async () => {
       const { count, error } = await withSignal(client.from('products').select('id', { count: 'exact', head: true })
         .eq('organization_id', organization).eq('activo', true).in('estado', ['PENDIENTE EN SAZ', 'PRECARGADO SIN STOCK']), signal);
       if (error || count == null) throw new Error('No se pudo contar la revisión SAZ.');
       return count;
     })(),
-    sazCut: sazBranch ? rows(withSignal(client.from('saz_registration_batches')
-      .select('source_file,registered_on,pair_count,product_count,variant_count')
-      .eq('organization_id', organization).eq('branch_id', sazBranch.id)
-      .order('registered_on', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false })
-      .order('id', { ascending: false }).limit(1), signal)).then(result => result[0] || null) : null,
     activity: branchIds.length && !context.scoped ? paged(() => movementQuery('id,created_at').like('reason', 'Captura scanner%')
       .gte('created_at', firstDay + 'T00:00:00-06:00').order('id'), signal)
       .then(result => captureSeries(result, days, now)) : captureSeries([], days, now),
@@ -276,13 +279,8 @@ export async function loadDashboard(client, context, branchId, days, signal, onO
   const outcomes = await Promise.allSettled(Object.values(reads));
   if (signal?.aborted) throw new DOMException('Consulta cancelada', 'AbortError');
   const errors = keys.filter((_, index) => outcomes[index].status === 'rejected');
-  const overview = {
+  return {
     ...Object.fromEntries(keys.map((key, index) => [key, outcomes[index].value ?? null])),
     errors, readAt: new Date().toISOString(),
   };
-  if (!reviews) return overview;
-  onOverview?.(overview);
-  const review = await reviews;
-  if (signal?.aborted) throw new DOMException('Consulta cancelada', 'AbortError');
-  return { ...overview, ...review };
 }
