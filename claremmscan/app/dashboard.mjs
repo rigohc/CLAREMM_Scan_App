@@ -6,6 +6,7 @@ import { productHref } from './inventory-repository.mjs';
 const number = new Intl.NumberFormat('es-MX');
 const time = new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Mexico_City' });
 const shortDate = new Intl.DateTimeFormat('es-MX', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const cutDate = new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeZone: 'UTC' });
 const operationNames = {
   add: 'Entrada', set: 'Conteo', adjustment: 'Ajuste', sale: 'Salida', transfer_in: 'Entrada por traslado',
   transfer_out: 'Salida por traslado', initial_import: 'Carga inicial',
@@ -154,6 +155,7 @@ export function Dashboard({ state, context, handlers }) {
     ['branches', context.branches.length || (context.organization ? 0 : null)], ['reviews', data?.reviews], ['saz', data?.saz],
   ];
   const metricValues = Object.fromEntries(report);
+  const cut = data?.sazCut;
   return h('div', { class: 'dashboard' },
     PageHeader({
       title: 'Resumen de inventario', description: 'Existencias, capturas y pendientes por sucursal.',
@@ -181,9 +183,18 @@ export function Dashboard({ state, context, handlers }) {
           h('span', {}, data?.readAt ? `Consulta ${time.format(new Date(data.readAt))}` : state.loading ? 'Consulta en curso' : 'Sin lectura disponible'),
           Tooltip({ label: 'Fuentes de los indicadores', description: 'Las unidades corresponden a niveles confirmados. En Configuración puedes consultar el significado de cada indicador.' })),
         h('div', { class: 'metrics' }, dashboardMetrics(state.demo).map(metric => MetricCard({
-          ...metric, value: metricValues[metric.key] == null ? null : number.format(metricValues[metric.key]),
+          ...metric, detail: metric.key === 'reviews' && data?.reviewsUnavailable ? 'Consulta no disponible' : metric.detail,
+          value: metricValues[metric.key] == null ? null : number.format(metricValues[metric.key]),
           busy: state.loading && metricValues[metric.key] == null,
         }))),
+        !state.demo && cut && h('section', { class: 'panel dashboard-saz-cut', 'aria-labelledby': 'dashboard-saz-cut-title' },
+          h('div', {},
+            h('h2', { id: 'dashboard-saz-cut-title' }, 'Último corte SAZ · Juárez'),
+            h('p', {}, cut.registered_on && h('time', { datetime: cut.registered_on }, cutDate.format(new Date(cut.registered_on + 'T00:00:00Z'))),
+              cut.registered_on && ' · ', cut.source_file)),
+          h('div', {},
+            h('strong', {}, number.format(cut.pair_count), ' unidades registradas'),
+            h('p', {}, number.format(cut.product_count), ' presentaciones · ', number.format(cut.variant_count), ' registros por talla'))),
         h('div', { class: 'dashboard-grid' },
           h('section', { class: 'panel chart-panel' },
             sectionTitle('Actividad de captura', 'Lecturas confirmadas por día',
@@ -226,6 +237,7 @@ export function summaryAbout(demo) {
     ['Movimientos recientes', 'Últimos movimientos confirmados de las sucursales seleccionadas.'],
     ['Sincronización', 'Estado de conexión y número de capturas que esperan envío en la cola local de este dispositivo.'],
   );
+  if (!demo) definitions.push(['Último corte SAZ', 'Unidades y tallas verificadas del último archivo registrado para Juárez.']);
   return h('dl', { class: 'definition-list' }, definitions.map(([label, method]) => h('div', {}, h('dt', {}, label), h('dd', {}, method))));
 }
 

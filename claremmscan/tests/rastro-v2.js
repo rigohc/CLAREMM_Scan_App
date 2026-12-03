@@ -106,7 +106,8 @@ const server = http.createServer(async (req, res) => {
 
 function stubSupabase(userId = 'test-user') {
   const now = new Date().toISOString();
-  const state = { requests: [], receipts: [], auth: null, role: 'operator', company: 'test-company', name: 'Cuenta de pruebas', style: '000034' };
+  const state = { requests: [], receipts: [], auth: null, role: 'operator', company: 'test-company', name: 'Cuenta de pruebas', style: '000034',
+    sazCutUnits: 9, reviewsUnavailable: false };
   window.fixture = state;
   const branches = [{ id: 'j', code: 'JUAREZ', name: 'Juárez fixture' }, { id: 'n', code: 'NUEVO_LEON', name: 'Nuevo León fixture' }];
   const levels = [
@@ -176,18 +177,24 @@ function stubSupabase(userId = 'test-user') {
       let scoped;
       const query = {
         select(value, options) { selected = value; head = options?.head; return query; },
-        eq() { return query; }, neq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; }, gte() { return query; }, or() { return query; },
+        eq(field, value) { if (field === 'branch_id') scoped = [value]; return query; },
+        neq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; }, gte() { return query; }, or() { return query; },
         in(field, values) { if (field === 'branch_id') scoped = values; return query; },
         order() { return query; }, limit() { return query; }, range() { return query; }, abortSignal() { return query; },
         // oxlint-disable-next-line unicorn/no-thenable -- Emula la ejecución diferida de las consultas Supabase.
         then(resolve) {
           state.requests.push({ table, selected, scoped });
+          if (table === 'products' && selected === 'id,descripcion' && state.reviewsUnavailable) {
+            return new Promise(done => setTimeout(done, 1200)).then(() => resolve({ error: { message: 'Consulta agotada.' } }));
+          }
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
             branches, products: selected.startsWith('id,estilo,color') ? (userId === 'draft-operator'
               ? [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', corrida:'44.00-60.00' }]
               : inventory.map(row => ({ ...row, estilo: state.style }))) : review,
             estilo_corridas: [{ corridas: { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
+            saz_registration_batches: [{ branch_id: 'j', source_file: 'Corte de prueba.xls', registered_on: '2026-12-02',
+              pair_count: state.sazCutUnits, product_count: 3, variant_count: 4 }],
             inventory_levels: levels, inventory_movements_relational: movements,
           }[table];
           return Promise.resolve(resolve(head ? { data: null, count: 2 }
@@ -711,12 +718,26 @@ async function run() {
     await viewport(1440);
     await go('/app/#/inicio');
     await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '12'"));
+    assert.ok(await evaluate("document.querySelector('.dashboard-saz-cut')?.textContent.includes('9 unidades registradas')"));
+    await evaluate("window.fixture.sazCutUnits=10; window.fixture.reviewsUnavailable=true");
+    await click('#dashboard-refresh');
+    await until(() => evaluate("document.querySelector('.dashboard-saz-cut')?.textContent.includes('10 unidades registradas')"));
+    assert.equal(await evaluate("document.querySelector('.metric-value').textContent"), '12');
+    assert.ok(await evaluate("document.querySelector('#dashboard-refresh').disabled"), 'El corte se muestra mientras se consulta la revisión.');
+    await until(() => evaluate("document.querySelectorAll('.metric')[4].textContent.includes('Consulta no disponible')"));
+    assert.ok(await evaluate("!document.querySelector('main').textContent.includes('Algunas lecturas no se completaron')"));
+    await evaluate("window.fixture.reviewsUnavailable=false");
+    await evaluate("{const branch=document.querySelector('#active-branch');branch.value='n';branch.dispatchEvent(new Event('change'))}");
+    await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '5'"));
+    assert.ok(await evaluate("!document.querySelector('.dashboard-saz-cut')"));
+    await evaluate("{const branch=document.querySelector('#active-branch');branch.value='all';branch.dispatchEvent(new Event('change'))}");
+    await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '12'"));
     assert.equal(await evaluate("document.querySelectorAll('.metric-value')[2].textContent"), '2');
     assert.ok(await evaluate("document.body.textContent.includes('Cuenta de pruebas') && !document.querySelector('.demo-note')"));
     await evaluate("{const branch=document.querySelector('#active-branch');branch.value='j';branch.dispatchEvent(new Event('change'))}");
     await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '7'"));
-    assert.equal(await evaluate("document.querySelectorAll('.metric-value')[4].textContent"), '1');
-    assert.ok(await evaluate("window.fixture.requests.every(x=>['organization_members','branches','inventory_levels','inventory_movements_relational','products'].includes(x.table))"));
+    await until(() => evaluate("document.querySelectorAll('.metric-value')[4]?.textContent === '1'"));
+    assert.ok(await evaluate("window.fixture.requests.every(x=>['organization_members','branches','inventory_levels','inventory_movements_relational','products','saz_registration_batches'].includes(x.table))"));
     const reads = await evaluate('window.fixture.requests.length');
     await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
     await until(() => evaluate("document.querySelector('.offline-note')?.textContent.includes('última lectura')"));

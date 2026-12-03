@@ -256,7 +256,8 @@ async function refreshDashboard({ force = false, notify = false } = {}) {
   dashboardRequest = request;
   state.set({ loading: true, error: '' });
   try {
-    const dashboard = await loadDashboard(client, view.context, view.branch, view.days, request.signal);
+    const dashboard = await loadDashboard(client, view.context, view.branch, view.days, request.signal,
+      overview => state.set({ dashboard: overview }));
     if (request.signal.aborted) return;
     if (!dashboard.errors.length) {
       cache.set(key, { at: Date.now(), data: dashboard });
