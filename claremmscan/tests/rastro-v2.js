@@ -115,7 +115,7 @@ function stubSupabase(userId = 'test-user') {
     { branch_id: 'j', quantity: 3, product_variants: { id: 'v2', size: '21.0', products: { estilo: '034', color: 'NEGRO', marca: 'Marca de prueba' } } },
     { branch_id: 'n', quantity: 5, product_variants: { id: 'v3', size: '22', products: { estilo: '0900', color: 'CAFÉ', marca: 'Marca de prueba' } } },
   ];
-  const review = [{ id: 'p1', descripcion: 'CLAREMM_REVIEW:{"status":"Pendiente","branch_code":"Juárez"}' }];
+  const review = [{ id: '10000000-0000-0000-0000-000000000000', descripcion: 'CLAREMM_REVIEW:{"status":"Pendiente","branch_code":"Juárez"}' }];
   const inventory = [{ id: 'fixture-product', estilo: '000034', marca: 'Marca de prueba', color: 'NEGRO', precio: 659,
     corrida: '18.0-21.5', linea: 'NIÑAS', estado: 'PENDIENTE EN SAZ', registry: [],
     variants: [{ id: 'v1', size: '21.0', levels: [{ branch_id: 'j', quantity: 4 }] }] }];
@@ -187,10 +187,16 @@ function stubSupabase(userId = 'test-user') {
       let selected;
       let head;
       let scoped;
+      let lower;
+      let upper;
+      let styles;
       const query = {
         select(value, options) { selected = value; head = options?.head; return query; },
-        eq() { return query; }, neq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; }, gte() { return query; }, or() { return query; },
-        in(field, values) { if (field === 'branch_id') scoped = values; return query; },
+        eq() { return query; }, neq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; },
+        gte(field, value) { if (field === 'id') lower = value; return query; },
+        lt(field, value) { if (field === 'id') upper = value; return query; },
+        or() { return query; }, contains() { return query; },
+        in(field, values) { if (field === 'branch_id') scoped = values; if (field === 'estilo') styles = values; return query; },
         order() { return query; }, limit() { return query; }, range() { return query; }, abortSignal() { return query; },
         // oxlint-disable-next-line unicorn/no-thenable -- Emula la ejecución diferida de las consultas Supabase.
         then(resolve) {
@@ -198,8 +204,14 @@ function stubSupabase(userId = 'test-user') {
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
             branches, products: selected.startsWith('id,estilo,color') ? (userId === 'draft-operator'
-              ? [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', corrida:'44.00-60.00' }]
-              : inventory.map(row => ({ ...row, estilo: state.style }))) : review,
+              ? [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', linea:'ROPA CABALLERO DE LA 44 A LA 60', corrida:'44.00-60.00' }]
+              : styles?.includes('VI3217') ? [{ id: 'fixture-vi3217', estilo: 'VI3217', color: 'CAMEL', corrida: '25.00-31.00',
+                variants: [], registry: [{ reported: [{ quantity: 2 }] }] }] : inventory.map(row => ({ ...row, estilo: state.style })))
+              : review.filter(row => (!lower || row.id >= lower) && (!upper || row.id < upper)),
+            saz_registration_batches: state.sazCut ? [{ source_file: 'Stock.xlsx', registered_on: '2026-12-02' }] : [],
+            saz_registered_stock: [{ quantity: 9, size: '21.0', branch_id: 'j', registry_id: 'registration-1',
+              saz_product_registry: { estilo: '000034', color: 'NEGRO', products: { marca: 'Marca de prueba' } } }],
+            corridas: [],
             estilo_corridas: [{ corridas: { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
             inventory_levels: levels, inventory_movements_relational: movements,
           }[table];
@@ -728,11 +740,12 @@ async function run() {
     assert.equal(await evaluate('window.fixture.catalogReviewReads'), 1);
     assert.equal(await evaluate("document.querySelectorAll('.metric-value')[2].textContent"), '2');
     assert.ok(await evaluate("document.body.textContent.includes('Cuenta de pruebas') && !document.querySelector('.demo-note')"));
-    await evaluate("{window.fixture.catalogReviewRpcMissing=true;const branch=document.querySelector('#active-branch');branch.value='j';branch.dispatchEvent(new Event('change'))}");
-    await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '7'"));
+    await evaluate("{window.fixture.catalogReviewRpcMissing=true;window.fixture.sazCut=true;const branch=document.querySelector('#active-branch');branch.value='j';branch.dispatchEvent(new Event('change'))}");
+    await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '9' && document.querySelectorAll('.metric-value')[4]?.textContent === '1'"));
+    assert.ok(await evaluate("document.querySelector('.metrics-topline').textContent.includes('Corte SAZ')"));
     assert.equal(await evaluate("document.querySelectorAll('.metric-value')[4].textContent"), '1');
     assert.ok(await evaluate("window.fixture.requests.some(x=>x.table==='products' && x.selected==='id,descripcion')"));
-    assert.ok(await evaluate("window.fixture.requests.every(x=>['organization_members','branches','inventory_levels','inventory_movements_relational','products'].includes(x.table))"));
+    assert.ok(await evaluate("window.fixture.requests.some(x=>x.table==='saz_registered_stock')"));
     const reads = await evaluate('window.fixture.requests.length');
     await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
     await until(() => evaluate("document.querySelector('.offline-note')?.textContent.includes('última lectura')"));
@@ -751,6 +764,10 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Solo consulta')"));
     await evaluate("window.fixture.role='viewer'; window.fixture.auth('USER_UPDATED',window.fixture.session)");
     await until(() => evaluate("!document.querySelector('dialog[open]') && document.querySelector('.inventory-open-product strong')?.textContent === '000034'"));
+    await evaluate("{const input=document.getElementById('inventory-query');input.value='vi3217';input.dispatchEvent(new Event('input'))}");
+    await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent === 'VI3217'"));
+    assert.ok(await evaluate("document.querySelector('.inventory-stock').textContent.includes('2 en SAZ')"));
+    await evaluate("{const input=document.getElementById('inventory-query');input.value='';input.dispatchEvent(new Event('input'))}");
     await evaluate("location.hash='#/configuracion'");
     await ready('Configuración');
     await until(() => evaluate("document.body.textContent.includes('Permiso de la empresa · Consulta')"));
@@ -938,11 +955,9 @@ async function run() {
       const select = document.getElementById('scan-candidate');
       return [select.labels[0].textContent, select.disabled, select.options.length];
     })()`), ['Corrida', true, 1]);
-    await editReviewSize('44.0');
-    assert.ok(await evaluate("Array.from(document.getElementById('scan-candidate').options).some(o=>o.textContent.includes('44.00-60.00'))"));
-    await editReviewSize('40.0');
-    await editReviewType('ropa');
-    await click('#scan-review-primary');
+    await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Usar Ropa' && !b.disabled)"));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Usar Ropa').click()");
+    assert.equal(await evaluate("document.getElementById('scan-review-type').value"), 'ropa');
     await until(() => evaluate("document.querySelector('#scan-review-run:not(:disabled) optgroup[label=\"Corridas base CLAREMM\"] option[value=\"base:28.0–42.0\"]')"));
     assert.equal(await evaluate("document.getElementById('scan-run-name')"), null);
     assert.ok(await evaluate("Array.from(document.getElementById('scan-review-run').options).every(o=>!['base:44.0–60.0','base:21.5–27.0'].includes(o.value))"));

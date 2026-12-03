@@ -1,4 +1,4 @@
-import { classify, labelQueue, shoeCandidateFits } from '../app/scan-domain.mjs';
+import { classify, coversSize, labelQueue, shoeCandidateFits } from '../app/scan-domain.mjs';
 import { localLabels, prepareEvidence, recognitionService, similarFingerprint } from '../app/recognition.mjs';
 import { openScanStore } from '../app/scan-store.mjs';
 import { scanWorkflow } from '../app/scan-workflow.mjs';
@@ -42,6 +42,11 @@ export async function scannerScenarios() {
   assert(shoeCandidateFits(mixed.candidates[0], reading, reading));
   const half = await classify({ ...reading, size: '21.5' }, lookup);
   assert(shoeCandidateFits(half.candidates[0], { ...reading, size: '21.5' }, reading));
+  const selectedRun = { ...reading, size: '22.5', run: 'shoe:new-run' };
+  const masters = async () => [{ id: 'new-run', linea: 'NIÑAS', talla_inicial: 21.5, talla_final: 24.5, incremento: 0.5 }];
+  const suggested = await classify(selectedRun, lookup, undefined, { shoeLookup: masters });
+  assert(suggested.incident === 'draft' && !suggested.eligible.length && coversSize(suggested.shoeRuns[0], '22.5'));
+  assert((await classify({ ...selectedRun, size: '25.0' }, lookup, undefined, { shoeLookup: masters })).incident === 'size');
   assert((await classify(reading, async () => ({ products: [product], complete: false }))).incident === 'conflict');
   assert(localLabels('RI-380 NEGRO\n21.0\nRI-380 NEGRO\n21.0').length === 2);
   const recognizer = recognitionService({ remote: true, isOnline: () => true,

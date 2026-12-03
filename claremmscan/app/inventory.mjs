@@ -172,7 +172,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     const outside = row.outsidePairs ? row.outsidePairs + ' fuera de corrida' : '';
     return h('span', { class: 'inventory-stock', title: outside || null },
       h('strong', { class: row.pairs ? null : 'stock-zero' }, formatPairs(row.pairs)), card && ' ' + inventoryUnit(productCategory(row)) + (row.pairs === 1 ? '' : inventoryUnit(productCategory(row)) === 'par' ? 'es' : 's'),
-      outside && h('small', {}, outside));
+      outside && h('small', {}, outside),
+      row.sazPairs > 0 && h('small', {}, formatPairs(row.sazPairs) + ' en SAZ'));
   }
   function cards(rows) {
     return h('div', { class: 'inventory-cards' }, rows.map(row =>
@@ -250,7 +251,10 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     }).catch(error => {
       if (signal.aborted) return;
       waiting = false;
-      results.replaceChildren(ErrorState({ description: error.message, retry: load }));
+      results.replaceChildren(ErrorState({
+        description: error.code === '57014' ? 'La consulta superó el tiempo de espera. Puedes reintentar o escribir el estilo completo.' : error.message,
+        retry: load,
+      }));
     });
   }
 

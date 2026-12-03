@@ -178,8 +178,9 @@ function startScanner(view) {
         store, source: scanCloudSource(client, context), context, isOnline, onReceipt: invalidateStock,
       }) : null;
       const draftOnly = (scanDrafts || context.offlineScanDrafts) && !scanWrites && !context.offlineScanCloud;
-      const workflow = scanWorkflow({ store, context, isOnline, cloud, draftOnly, lookup: repository.captureLookup,
-        dynamicCatalog: enabled ? scanPresentationCatalog(client, context.organization.id, invalidateStock) : null,
+      const workflow = scanWorkflow({ store, context, isOnline, cloud, draftOnly, lookup: repository.captureLookup, shoeLookup: repository.shoeRuns,
+        dynamicCatalog: enabled || (draftOnly && !context.offline && !view.demo)
+          ? scanPresentationCatalog(client, context.organization.id, invalidateStock) : null,
         recognition: view.demo ? sample.recognition : recognitionService({ remote: !context.offline && (!onlyOrganization || scanCloud || scanDrafts), isOnline,
           authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token }),
         allowConfirmation: context.canOperate && (view.demo || (context.managed ? scanCloud || context.offlineScanCloud
@@ -228,14 +229,11 @@ function labelsScreen(view) {
     })));
 }
 
-function conditions() {
-  const view = state.get();
-  return view.route.key === 'inicio' || view.route.key === 'movimientos' && !view.context.operationsPilot;
-}
+const needsDashboard = (route, context) => route.key === 'inicio' || route.key === 'movimientos' && !context.operationsPilot;
 
 async function refreshDashboard({ force = false, notify = false } = {}) {
   const view = state.get();
-  if (!conditions() || !view.context.organization) return;
+  if (!needsDashboard(view.route, view.context) || !view.context.organization) return;
   if (view.demo) {
     state.set({ dashboard: sample.dashboard(view.branch, view.days), loading: false, error: '' });
     if (notify) Toast({ message: 'Ejemplo actualizado.' });
@@ -256,7 +254,11 @@ async function refreshDashboard({ force = false, notify = false } = {}) {
   dashboardRequest = request;
   state.set({ loading: true, error: '' });
   try {
-    const dashboard = await loadDashboard(client, view.context, view.branch, view.days, request.signal);
+    const dashboard = await loadDashboard(client, view.context, view.branch, view.days, request.signal, stock => {
+      if (!request.signal.aborted) {
+        state.set({ dashboard: { ...state.get().dashboard, stock, readAt: new Date().toISOString() } });
+      }
+    });
     if (request.signal.aborted) return;
     if (!dashboard.errors.length) {
       cache.set(key, { at: Date.now(), data: dashboard });
@@ -267,6 +269,8 @@ async function refreshDashboard({ force = false, notify = false } = {}) {
   } catch {
     if (request.signal.aborted) return;
     state.set({ loading: false, error: 'Comprueba la conexión y vuelve a consultar.' });
+  } finally {
+    if (dashboardRequest === request) dashboardRequest = null;
   }
 }
 
@@ -497,7 +501,9 @@ function changeRoute() {
   if (route.key !== 'etiquetas') labelsView?.leave();
   if (!operationsRoutes.includes(route.key)) operationsView?.leave();
   if (route.key !== previous.key) scanView?.leave();
-  state.set({ route });
+  const stopDashboard = dashboardRequest && !needsDashboard(route, state.get().context);
+  if (stopDashboard) dashboardRequest.abort();
+  state.set({ route, ...(stopDashboard && { loading: false }) });
   window.scrollTo({ top: 0 });
   document.getElementById('rastro-main')?.focus({ preventScroll: true });
   void refreshDashboard();

@@ -35,15 +35,17 @@ function afterCursor(query, column, direction, cursor) {
     column + '.eq.' + q(cursor.value) + ',id.' + op + '.' + q(cursor.id) + ')');
 }
 
-function applyText(builder, spec, normalizedKeys) {
+function applyText(builder, spec, normalizedKeys, exact = false) {
   if (spec.mode === 'browse') return builder;
   const terms = spec.terms.slice(0, 8);
   const first = [];
   const raw = spec.rawTerms[0];
-  if (normalizedKeys) first.push('rastro_inventory_style.eq.' + q(styleKey(raw)));
-  else if (spec.keys.length) first.push('estilo.in.(' + spec.keys.map(q).join(',') + ')');
-  first.push('codigo_barras.eq.' + q(raw));
-  if (spec.allowPrefix) first.push('estilo.ilike.' + q(like(raw)));
+  if (!exact) {
+    if (normalizedKeys) first.push('rastro_inventory_style.eq.' + q(styleKey(raw)));
+    else if (spec.keys.length) first.push('estilo.in.(' + spec.keys.map(q).join(',') + ')');
+    first.push('codigo_barras.eq.' + q(raw));
+    if (spec.allowPrefix) first.push('estilo.ilike.' + q(like(raw)));
+  }
   const textGroup = (term, index) => {
     const rawTerm = spec.rawTerms[index];
     const alternatives = [...new Set([rawTerm, term])];
@@ -55,9 +57,10 @@ function applyText(builder, spec, normalizedKeys) {
       ...lines.map(value => 'linea.ilike.' + q(like(value, index > 0))),
     ];
   };
-  if (spec.mode === 'text' && !spec.globalSize) first.push(...textGroup(terms[0], 0));
+  if (!exact && spec.mode === 'text' && !spec.globalSize) first.push(...textGroup(terms[0], 0));
   if (spec.globalSize) first.push('global_size.not.is.null');
-  const groups = [first, ...terms.slice(1).map((term, index) => textGroup(term, index + 1))];
+  const groups = [first, ...terms.slice(1).map((term, index) => textGroup(term, index + 1))].filter(group => group.length);
+  if (!groups.length) return builder;
   return builder.or(groups.length === 1 ? groups[0].join(',') : 'and(' + groups.map(group => 'or(' + group.join(',') + ')').join(',') + ')');
 }
 
@@ -82,8 +85,8 @@ export function scanPresentationCatalog(client, organization, invalidate) {
   async function call(name, args, signal) {
     const query = client.rpc(name, { p_org: organization, ...args });
     const { data, error } = await (signal ? query.abortSignal(signal) : query);
-    if (error?.code === 'PGRST202') throw Error('El catálogo de tallas por tipo aún no está disponible en este entorno.');
-    if (error) throw Error(error.message);
+    if (error) throw Object.assign(Error(error.code === 'PGRST202' ?
+      'El catálogo de tallas por tipo aún no está disponible en este entorno.' : error.message), { code: error.code });
     return data;
   }
   return {
@@ -125,40 +128,87 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       : query.in(alias + '.size', sizeSpellings(size));
   };
 
+  async function listPage({ filters, spec, branch, cursor, limit }, signal, match, styles = []) {
+    const size = sizeKey(filters.size) || dynamicSizeKey(filters.size);
+    const hasBranch = branch !== 'all' && (spec.mode === 'browse' || Boolean(size) || Boolean(spec.globalSize));
+    const withSaz = match && match !== 'brand' && !context.managed && !context.scoped &&
+      context.branches.some(entry => entry.code === 'JUAREZ' && (branch === 'all' || branch === entry.id));
+    const registry = withSaz ? 'registry:saz_product_registry(id,estilo,color,reported:saz_registered_stock(quantity))' : REGISTRY;
+    const embeds = [BASE_COLUMNS, registry, LEVELS];
+    if (size || hasBranch) embeds.push('matched:product_variants!inner(id' + (hasBranch ? ',present:inventory_levels!inner(branch_id)' : '') + ')');
+    if (spec.globalSize) {
+      embeds.push(hasBranch ? 'global_size:product_variants(present:inventory_levels!inner())' : 'global_size:product_variants()');
+    }
+    let query = scope(products(embeds.join(',')), branch).eq('registry.organization_id', organization);
+    if (withSaz) query = scope(query, branch, 'registry.reported').gt('registry.reported.quantity', 0);
+    if (hasBranch) query = query.eq('matched.present.branch_id', branch).gt('matched.present.quantity', 0);
+    if (size) query = sizeFilter(query, 'matched', size);
+    if (spec.globalSize) {
+      query = sizeFilter(query, 'global_size', spec.globalSize);
+      if (hasBranch) query = query.eq('global_size.present.branch_id', branch).gt('global_size.present.quantity', 0);
+    }
+    if (filters.marca) query = filters.brandExact && normalizedKeys
+      ? query.eq('rastro_inventory_brand', search().normalize(filters.marca))
+      : query.ilike('marca', filters.brandExact ? like(filters.marca).slice(0, -1) : like(filters.marca));
+    if (filters.sublinea) query = query.ilike('sublinea', like(filters.sublinea));
+    if (filters.linea) {
+      const lines = [...new Set([filters.linea, globalThis.ClaremmCorridas.normalizeLine(filters.linea)])];
+      query = query.or(lines.map(value => 'linea.ilike.' + q(like(value))).join(','));
+    }
+    if (filters.color) {
+      query = normalizedKeys ? query.eq('rastro_inventory_color', filters.color) :
+        query.or(colorSpellings(filters.color).map(value => 'color.ilike.' + q(value)).join(','));
+    }
+    if (match === 'style') query = normalizedKeys ? query.eq('rastro_inventory_style', styleKey(spec.rawTerms[0])) :
+      query.in('estilo', [...new Set([...spec.keys, spec.rawTerms[0]])]);
+    if (match === 'barcode') query = query.eq('codigo_barras', spec.rawTerms[0]);
+    if (match === 'brand') query = query.in('marca', [...new Set([spec.rawTerms[0], spec.terms[0]])]);
+    if (match === 'prefix') query = query.in('estilo', styles);
+    if (match === 'full-prefix') query = query.ilike('estilo', like(spec.rawTerms[0]));
+    query = applySaz(applyText(query, spec, normalizedKeys, Boolean(match)), filters.saz);
+    if (filters.saz !== 'all') query = query.neq('source_system', 'rastro_dynamic_catalog');
+    const [column, direction] = filters.order.split(':');
+    const ascending = direction === 'asc';
+    query = afterCursor(query, column, direction, cursor);
+    return request(query.order(column, { ascending }).order('id', { ascending }).limit(limit), signal);
+  }
+
   return {
-    async list({ filters, spec, branch, cursor, limit }, signal) {
-      const hasBranch = branch !== 'all';
-      const size = sizeKey(filters.size) || dynamicSizeKey(filters.size);
-      const embeds = [BASE_COLUMNS, REGISTRY, LEVELS];
-      if (size || hasBranch) embeds.push('matched:product_variants!inner(id' + (hasBranch ? ',present:inventory_levels!inner(branch_id)' : '') + ')');
-      if (spec.globalSize) {
-        embeds.push(hasBranch ? 'global_size:product_variants(present:inventory_levels!inner())' : 'global_size:product_variants()');
+    async list(options, signal) {
+      const { spec, cursor, mode, branch } = options;
+      if (spec.globalSize || spec.mode === 'browse' || cursor && !cursor.match) {
+        return listPage(options, signal);
       }
-      let query = scope(products(embeds.join(',')), branch).eq('registry.organization_id', organization);
-      if (hasBranch) query = query.eq('matched.present.branch_id', branch).gt('matched.present.quantity', 0);
-      if (size) query = sizeFilter(query, 'matched', size);
-      if (spec.globalSize) {
-        query = sizeFilter(query, 'global_size', spec.globalSize);
-        if (hasBranch) query = query.eq('global_size.present.branch_id', branch).gt('global_size.present.quantity', 0);
+      const match = cursor?.match || 'style';
+      if (match !== 'prefix' && match !== 'full-prefix') {
+        const rows = await listPage(options, signal, match);
+        if (rows.length || cursor) return rows.map(row => ({ ...row, searchMatch: match }));
       }
-      if (filters.marca) query = filters.brandExact && normalizedKeys
-        ? query.eq('rastro_inventory_brand', search().normalize(filters.marca))
-        : query.ilike('marca', filters.brandExact ? like(filters.marca).slice(0, -1) : like(filters.marca));
-      if (filters.sublinea) query = query.ilike('sublinea', like(filters.sublinea));
-      if (filters.linea) {
-        const lines = [...new Set([filters.linea, globalThis.ClaremmCorridas.normalizeLine(filters.linea)])];
-        query = query.or(lines.map(value => 'linea.ilike.' + q(like(value))).join(','));
+      if (spec.mode === 'text') {
+        if (mode === 'suggestions' && spec.terms.length === 1) {
+          const brands = await listPage(options, signal, 'brand');
+          if (brands.length) return brands.map(row => ({ ...row, searchMatch: 'brand' }));
+        }
+        return listPage(options, signal);
       }
-      if (filters.color) {
-        query = normalizedKeys ? query.eq('rastro_inventory_color', filters.color) :
-          query.or(colorSpellings(filters.color).map(value => 'color.ilike.' + q(value)).join(','));
+      if (spec.mode === 'prefix-estilo') {
+        const hintBranch = branch === 'all' ? branches[0] : branch;
+        if (hintBranch && match !== 'full-prefix') {
+          try {
+            const styles = await request(client.rpc('rastro_scan_style_hints', {
+              p_org: organization, p_branch: hintBranch, p_style: styleKey(spec.rawTerms[0]), p_prefix: true,
+            }, { get: true }), signal);
+            if (styles.length && (mode === 'suggestions' || styles.length < 12)) {
+              return (await listPage(options, signal, 'prefix', styles)).map(row => ({ ...row, searchMatch: 'prefix' }));
+            }
+            if (!styles.length) return (await listPage(options, signal, 'barcode')).map(row => ({ ...row, searchMatch: 'barcode' }));
+          } catch (error) {
+            if (!['PGRST202', '42501'].includes(error.code)) throw error;
+          }
+        }
+        return (await listPage(options, signal, 'full-prefix')).map(row => ({ ...row, searchMatch: 'full-prefix' }));
       }
-      query = applySaz(applyText(query, spec, normalizedKeys), filters.saz);
-      if (filters.saz !== 'all') query = query.neq('source_system', 'rastro_dynamic_catalog');
-      const [column, direction] = filters.order.split(':');
-      const ascending = direction === 'asc';
-      query = afterCursor(query, column, direction, cursor);
-      return request(query.order(column, { ascending }).order('id', { ascending }).limit(limit), signal);
+      return (await listPage(options, signal, 'barcode')).map(row => ({ ...row, searchMatch: 'barcode' }));
     },
 
     async labelFacts(ids, signal) {
@@ -214,6 +264,13 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       ]);
       return { products: rows.slice(0, MAX_RESULTS), runs: links.map(link => link.corridas),
         complete: rows.length <= MAX_RESULTS && links.length <= MAX_RESULTS };
+    },
+
+    shoeRuns(lines, signal) {
+      if (context.scoped) return Promise.resolve([]);
+      return request(client.from('corridas').select('id,linea,talla_inicial,talla_final,incremento')
+        .eq('organization_id', organization).eq('activa', true).in('linea', lines)
+        .order('talla_inicial').limit(80), signal);
     },
 
     async detail(id, signal, cursor = null) {
@@ -467,12 +524,13 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
       return get(JSON.stringify(['list', filters, branch, cursor, count, mode]), async abort => {
         const branches = context.branches.filter(entry => branch === 'all' || entry.id === branch);
         if (!branches.length) return { rows: [], next: null, capped: false };
-        const data = await source.list({ filters, spec, branch, cursor, limit }, abort);
+        const data = await source.list({ filters, spec, branch, cursor, limit, mode }, abort);
         const page = data.slice(0, remaining);
         const last = page.at(-1);
         const more = data.length > remaining;
         const capped = more && count + remaining >= cap;
-        const next = more && !capped ? { id: last.id, value: last[filters.order.split(':')[0]] } : null;
+        const next = more && !capped ? { id: last.id, value: last[filters.order.split(':')[0]],
+          ...(last.searchMatch && { match: last.searchMatch }) } : null;
         return {
           rows: page.map(row => listItem(row, branches)), next,
           capped, suggestions,
@@ -490,6 +548,11 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
       if (!style || spec.wait) return Promise.resolve({ products: [], complete: !spec.wait, runs: [] });
       const keys = [...new Set([...identitySpellings(value), style])];
       return get(JSON.stringify(['scan', style]), abort => source.captureLookup(style, keys, abort), signal);
+    },
+    shoeRuns(lines, signal) {
+      if (!source.shoeRuns) return Promise.resolve([]);
+      const keys = [...lines].sort();
+      return get(JSON.stringify(['shoeRuns', keys]), abort => source.shoeRuns(keys, abort), signal);
     },
     detail: detailPage,
     async editScope(detail, signal) {

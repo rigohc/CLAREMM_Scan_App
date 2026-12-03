@@ -148,27 +148,46 @@ assert.equal((await otherContext.detail('cos901-negro')).id, 'other-record');
 otherContext.close();
 
 const calls = [];
-const client = { from: table => {
+let exactRows = [];
+const client = { rpc(name, args) {
+  assert.equal(name, 'rastro_scan_style_hints');
+  assert.equal(args.p_branch, 'demo-jrz');
+  assert.equal(args.p_style, 'VI32');
+  return { abortSignal: async () => ({ data: ['VI3217'] }) };
+}, from: table => {
   const args = [];
   const builder = {};
   for (const name of ['select', 'eq', 'in', 'or', 'gt', 'ilike', 'order', 'limit', 'abortSignal']) {
     builder[name] = (...parameters) => { args.push([name, ...parameters]); return builder; };
   }
   // oxlint-disable-next-line unicorn/no-thenable -- Emula la ejecución diferida de PostgREST.
-  builder.then = resolve => { calls.push({ table, args }); resolve({ data: [] }); };
+  builder.then = resolve => {
+    calls.push({ table, args });
+    const style = args.find(arg => arg[0] === 'in' && arg[1] === 'estilo');
+    resolve({ data: style?.[2].includes('VI32') ? [] : exactRows });
+  };
   return builder;
 } };
 const cloud = createInventoryRepository({ source: supabaseInventorySource(client, context), context, isOnline: () => true });
 await cloud.list(listOptions('00'));
 assert.equal(calls.length, 0);
 await cloud.list(listOptions('000034', 'demo-jrz', { size: '21.5' }));
-const request = calls.at(-1);
-assert.ok(request.args.find(arg => arg[0] === 'or')[1].includes('estilo.in.('));
-assert.ok(request.args.find(arg => arg[0] === 'or')[1].includes('"034"'));
+const request = calls[0];
+assert.ok(request.args.some(arg => arg[0] === 'in' && arg[1] === 'estilo' && arg[2].includes('034')));
 assert.ok(!request.args.some(arg => arg[0] === 'ilike' && arg[1] === 'estilo'));
 assert.ok(request.args.some(arg => arg[1] === 'matched.present.branch_id' && arg[2] === 'demo-jrz'));
 assert.ok(request.args.some(arg => arg[1] === 'matched.size'));
 assert.ok(request.args.some(arg => arg[0] === 'limit' && arg[1] === 21));
+exactRows = [{ id: 'saz-vi3217', estilo: 'VI3217', color: 'CAMEL', registry: [{ reported: [{ quantity: 2 }] }], variants: [] }];
+const previousCalls = calls.length;
+const found = await cloud.list(listOptions('vi3217', 'demo-jrz'));
+assert.equal(calls.length, previousCalls + 1);
+assert.equal(found.rows[0].pairs, 0);
+assert.equal(found.rows[0].sazPairs, 2);
+assert.ok(!calls.at(-1).args.some(arg => arg[0] === 'or' || arg[1] === 'matched.present.branch_id'));
+const byPrefix = await cloud.list(listOptions('VI32', 'demo-jrz'));
+assert.equal(byPrefix.rows[0].id, 'saz-vi3217');
+assert.ok(calls.at(-1).args.some(arg => arg[0] === 'in' && arg[1] === 'estilo' && arg[2].includes('VI3217')));
 
 const metrics = [];
 for (const records of [2500, 10_000, 50_000]) {

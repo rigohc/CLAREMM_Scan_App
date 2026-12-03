@@ -159,9 +159,37 @@ async function catalogReviewRows(client, organization, signal) {
     return await paged(() => client.rpc('rastro_catalog_review_rows', { p_org: organization }, { get: true }).order('id'), signal);
   } catch (error) {
     if (error.code !== 'PGRST202') throw error;
-    return paged(() => client.from('products').select('id,descripcion').eq('organization_id', organization)
-      .eq('activo', true).like('descripcion', '%CLAREMM_REVIEW:%').order('id'), signal);
+    const boundary = digit => digit + '0000000-0000-0000-0000-000000000000';
+    const bounds = ['0', '2', '4', '6', '8', 'a', 'c', 'e'];
+    const reviews = [];
+    for (const offset of [0, 2, 4, 6]) {
+      const pages = await Promise.all(bounds.slice(offset, offset + 2).map((digit, index) => paged(() => {
+        const query = client.from('products').select('id,descripcion').eq('organization_id', organization)
+          .eq('activo', true).gte('id', boundary(digit)).like('descripcion', '%CLAREMM_REVIEW:%').order('id');
+        const end = bounds[offset + index + 1];
+        return end ? query.lt('id', boundary(end)) : query;
+      }, signal)));
+      reviews.push(...pages.flat());
+    }
+    return reviews;
   }
+}
+
+async function sazDashboardStock(client, organization, branch, signal) {
+  const [batch] = await rows(withSignal(client.from('saz_registration_batches').select('source_file,registered_on')
+    .eq('organization_id', organization).eq('branch_id', branch.id).order('registered_on', { ascending: false, nullsFirst: false })
+    .order('updated_at', { ascending: false }).limit(1), signal));
+  if (!batch?.registered_on) return null;
+  const balances = await paged(() => client.from('saz_registered_stock')
+    .select('quantity,branch_id,registry_id,size,saz_product_registry!inner(estilo,color,products!inner(marca))')
+    .eq('organization_id', organization).eq('branch_id', branch.id).contains('source_files', [batch.source_file]).gt('quantity', 0)
+    .order('registry_id').order('size'), signal);
+  const levels = balances.map(balance => ({ quantity: balance.quantity, branch_id: balance.branch_id, product_variants: {
+    id: JSON.stringify([balance.registry_id, balance.size]), size: balance.size, products: {
+      ...balance.saz_product_registry, marca: balance.saz_product_registry.products.marca,
+    },
+  } }));
+  return { ...aggregateStock(levels, [branch]), source: 'saz', reportDate: batch.registered_on };
 }
 
 function sdkScript() {
@@ -243,7 +271,7 @@ export async function loadContext(client, session, signal, organizationId, { ten
   return { user, organization, organizations: known.map(item => item.organizations), branches, role, canOperate: ['admin', 'editor', 'operator'].includes(role) };
 }
 
-export async function loadDashboard(client, context, branchId, days, signal) {
+export async function loadDashboard(client, context, branchId, days, signal, onStock) {
   const organization = context.organization.id;
   const branches = branchId === ALL_BRANCHES ? context.branches : context.branches.filter(branch => branch.id === branchId);
   const branchIds = branches.map(branch => branch.id);
@@ -253,13 +281,17 @@ export async function loadDashboard(client, context, branchId, days, signal) {
   const selected = branches.find(branch => branch.id === branchId);
   const movementQuery = columns => client.from('inventory_movements_relational').select(columns)
     .eq('organization_id', organization).in('branch_id', branchIds);
-  const reads = {
-    stock: context.managed ? tenantRpc(client,'rastro_tenant_summary',{p_org:organization,p_branch:branchId === ALL_BRANCHES ? null : branchId},signal)
+  const inventoryStock = () => context.managed ? tenantRpc(client,'rastro_tenant_summary',{p_org:organization,p_branch:branchId === ALL_BRANCHES ? null : branchId},signal)
       : branchIds.length ? paged(() => client.from('inventory_levels')
       .select('quantity,branch_id,product_variants!inner(id,size,products!inner(estilo,color,marca,organization_id,activo))')
       .in('branch_id', branchIds).gt('quantity', 0)
       .eq('product_variants.products.organization_id', organization).eq('product_variants.products.activo', true)
-      .order('branch_id').order('variant_id'), signal).then(levels => aggregateStock(levels, branches)) : aggregateStock([], branches),
+      .order('branch_id').order('variant_id'), signal).then(levels => aggregateStock(levels, branches)) : aggregateStock([], branches);
+  const stock = !context.managed && !context.scoped && selected?.code === 'JUAREZ'
+    ? sazDashboardStock(client, organization, selected, signal).then(report => report ?? inventoryStock())
+    : inventoryStock();
+  const reads = {
+    stock: Promise.resolve(stock).then(value => { onStock?.(value); return value; }),
     reviews: context.scoped ? null : catalogReviewRows(client, organization, signal)
       .then(result => countPendingReviews(result, selected?.code)),
     saz: context.managed || selected && selected.code !== 'JUAREZ' ? null : (async () => {

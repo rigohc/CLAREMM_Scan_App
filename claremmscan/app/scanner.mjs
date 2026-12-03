@@ -3,10 +3,10 @@ import { Button, ConfirmDialog, EmptyState, Icon, Input, PageHeader, Select, Sta
 import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { dayKey } from './data.mjs';
-import { captureStates, incidents, shoeCandidateFits, text, timestamp } from './scan-domain.mjs';
+import { captureStates, catalogProductType, coversSize, incidents, shoeCandidateFits, text, timestamp } from './scan-domain.mjs';
 import { canvasBlob, prepareEvidence } from './recognition.mjs';
 import { loadScanReferences, scanReferenceHints, scanRunReferences } from './scan-references.mjs';
-import { barcodeStatus, dynamicSizeKey, inventoryUnit, isDynamicType, orderedSizes, productTypes } from './size-runs.mjs';
+import { barcodeStatus, dynamicSizeKey, inventoryUnit, isDynamicType, orderedSizes, productTypes, referenceKey } from './size-runs.mjs';
 
 const locations = [['room', 'Cuarto'], ['zone', 'Zona'], ['shelf', 'Estante']];
 const readingFields = [['style', 'Estilo'], ['color', 'Color'], ['size', 'Talla'], ['brand', 'Marca'],
@@ -77,6 +77,10 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   let manualReading = {};
   let runDraft;
   let styleHintRequest;
+  let runRequest;
+  let runTimer;
+  let runCatalog;
+  let runError = '';
   let validationNotice = '';
   const filter = { branch: '', session: '', date: '', location: '', incident: '', actor: '', state: '', catalog: '' };
   const branchName = id => context.branches.find(branch => branch.id === id)?.name || 'Sucursal anterior';
@@ -451,8 +455,46 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     selectedCapture = row?.id || null;
     edited = row ? { ...row.reading, candidate: row.candidate, quantity: row.quantity, physicalDistinct: row.physicalDistinct, photo: row.photoId || row.clarification?.[0], reviewReason: row.reviewReason,
       expected: { revision: row.revision, cloudVersion: row.cloudVersion } } : null;
+    refreshRunCatalog(row);
     if (row) watchAudit(row);
     if (repaint) render();
+  }
+
+  function editType(row, value) {
+    edited.productType = value;
+    edited.run = '';
+    edited.candidate = '';
+    runDraft = null;
+    refreshRunCatalog(row);
+    render();
+  }
+
+  function patchRunFields(row, available) {
+    const fields = element.querySelector('#scan-review-runs');
+    if (fields) replaceContents(fields, reviewRunFields(row, available));
+  }
+
+  function refreshRunCatalog(row, delay = 0) {
+    clearTimeout(runTimer);
+    runRequest?.abort();
+    runCatalog = null;
+    runError = '';
+    if (!row || !workflow.canCapture || row.intent || ['confirmed', 'rejected', 'pending'].includes(row.state) ||
+      row.cloudConflict || !isOnline() || !edited.style || !edited.color || !edited.size) return;
+
+    const request = new AbortController();
+    runRequest = request;
+    runTimer = setTimeout(async () => {
+      try {
+        const result = await workflow.reviewOptions(edited, row.branch, request.signal);
+        if (request.signal.aborted || selectedCapture !== row.id || closed) return;
+        runCatalog = result;
+      } catch {
+        if (request.signal.aborted || selectedCapture !== row.id || closed) return;
+        runError = 'El catálogo no respondió. Valida la lectura para reintentar la consulta de corridas.';
+      }
+      if (!busy && !runDraft) patchRunFields(row, true);
+    }, delay);
   }
 
   function focusReviewDetail() {
@@ -532,9 +574,11 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     function change(value, list) {
       edited[key] = value;
       edited.provenance = { ...edited.provenance, [key]: { source: 'manual' } };
-      if (['style', 'color', 'size'].includes(key)) {
-        const runFields = element.querySelector('#scan-review-runs');
-        if (runFields) replaceContents(runFields, reviewRunFields(row, available));
+      if (['style', 'color', 'brand'].includes(key) || key === 'size' && !runCatalog) {
+        refreshRunCatalog(row, 170);
+      }
+      if (['style', 'color', 'brand', 'size'].includes(key)) {
+        patchRunFields(row, available);
       }
       if (!styleHints) return;
       styleHintRequest?.abort();
@@ -569,31 +613,52 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   }
 
   function reviewRunFields(row, available) {
+    if (runCatalog && row.id === selectedCapture) row = { ...row, candidates: runCatalog.candidates, incident: runCatalog.incident,
+      references: runCatalog.references || row.references, shoeRuns: runCatalog.shoeRuns, runChoices: runCatalog.runs || row.runChoices };
     const dynamic = isDynamicType(edited.productType);
     const size = dynamic ? dynamicSizeKey(edited.size) : sizeKey(edited.size);
     const matchedRun = row.runChoices?.find(run => run.id === edited.run && run.product_type === edited.productType);
     const candidates = (row.candidates || []).filter(choice => {
       if (dynamic) return !choice.legacy && choice.type === edited.productType && choice.runId === edited.run &&
+        styleKey(choice.style) === styleKey(edited.style) && colorKey(choice.color) === colorKey(edited.color) &&
         matchedRun?.size_values.includes(size);
       return shoeCandidateFits(choice, edited, row.reading);
     });
     const related = dynamic ? [] : (row.candidates || []).filter(choice => !choice.legacy && !isDynamicType(choice.type) &&
       styleKey(choice.style) === styleKey(edited.style) && colorKey(choice.color) === colorKey(edited.color));
     const references = [...new Set(related.map(choice => choice.run).filter(Boolean))];
+    const types = new Set((row.references || []).filter(item => styleKey(item.estilo) === styleKey(edited.style) &&
+      colorKey(item.color) === colorKey(edited.color)).map(catalogProductType).filter(Boolean));
+    const suggested = !dynamic && types.size === 1 && [...types][0];
+    const masterRuns = dynamic || suggested ? [] : (row.shoeRuns || []).filter(run => coversSize(run, size));
+    const proposed = masterRuns.find(run => run.id === edited.run);
     const savedMismatch = row.incident === 'size' && size === sizeKey(row.reading.size) &&
       styleKey(edited.style) === styleKey(row.reading.style) && colorKey(edited.color) === colorKey(row.reading.color);
-    const outside = !candidates.length && size && references.length && (savedMismatch || related.some(choice => choice.shoeRun));
+    const knownRanges = related.filter(choice => choice.shoeRun);
+    const outside = !candidates.length && size && references.length && (knownRanges.length
+      ? knownRanges.every(choice => !coversSize(choice.shoeRun, size)) : savedMismatch);
     return [
       dynamic && dynamicRuns(row, available),
       (!dynamic || candidates.length > 0) && Select({
         id: 'scan-candidate', label: dynamic ? 'Ficha candidata' : 'Corrida',
-        values: [all(candidates.length ? 'Seleccionar' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
-          ...candidates.map(item => ({ id: item.id, name: [item.run, item.color, item.brand, item.material].filter(Boolean).join(' · ') }))],
-        current: candidates.some(item => item.id === edited.candidate) ? edited.candidate : '',
-        disabled: !available || busy || !candidates.length,
+        values: [all(candidates.length || masterRuns.length ? 'Seleccionar' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
+          ...candidates.map(item => ({ id: item.id, name: [item.run, item.color, item.brand, item.material].filter(Boolean).join(' · ') })),
+          ...(masterRuns.length ? [{ name: 'Corridas del catálogo para proponer', options: masterRuns.map(run => ({
+            id: run.id, name: run.linea + ' · ' + run.nombre,
+          })) }] : [])],
+        current: proposed?.id || (candidates.some(item => item.id === edited.candidate) ? edited.candidate : ''),
+        disabled: !available || busy || (!candidates.length && !masterRuns.length),
         onChange: id => {
+          if (masterRuns.some(run => run.id === id)) {
+            edited.run = id;
+            edited.candidate = '';
+            edited.provenance = { ...edited.provenance, run: { source: 'catalog' } };
+            render();
+            return;
+          }
           const choice = candidates.find(item => item.id === id);
           if (id && !choice) return;
+          if (!dynamic) edited.run = '';
           edited.candidate = id;
           if (choice) {
             const values = { style: choice.style, color: choice.color };
@@ -610,14 +675,19 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       }),
       outside && h('p', { class: 'scan-error', role: 'status' }, 'Talla fuera de corrida.',
         ' Corrida de referencia · ', references.join(' / ')),
+      proposed && h('p', { class: 'scan-meta' }, 'La corrida propuesta queda por revisar antes de confirmar existencias.'),
+      suggested && available && Button({ label: 'Usar ' + productTypes[suggested], kind: 'quiet', disabled: busy,
+        onClick: () => editType(row, suggested) }),
+      runError && available && h('p', { class: 'scan-error', role: 'status' }, runError),
     ];
   }
 
   function dynamicRuns(row, available) {
     const size = dynamicSizeKey(edited.size);
+    const brand = referenceKey(edited.brand || edited.brandCandidate);
     const registered = (row.runChoices || []).filter(run => run.product_type === edited.productType);
     const selected = registered.find(run => run.id === edited.run);
-    const choices = registered.filter(run => run.size_values.includes(size));
+    const choices = registered.filter(run => run.size_values.includes(size) && (!run.size_brand || run.size_brand === brand || run.assigned));
     const outside = selected && size && !selected.size_values.includes(size);
     const relatedRanges = (row.references || []).filter(item => colorKey(item.color) === colorKey(edited.color)).map(item => item.corrida);
     const bases = available ? scanRunReferences(relatedRanges, size).filter(base => base.covers) : [];
@@ -785,9 +855,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       } },
       h('div', { class: 'scan-fields' },
         Select({ id: 'scan-review-type', label: 'Tipo de producto', values: [all('Por identificar'), ...entries(productTypes)],
-          current: edited.productType || '', disabled: !available, onChange: value => {
-            edited.productType = value; edited.run = ''; edited.candidate = ''; runDraft = null; render();
-          } }),
+          current: edited.productType || '', disabled: !available, onChange: value => editType(row, value) }),
         readingFields.map(([key, label]) => readingInput(row, key, label, available))),
       edited.unresolved && h('p', { class: 'scan-notice' }, 'Texto OCR · ', edited.unresolved,
         !edited.brand && edited.brandCandidate && ' · Posible marca ' + edited.brandCandidate),
@@ -937,7 +1005,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       try { await workflow.synchronize(); }
       catch (failure) { if (!closed) Toast({ message: failure.message, tone: 'error' }); }
     },
-    leave() { styleHintRequest?.abort(); cancelCamera(); clearPreview(); },
+    leave() { styleHintRequest?.abort(); runRequest?.abort(); clearTimeout(runTimer); cancelCamera(); clearPreview(); },
     close() { closed = true; this.leave(); clearTimeout(refreshTimer); workflow.changes.removeEventListener('change', changed); workflow.close(); },
   };
 }

@@ -95,7 +95,9 @@ export function listItem(product, branches) {
       } else outsidePairs += Number(level.quantity);
     }
   }
-  return { ...product, pairs, outsidePairs, sizeCount: sizes.size, integration: integrationStatus(product) };
+  const sazPairs = (product.registry || []).reduce((total, registry) =>
+    total + (registry.reported || []).reduce((sum, level) => sum + Number(level.quantity), 0), 0);
+  return { ...product, pairs, outsidePairs, sazPairs, sizeCount: sizes.size, integration: integrationStatus(product) };
 }
 
 function rowRun(product, allRuns) {

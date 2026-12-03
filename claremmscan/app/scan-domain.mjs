@@ -40,10 +40,19 @@ export function coversSize(run, size) {
 
 export function shoeCandidateFits(candidate, reading, original) {
   const size = sizeKey(reading.size);
-  if (!size || candidate.valid === false || candidate.legacy || isDynamicType(candidate.type) ||
+  if (!size || candidate.valid === false || candidate.legacy || candidate.catalogType || isDynamicType(candidate.type) ||
     styleKey(candidate.style) !== styleKey(reading.style)) return false;
   if (candidate.shoeRun) return coversSize(candidate.shoeRun, size);
   return candidate.matches && size === sizeKey(original.size) && colorKey(reading.color) === colorKey(original.color);
+}
+
+export function catalogProductType(product) {
+  if (isDynamicType(product.product_type)) return product.product_type;
+  for (const value of [product.departamento, product.linea]) {
+    const category = referenceKey(value).split(' ')[0].toLowerCase();
+    if (['ropa', 'accesorios'].includes(category)) return category;
+  }
+  return '';
 }
 
 async function classifyDynamic(reading, lookup, signal, branch) {
@@ -70,33 +79,45 @@ async function classifyDynamic(reading, lookup, signal, branch) {
     references: [...references, ...(result.historical || []).filter(row => !known.has(row.id))] };
 }
 
-export async function classify(reading, lookup, signal, { dynamicLookup, branch } = {}) {
+export async function classify(reading, lookup, signal, { dynamicLookup, shoeLookup, branch } = {}) {
   if (isDynamicType(reading.productType)) return classifyDynamic(reading, dynamicLookup, signal, branch);
   const key = identity(reading);
   if (!key.style || !key.color || !key.size) return { incident: 'incomplete', candidates: [] };
   const result = await lookup(text(reading.style), signal);
   const styleRows = result.products.filter(row => productCategory(row) === 'calzado' && styleKey(row.estilo) === key.style);
   const colors = styleRows.filter(row => colorKey(row.color) === key.color);
+  const core = globalThis.ClaremmCorridas;
   const candidates = (colors.length ? colors : styleRows).map(row => {
-    const core = globalThis.ClaremmCorridas;
     const parsed = core.parseCorridaText(row.corrida, row.linea);
     const assigned = (result.runs || []).filter(run => Number(run.talla_inicial) === parsed.inicial
       && Number(run.talla_final) === parsed.final && core.normalizeLine(run.linea) === core.normalizeLine(row.linea));
     const run = assigned.length === 1 ? core.validateCorrida(assigned[0]) : { ...parsed, valid: parsed.valid && !assigned.length };
+    const catalogType = catalogProductType(row);
     return {
       id: row.id, style: row.estilo, color: row.color, brand: row.marca, run: row.corrida,
-      matches: colorKey(row.color) === key.color && coversSize(run, key.size), valid: run.valid,
+      catalogType, matches: !catalogType && colorKey(row.color) === key.color && coversSize(run, key.size), valid: run.valid,
       shoeRun: run.valid ? { valid: true, inicial: run.inicial, final: run.final, incremento: run.incremento } : null,
     };
   });
   const eligible = candidates.filter(row => row.matches);
+  const catalogLines = colors.filter(row => !catalogProductType(row)).map(row => row.linea).filter(Boolean);
+  const lines = [...new Set((catalogLines.length ? catalogLines : [reading.line]).map(core.normalizeLine).filter(Boolean))];
+  const proposing = reading.run?.startsWith('shoe:');
+  const masters = shoeLookup && lines.length && (!eligible.length || proposing) ? await shoeLookup(lines, signal) : [];
+  const proposals = [...new Map([...(result.runs || []), ...masters].filter(run => run.id && lines.includes(core.normalizeLine(run.linea)))
+    .map(run => [run.id, { ...core.validateCorrida(run), id: 'shoe:' + run.id }])).values()];
+  if (proposing) {
+    const proposal = proposals.find(run => run.id === reading.run);
+    return { incident: proposal && coversSize(proposal, key.size) ? 'draft' : 'size', candidates, eligible: [],
+      shoeRuns: proposals, references: result.products };
+  }
   const incident = !result.complete ? 'conflict'
     : !styleRows.length ? 'style'
       : !colors.length ? 'color'
         : eligible.length > 1 ? 'ambiguous'
           : colors.length && candidates.some(row => !row.valid) ? 'conflict'
             : !eligible.length ? 'size' : 'exact';
-  return { incident, candidates, eligible, references: styleRows };
+  return { incident, candidates, eligible, shoeRuns: proposals, references: result.products };
 }
 
 export const evidenceFields = ['style', 'color', 'size', 'brand', 'material', 'price', 'barcode', 'productType', 'run'];

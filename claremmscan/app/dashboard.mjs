@@ -149,6 +149,8 @@ function panelContent(value, busy, placeholder, build) {
 
 export function Dashboard({ state, context, handlers }) {
   const data = state.dashboard;
+  const sazStock = data?.stock?.source === 'saz';
+  const cut = sazStock ? shortDate.format(new Date(data.stock.reportDate + 'T12:00:00Z')) : '';
   const report = [
     ['pairs', data?.stock?.pairs], ['styles', data?.stock?.styles], ['variants', data?.stock?.variants],
     ['branches', context.branches.length || (context.organization ? 0 : null)], ['reviews', data?.reviews], ['saz', data?.saz],
@@ -178,10 +180,13 @@ export function Dashboard({ state, context, handlers }) {
             Button({ label: 'Ver demostración', onClick: handlers.enterDemo })] })))
       : h('div', { class: 'dashboard-data' },
         h('div', { class: 'metrics-topline' }, h('h2', {}, 'Inventario al corte'),
-          h('span', {}, data?.readAt ? `Consulta ${time.format(new Date(data.readAt))}` : state.loading ? 'Consulta en curso' : 'Sin lectura disponible'),
-          Tooltip({ label: 'Fuentes de los indicadores', description: 'Las unidades corresponden a niveles confirmados. En Configuración puedes consultar el significado de cada indicador.' })),
+          h('span', {}, sazStock ? `Corte SAZ · ${cut}` : data?.readAt ? `Consulta ${time.format(new Date(data.readAt))}` : state.loading ? 'Consulta en curso' : 'Sin lectura disponible'),
+          Tooltip({ label: 'Fuentes de los indicadores', description: sazStock
+            ? 'Las unidades, estilos y variantes corresponden al último corte de SAZ vinculado a las fichas de Juárez.'
+            : 'Las unidades corresponden a niveles confirmados. En Configuración puedes consultar el significado de cada indicador.' })),
         h('div', { class: 'metrics' }, dashboardMetrics(state.demo).map(metric => MetricCard({
-          ...metric, value: metricValues[metric.key] == null ? null : number.format(metricValues[metric.key]),
+          ...metric, detail: sazStock && metric.key === 'pairs' ? 'Reportadas por SAZ · Juárez' : metric.detail,
+          value: metricValues[metric.key] == null ? null : number.format(metricValues[metric.key]),
           busy: state.loading && metricValues[metric.key] == null,
         }))),
         h('div', { class: 'dashboard-grid' },
@@ -192,7 +197,7 @@ export function Dashboard({ state, context, handlers }) {
             h('div', { id: 'capture-panel', role: 'tabpanel', 'aria-labelledby': `capture-panel-${state.days}`, tabindex: '0' },
               panelContent(data?.activity, state.loading, 'La actividad de captura no está disponible.', barChart))),
           h('section', { class: 'panel distribution-panel' },
-            sectionTitle('Distribución de inventario', 'Unidades confirmadas'),
+            sectionTitle('Distribución de inventario', sazStock ? 'Unidades del corte SAZ' : 'Unidades confirmadas'),
             Tabs({ id: 'distribution-panel', label: 'Agrupar inventario', values: [{ id: 'brands', name: 'Por marca' }, { id: 'branches', name: 'Por sucursal' }],
               current: state.distribution, onChange: handlers.distribution }),
             h('div', { id: 'distribution-panel', role: 'tabpanel', 'aria-labelledby': `distribution-panel-${state.distribution}`, tabindex: '0' },
