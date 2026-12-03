@@ -39,6 +39,9 @@ async function test(){
   process.env.RASTRO_PILOT_SCHEMA_READY='1';
   assert.deepEqual((await config('pilot','https://pilot.example.test','pilot.example.test',id)).pilot,
     {organization:id,capabilities:['scan','operations'],managed:true,workerReady:true});
+  process.env.RASTRO_PILOT_ADOPTED='0';
+  process.env.RASTRO_PILOT_CAPABILITIES='scan';
+  assert.deepEqual((await config('pilot','https://pilot.example.test','pilot.example.test',id)).pilot.capabilities,['scan','reports']);
   assert.equal((await config('production','https://pilot.example.test','pilot.example.test',id)).pilot,undefined);
   console.log('Configuración RC por entorno, host y empresas verificada.');
  } finally {

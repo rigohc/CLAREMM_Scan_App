@@ -6,13 +6,35 @@ import { join, resolve } from 'node:path';
 import './rastro-identities.mjs';
 import { batchRows, detectColumns, movementFilters, normalizeStockRows, stockRows, validateMapping } from '../app/operations-domain.mjs';
 import { sazAdapter } from '../app/integration-service.mjs';
-import { rowsCsv } from '../app/sheet-export.mjs';
+import { rowsCsv, structuredStockWorkbook } from '../app/sheet-export.mjs';
 
 const require = createRequire(import.meta.url);
 globalThis.ClaremmSazReconcile = require('../saz-reconcile.js');
 const reader = require('../lib/workbook-reader.js');
 const deps = createRequire(join(resolve(process.env.RASTRO_TEST_DEPS || '.'), 'package.json'));
 const xlsx = deps('xlsx');
+const structured = xlsx.read(structuredStockWorkbook([
+  { product:'fixture', size:'21,50', pairs:2, unit:'par' },
+  { product:'fixture', size:'21.5', pairs:1, unit:'par' },
+  { product:'fixture', size:'44', pairs:3, unit:'par' },
+  { product:'shirt', size:'XL', pairs:2, unit:'pieza' },
+], [
+  { id:'fixture', estilo:'000034', color:'NEGRO', marca:'CLAREMM', sublinea:'BOTA', precio:200 },
+  { id:'shirt', estilo:'ARTICULO', color:'ROJO', marca:'claremm', sublinea:'CAMISA', precio:100 },
+], xlsx));
+assert.deepEqual(structured.SheetNames, ['Inventario Calzado','Resumen Inventario']);
+const detail = structured.Sheets['Inventario Calzado'];
+const [header, boots, shirt] = xlsx.utils.sheet_to_json(detail,{ header:1 });
+assert.equal(boots[0],'000034');
+assert.equal(header[20],'1.0');
+assert.equal(boots[header.indexOf('21.5')],3);
+assert.equal(boots[header.indexOf('44.0')],3);
+assert.equal(shirt[header.indexOf('XL')],2);
+assert.equal(boots.at(-1),6);
+assert.match(detail[xlsx.utils.encode_cell({ r:1,c:header.length - 1 })].f,/^SUM\(U2:/);
+const summary = xlsx.utils.sheet_to_json(structured.Sheets['Resumen Inventario'], { header:1 });
+assert.ok(summary.some(row => row[2] === 'Total Unidades'));
+assert.ok(summary.some(row => row[0] === 'CLAREMM' && row[1] === 2 && row[2] === 8 && row[3] === 1400));
 const dest = process.argv[2] || 'entregables/rastro-phase6';
 await mkdir(dest, { recursive: true });
 

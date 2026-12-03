@@ -240,7 +240,8 @@ export async function connect() {
     scanWrites: isolated && settings.rastroScanWrites === true || scanCloud,
     tenantPilot: isolated && settings.rastroTenantPilot === true || Boolean(permittedTenants?.length), legacyOrganization: settings.rastroLegacyOrganization,
     authStorageKey: 'sb-' + new URL(settings.url).hostname.split('.')[0] + '-auth-token',
-    operationsPilot: isolated && settings.rastroOperationsPilot === true || allows('operations'), scanCloud, scanDrafts,
+    operationsPilot: isolated && settings.rastroOperationsPilot === true || allows('operations'),
+    reportsPilot: isolated && settings.rastroReportsPilot === true || allows('reports'), scanCloud, scanDrafts,
     labelPilot: scanCloud && (isolated && settings.rastroLabelPilot === true || allows('labels')) };
 }
 

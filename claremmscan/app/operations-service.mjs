@@ -1,7 +1,8 @@
 import { PAGE_SIZE } from './operations-domain.mjs';
 import { awaitJob, jobService } from './tenant-service.mjs';
 
-export function operationsService(client, context, { storage = globalThis.localStorage, onChange = () => {}, isOnline = () => true } = {}) {
+export function operationsService(client, context, { storage = globalThis.localStorage, onChange = () => {}, isOnline = () => true,
+  readOnly = false } = {}) {
   const org = context.organization.id;
   const queue = context.managed ? jobService(client,org) : null;
   const key = 'rastro-operations-v1:' + JSON.stringify([org, context.user.id]);
@@ -12,7 +13,7 @@ export function operationsService(client, context, { storage = globalThis.localS
     return branch;
   };
   const writeBranch = branch => {
-    if (!context.canOperate || !isOnline()) throw Error('Esta operación requiere conexión y permisos vigentes.');
+    if (readOnly || !context.canOperate || !isOnline()) throw Error('Esta operación requiere conexión y permisos vigentes.');
     return scope(branch, false);
   };
   const requireWorker = () => {
@@ -105,6 +106,22 @@ export function operationsService(client, context, { storage = globalThis.localS
       { p_id: id, p_after: cursor?.position || 0, p_limit: limit }, signal),
     stock: (branch, cursor, signal, limit = PAGE_SIZE, pendingOnly = false) => call('stock', scope(branch, false),
       { p_after: cursor?.product ?? null, p_size: cursor?.size ?? null, p_limit: limit, p_pending: pendingOnly }, signal),
+    ...(!context.scoped && !context.managed && {
+      async stockRecords(ids, signal) {
+        const keys = [...new Set(ids)];
+        const pages = [];
+        for (let offset = 0; offset < keys.length; offset += 80) {
+          signal.throwIfAborted();
+          const { data, error } = await client.from('products')
+            .select('id,estilo,color,precio,marca,proveedor,temporada,sublinea,departamento,clasificacion,linea,corrida,acabado,suela,plantilla,tacon,forro,catalogo,status,observaciones,costo')
+            .eq('organization_id', org).eq('activo', true).in('id', keys.slice(offset, offset + 80)).abortSignal(signal);
+          if (error) throw Error(error.message);
+          pages.push(...data);
+        }
+        if (pages.length !== keys.length) throw Error('El catálogo cambió mientras se consultaba el reporte. Vuelve a descargarlo.');
+        return pages;
+      },
+    }),
     registry: (branch, cursor, signal, limit = PAGE_SIZE) => call('registry', scope(branch, false),
       { p_after: cursor?.product ?? null, p_size: cursor?.size ?? null, p_limit: limit }, signal),
   };

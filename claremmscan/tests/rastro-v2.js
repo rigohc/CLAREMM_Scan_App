@@ -29,7 +29,7 @@ function isolatedConfig() {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const pathname = url.pathname;
-  const testWorkbook = !serve && cloudFixture && process.env.RASTRO_OPERATIONS_BROWSER_XLSX;
+  const testWorkbook = !serve && process.env.RASTRO_OPERATIONS_BROWSER_XLSX;
   if (testWorkbook && pathname === '/operations-test-xlsx.js') {
     res.setHeader('Content-Type', 'text/javascript');
     return res.end(await fs.readFile(testWorkbook));
@@ -60,8 +60,9 @@ const server = http.createServer(async (req, res) => {
       : cloud
       ? { url: cloudFixture.url, publishableKey: cloudFixture.publishableKey,
         rastroScanWrites: true, rastroScanCloud: true, rastroInventoryKeys: true, rastroLabelPilot: Boolean(process.env.RASTRO_TEST_LABELS), rastroOperationsPilot: Boolean(process.env.RASTRO_TEST_OPERATIONS) }
-      : { url: scanPilot || drafts ? 'http://127.0.0.1:54321' : 'https://example.invalid',
-        publishableKey: 'fixture', rastroScanWrites: scanPilot, rastroScanDrafts: drafts };
+      : { url: scanPilot || drafts || req.headers.referer?.includes('reports-pilot=1') ? 'http://127.0.0.1:54321' : 'https://example.invalid',
+        publishableKey: 'fixture', rastroScanWrites: scanPilot, rastroScanDrafts: drafts,
+        rastroReportsPilot: Boolean(req.headers.referer?.includes('reports-pilot=1')) };
     res.setHeader('Cache-Control', 'no-store');
     if (!config) {
       res.writeHead(503);
@@ -110,6 +111,7 @@ function stubSupabase(userId = 'test-user') {
     catalogReviewReads: 0, catalogReviewRpcMissing: false };
   window.fixture = state;
   const branches = [{ id: 'j', code: 'JUAREZ', name: 'Juárez fixture' }, { id: 'n', code: 'NUEVO_LEON', name: 'Nuevo León fixture' }];
+  if (location.search.includes('reports-pilot=1')) branches.push({ id:'online', code:'CLAREM_SHOP_ONLINE', name:'CLAREM SHOP ONLINE' });
   const levels = [
     { branch_id: 'j', quantity: 4, product_variants: { id: 'v1', size: '21', products: { estilo: '000034', color: 'NEGRO', marca: 'Marca de prueba' } } },
     { branch_id: 'j', quantity: 3, product_variants: { id: 'v2', size: '21.0', products: { estilo: '034', color: 'NEGRO', marca: 'Marca de prueba' } } },
@@ -134,7 +136,7 @@ function stubSupabase(userId = 'test-user') {
       getUser: async () => ({ data: { user: state.session.user } }),
       onAuthStateChange: listener => { state.auth = listener; },
     },
-    rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName }, options) {
+    rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName, p_branch: branch }, options) {
       if (name === 'rastro_catalog_review_rows') {
         const query = {
           order() { return query; }, range() { return query; }, abortSignal() { return query; },
@@ -149,6 +151,9 @@ function stubSupabase(userId = 'test-user') {
       }
       return { async abortSignal(signal) {
         signal.throwIfAborted();
+        if (name === 'rastro_ops_stock') return { data: branch === 'j' ? [{
+          product:'fixture-product', style:'000034', color:'NEGRO', size:'44.0', pairs:2, brand:'Marca de prueba', unit:'par',
+        }] : [] };
         if (name === 'rastro_scan_define_run' && userId === 'draft-operator' && state.role === 'admin') {
           state.masterRun = { id: 'master-ropa-eu', nombre: runName, size_system: 'EU', size_brand: brand,
             product_type: 'ropa', size_values: sizes };
@@ -789,6 +794,32 @@ async function run() {
     assert.ok(await evaluate("!document.querySelector('dialog[open]')"));
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
+    await go('/app/?reports-pilot=1#/reportes');
+    await ready('Reportes');
+    const reportBranch = branch => evaluate(`{
+      const field = document.getElementById('ops-branch');
+      field.value = ${JSON.stringify(branch)}; field.dispatchEvent(new Event('change'));
+    }`);
+    await until(() => evaluate("document.querySelector('#ops-branch option[value=online]')?.textContent === 'CLAREM SHOP ONLINE'"));
+    await reportBranch('j');
+    await until(() => evaluate("document.querySelector('.operations-table')?.textContent.includes('44.0')"));
+    if (process.env.RASTRO_OPERATIONS_BROWSER_XLSX) {
+      const download = () => evaluate(`new Promise(resolve => {
+        const click = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = async function () {
+          HTMLAnchorElement.prototype.click = click;
+          const file = await fetch(this.href).then(response => response.arrayBuffer());
+          resolve({ name: this.download, signature: new Uint8Array(file,0,2).join(',') });
+        };
+        [...document.querySelectorAll('button')].find(b=>b.textContent==='Descargar Excel estructurado').click();
+      })`);
+      assert.deepEqual(await download(), { name:'Inventario_Estructurado_JUAREZ.xlsx', signature:'80,75' });
+      await reportBranch('online');
+      await until(() => evaluate("document.querySelector('.operations-page')?.textContent.includes('Sin registros en este alcance')"));
+      assert.deepEqual(await download(), { name:'Inventario_Estructurado_CLAREM_SHOP_ONLINE.xlsx', signature:'80,75' });
+    }
+    assert.equal(await evaluate("document.querySelector('#ops-report')"), null);
+
     // The loopback fixture exercises the app wiring and reloads through the V2 service worker.
     await go('/app/?scan-pilot=1#/escaner');
     await until(() => evaluate("document.querySelector('#scan-new-room')"));
@@ -886,7 +917,7 @@ async function run() {
     console.log(JSON.stringify({ scannerClothing: 'talla exacta, corrida elegida y confirmación en piezas desde el navegador' }));
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     const draftsScript = await send('Page.addScriptToEvaluateOnNewDocument', {
-      source: '(' + stubSupabase.toString() + ')("draft-operator"); window.fixture.role="admin";',
+      source: '(' + stubSupabase.toString() + ')("draft-operator"); if (location.search.includes("scan-pilot=1")) window.fixture.role="admin";',
     });
     await go('/app/?scan-drafts=1#/escaner');
     await until(() => evaluate("document.querySelector('#scan-new-room')"));
@@ -950,17 +981,19 @@ async function run() {
     await editReviewType('calzado');
     await click('#scan-review-primary');
     await until(() => evaluate("document.getElementById('scan-review-runs')?.textContent.includes('Corrida de referencia · 44.00-60.00')"));
+    await until(() => evaluate("document.querySelector('#scan-candidate:not(:disabled) option[value=\"type:ropa\"]')"));
     assert.ok(await evaluate("document.getElementById('scan-review-runs').textContent.includes('Talla fuera de corrida')"));
     assert.deepEqual(await evaluate(`(() => {
       const select = document.getElementById('scan-candidate');
       return [select.labels[0].textContent, select.disabled, select.options.length];
-    })()`), ['Corrida', true, 1]);
-    await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Usar Ropa' && !b.disabled)"));
-    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Usar Ropa').click()");
+    })()`), ['Corrida', false, 2]);
+    await evaluate("{const field=document.getElementById('scan-candidate');field.value='type:ropa';field.dispatchEvent(new Event('change'))}");
     assert.equal(await evaluate("document.getElementById('scan-review-type').value"), 'ropa');
     await until(() => evaluate("document.querySelector('#scan-review-run:not(:disabled) optgroup[label=\"Corridas base CLAREMM\"] option[value=\"base:28.0–42.0\"]')"));
     assert.equal(await evaluate("document.getElementById('scan-run-name')"), null);
     assert.ok(await evaluate("Array.from(document.getElementById('scan-review-run').options).every(o=>!['base:44.0–60.0','base:21.5–27.0'].includes(o.value))"));
+    await evaluate("{const field=document.getElementById('scan-review-run');field.value='new-run';field.dispatchEvent(new Event('change'))}");
+    assert.ok(await evaluate("document.getElementById('scan-run-name')"));
     const chooseBase = () => evaluate("{const run=document.getElementById('scan-review-run');run.value='base:28.0–42.0';run.dispatchEvent(new Event('change'))}");
     await chooseBase();
     assert.deepEqual(await evaluate("['start','end','step'].map(k=>document.getElementById('scan-run-'+k).value)"), ['28.0','42.0','']);

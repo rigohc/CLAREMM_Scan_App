@@ -630,6 +630,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const types = new Set((row.references || []).filter(item => styleKey(item.estilo) === styleKey(edited.style) &&
       colorKey(item.color) === colorKey(edited.color)).map(catalogProductType).filter(Boolean));
     const suggested = !dynamic && types.size === 1 && [...types][0];
+    const switchType = suggested && { id: 'type:' + suggested, name: 'Usar ' + productTypes[suggested] + ' y elegir corrida' };
     const masterRuns = dynamic || suggested ? [] : (row.shoeRuns || []).filter(run => coversSize(run, size));
     const proposed = masterRuns.find(run => run.id === edited.run);
     const savedMismatch = row.incident === 'size' && size === sizeKey(row.reading.size) &&
@@ -641,14 +642,16 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       dynamic && dynamicRuns(row, available),
       (!dynamic || candidates.length > 0) && Select({
         id: 'scan-candidate', label: dynamic ? 'Ficha candidata' : 'Corrida',
-        values: [all(candidates.length || masterRuns.length ? 'Seleccionar' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
+        values: [all(candidates.length || masterRuns.length || switchType ? 'Seleccionar una opción' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
+          ...(switchType ? [switchType] : []),
           ...candidates.map(item => ({ id: item.id, name: [item.run, item.color, item.brand, item.material].filter(Boolean).join(' · ') })),
           ...(masterRuns.length ? [{ name: 'Corridas del catálogo para proponer', options: masterRuns.map(run => ({
             id: run.id, name: run.linea + ' · ' + run.nombre,
           })) }] : [])],
         current: proposed?.id || (candidates.some(item => item.id === edited.candidate) ? edited.candidate : ''),
-        disabled: !available || busy || (!candidates.length && !masterRuns.length),
+        disabled: !available || busy || (!candidates.length && !masterRuns.length && !switchType),
         onChange: id => {
+          if (switchType && id === switchType.id) { editType(row, suggested); return; }
           if (masterRuns.some(run => run.id === id)) {
             edited.run = id;
             edited.candidate = '';
@@ -676,8 +679,6 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       outside && h('p', { class: 'scan-error', role: 'status' }, 'Talla fuera de corrida.',
         ' Corrida de referencia · ', references.join(' / ')),
       proposed && h('p', { class: 'scan-meta' }, 'La corrida propuesta queda por revisar antes de confirmar existencias.'),
-      suggested && available && Button({ label: 'Usar ' + productTypes[suggested], kind: 'quiet', disabled: busy,
-        onClick: () => editType(row, suggested) }),
       runError && available && h('p', { class: 'scan-error', role: 'status' }, runError),
     ];
   }
@@ -690,20 +691,24 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const choices = registered.filter(run => run.size_values.includes(size) && (!run.size_brand || run.size_brand === brand || run.assigned));
     const outside = selected && size && !selected.size_values.includes(size);
     const relatedRanges = (row.references || []).filter(item => colorKey(item.color) === colorKey(edited.color)).map(item => item.corrida);
-    const bases = available ? scanRunReferences(relatedRanges, size).filter(base => base.covers) : [];
+    const mayPropose = available && workflow.canProposeRun && Boolean(size);
+    const writesMaster = !workflow.draftOnly && workflow.canDefineRun && isOnline();
+    const bases = mayPropose ? scanRunReferences(relatedRanges, size).filter(base => base.covers) : [];
     const baseOptions = bases.map(base => ({ id: 'base:' + base.name, name: base.name }));
     const field = (key, label) => Input({ id: 'scan-run-' + key, label, value: runDraft[key], disabled: busy,
       onInput: value => { runDraft[key] = value; } });
     return h('div', { class: 'scan-location-form' },
-      Select({ id: 'scan-review-run', label: 'Corrida', values: [all(choices.length || bases.length ? 'Elegir corrida' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
+      Select({ id: 'scan-review-run', label: 'Corrida', values: [all(choices.length || mayPropose ? 'Elegir corrida' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
         ...(choices.length ? [{ name: 'Corridas registradas', options: choices.map(run => ({
           id: run.id, name: [run.nombre, run.size_system, run.size_brand].filter(Boolean).join(' · '),
         })) }] : []),
-        ...(bases.length ? [{ name: 'Corridas base CLAREMM', options: baseOptions, disabled: !workflow.canDefineRun }] : []),
-      ], current: runDraft?.base || edited.run || '', disabled: !available || busy || !choices.length && !bases.length, onChange: value => {
+        ...(bases.length ? [{ name: 'Corridas base CLAREMM', options: baseOptions }] : []),
+        ...(mayPropose ? [{ id: 'new-run', name: writesMaster ? 'Crear otra corrida…' : 'Proponer otra corrida…' }] : []),
+      ], current: runDraft ? runDraft.base || 'new-run' : edited.run || '', disabled: !available || busy || !choices.length && !mayPropose, onChange: value => {
+        if (value === 'new-run' && mayPropose) { runDraft = emptyRunDraft(); render(); return; }
         if (value.startsWith('base:')) {
           const base = bases.find(item => 'base:' + item.name === value);
-          if (!base || !workflow.canDefineRun) return;
+          if (!base || !mayPropose) return;
           runDraft = { ...emptyRunDraft(), base: value, mode: 'range', name: base.name,
             start: base.start, end: base.end, system: runDraft?.system || '' };
           render();
@@ -716,8 +721,6 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         edited.provenance = { ...edited.provenance, run: { source: 'catalog' } };
         render();
       } }),
-      available && bases.length > 0 && !workflow.canDefineRun && h('p', { class: 'scan-meta' },
-        'Un usuario con permisos de catálogo puede usar un rango base para definir una corrida.'),
       edited.run && !selected && h('p', { class: 'scan-meta' }, 'Hay una corrida guardada. Vuelve a validar para consultar sus tallas.'),
       !runDraft && selected && h('p', { class: 'scan-meta' }, 'Tallas · ', selected.size_values.join(' · ')),
       !runDraft && selected?.id.startsWith('draft:') && h('p', { class: 'scan-meta' }, 'Propuesta local'),
@@ -731,8 +734,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         }),
       !runDraft && outside && h('p', { class: 'scan-error', role: 'status' },
         'Talla fuera de corrida. Corrida de referencia · ', selected.nombre),
-      available && workflow.canDefineRun && Button({ label: runDraft ? 'Cancelar nueva corrida' : workflow.draftOnly ? 'Proponer corrida' : 'Crear corrida', disabled: busy,
-        onClick: () => { runDraft = runDraft ? null : emptyRunDraft(); render(); } }),
+      available && runDraft && Button({ label: 'Cancelar nueva corrida', disabled: busy,
+        onClick: () => { runDraft = null; render(); } }),
       runDraft?.base && available && h('p', { class: 'scan-meta' }, 'Completa el sistema y el incremento para usar el rango base.'),
       runDraft && available && h('div', { class: 'scan-fields' },
         field('name', 'Nombre'), field('system', 'Sistema de tallas (MX, EU, letras…)'),
@@ -741,7 +744,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         runDraft.mode === 'range' ? [field('start', 'Inicial'), field('end', 'Final'), field('step', 'Incremento')]
           : field('list', 'Tallas separadas por punto y coma'),
         h('p', { class: 'scan-meta' }, edited.brand ? 'Marca · ' + edited.brand : 'Disponible para todas las marcas de esta categoría.'),
-        Button({ label: workflow.draftOnly ? 'Guardar propuesta y seleccionar' : 'Guardar corrida y seleccionar', disabled: busy || !workflow.draftOnly && !isOnline(), onClick: () => action(async () => {
+        Button({ label: writesMaster ? 'Guardar corrida y seleccionar' : 'Guardar propuesta y seleccionar', disabled: busy, onClick: () => action(async () => {
           const sizes = orderedSizes(runDraft);
           if (!sizes.includes(dynamicSizeKey(edited.size))) throw Error('Incluye la talla capturada o corrígela antes de guardar la corrida.');
           const run = await workflow.defineRun(row.id, edited, { ...runDraft, sizes });
@@ -749,7 +752,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
           edited.provenance = { ...edited.provenance, run: { source: 'catalog' } };
           edited.candidate = '';
           choose(await saveReading(row));
-          message = workflow.draftOnly ? 'Corrida guardada como propuesta en este dispositivo.' :
+          message = run.id.startsWith('draft:') ? 'Corrida guardada como propuesta en este dispositivo.' :
             run.created ? 'Corrida guardada y seleccionada.' : 'Se seleccionó la corrida equivalente del catálogo.';
         }) })));
   }

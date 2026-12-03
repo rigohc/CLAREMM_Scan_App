@@ -24,6 +24,7 @@ function pilotCapabilities(url) {
   const managed = ready && process.env.RASTRO_PILOT_ADOPTED === '1';
   const requested = (process.env.RASTRO_PILOT_CAPABILITIES || '').split(',').map(value => value.trim());
   const capabilities = ready ? ['catalog','normalized','scan','labels','operations'].filter(value => requested.includes(value)) : [];
+  if (ready && !managed) capabilities.push('reports');
   const drafts = process.env.RASTRO_PILOT_SCAN_DRAFTS;
   if (drafts === '1' || (drafts !== '0' && process.env.VERCEL_ENV === 'production')) capabilities.push('scan-drafts');
   return { organization, capabilities, managed, workerReady: managed && process.env.RASTRO_PILOT_WORKER_READY === '1' };

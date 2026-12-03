@@ -60,6 +60,9 @@ self.onmessage = async event => {
       case 'csv':
         result = exports.rowsCsv(args.rows);
         break;
+      case 'structuredStock':
+        result = new Blob([exports.structuredStockWorkbook(args.rows, args.records, excel())], { type: mime });
+        break;
       case 'sazExport': {
         const output = integration.sazAdapter.prepareExport(args.rows, excel());
         result = { file: new Blob([output.bytes], { type: mime }), excluded: output.excluded };

@@ -43,6 +43,7 @@ Cualquier agente, ingeniero o módulo POS debe cumplirlas. El código que las im
 | R-ST-10 | La auditoría del corte SAZ de JUÁREZ compara por estilo compacto + color + talla. Los faltantes se calculan por talla, sin compensarlos con excedentes de otras tallas. Si una ficha con pares faltantes estaba marcada como cargada, se corrige a `PENDIENTE EN SAZ` o `PRECARGADO SIN STOCK` según su origen. El reporte contiene el saldo por cargar. La corrección de estado no modifica existencias. |
 | R-ST-11 | Consulta y exportación de existencia actual usan las mismas tablas relacionales. Las tallas equivalentes como `21` y `21.0` se suman dentro de la misma ficha y sucursal. Un reporte de carga SAZ identifica por separado la existencia y el saldo pendiente. |
 | R-ST-12 | La captura manual y por cámara registra `StockIncreased` con identificador perdurable. La base confirma cantidad y movimiento juntos. Capturas pendientes quedan en el dispositivo y se excluyen de la existencia oficial hasta la confirmación. |
+| R-ST-13 | El Excel estructurado de Reportes consulta existencias confirmadas de la sucursal seleccionada. Conserva las columnas base de CLAREMM 26 y agrega las tallas presentes en sus saldos antes de Total Existencia. El resumen agrupa por sublínea y marca. |
 
 ## Precio e imagen
 

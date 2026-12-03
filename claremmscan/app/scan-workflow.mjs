@@ -101,7 +101,7 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
     return { ...catalog, historical, runs: [...(catalog.runs || []), ...drafts] };
   }
   async function evaluate(reading, branch, lookupSignal = signal) {
-    const dynamicLookup = draftOnly ? draftLookup : dynamicCatalog && catalogLookup;
+    const dynamicLookup = draftOnly || !isOnline() ? draftLookup : dynamicCatalog && catalogLookup;
     try { return await classify(reading, lookup, lookupSignal, { branch, dynamicLookup, shoeLookup }); }
     catch (error) {
       signal.throwIfAborted();
@@ -403,12 +403,11 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
     styleHints: dynamicCatalog?.styleHints,
     reviewOptions: (reading, branch, request) => evaluate(reading, branch, AbortSignal.any([signal, request])),
     canDefineRun: Boolean((draftOnly || dynamicCatalog?.define) && !context.scoped && ['admin', 'editor'].includes(context.role)),
+    canProposeRun: Boolean(canCapture && !context.scoped && (draftOnly || dynamicCatalog)),
     async defineRun(id, reading, run) {
       allowed();
       const row = await store.read(['captures'], tx => editable(tx, id));
       branchAllowed(row.branch);
-      if (!workflow.canDefineRun) throw Error('Se requiere permiso de catálogo para definir corridas.');
-      if (!draftOnly) return dynamicCatalog.define(reading, row.branch, run, signal);
       const type = reading.productType;
       const name = text(run.name);
       const system = referenceKey(run.system).slice(0, 32);
@@ -416,6 +415,9 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
       const sizes = run.sizes.map(dynamicSizeKey);
       if (!isDynamicType(type) || !name || !system || !sizes.length || sizes.length > 100 ||
         sizes.some(size => !size) || sizes.length !== new Set(sizes).size) throw Error('Completa nombre, sistema y tallas válidas.');
+      if (!sizes.includes(dynamicSizeKey(reading.size))) throw Error('Incluye la talla de la lectura en la corrida.');
+      if (!workflow.canProposeRun) throw Error('Tu cuenta no puede proponer una corrida para esta sucursal.');
+      if (!draftOnly && workflow.canDefineRun && isOnline()) return dynamicCatalog.define(reading, row.branch, run, signal);
       return store.write(['runs'], async tx => {
         const key = JSON.stringify([type, brand, system, sizes.toSorted()]);
         const existing = (await tx.all('runs')).find(item => item.key === key);

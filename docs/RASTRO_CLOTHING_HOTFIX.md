@@ -22,7 +22,7 @@ El preflight de solo lectura encontró cuatro fichas LIBETY. Para GRIS, el catá
 
 ## Piloto de captura
 
-La capacidad `scan-drafts` habilita OCR autenticado mediante el contrato de admisión existente. El navegador guarda las fotos, lecturas y propuestas de corridas en IndexedDB por empresa y usuario, con recarga sin conexión. Administradores y editores pueden proponer corridas numéricas u ordenadas en ese dispositivo. La confirmación y el guardado de corridas maestras mantienen su control independiente.
+La capacidad `scan-drafts` habilita OCR autenticado mediante el contrato de admisión existente. El navegador guarda las fotos, lecturas y propuestas de corridas en IndexedDB por empresa y usuario, con recarga sin conexión. Las cuentas con permiso de captura en el piloto pueden guardar propuestas locales cuya lista incluya la talla de la lectura. Administradores y editores con permiso de catálogo pueden publicar corridas maestras cuando la capacidad está habilitada. La confirmación de existencias mantiene su control independiente.
 
 En un despliegue de producción de Vercel, `scan-drafts` se activa cuando la configuración del piloto supera la validación del host y UUID. `RASTRO_PILOT_SCAN_DRAFTS=0` suspende el modo. `RASTRO_PILOT_SCAN_DRAFTS=1` permite probarlo explícitamente en otro despliegue del piloto. Las capacidades `scan`, `labels`, `operations` y el worker conservan sus controles previos. [Variables de sistema de Vercel](https://vercel.com/docs/environment-variables/system-environment-variables#vercel_env)
 

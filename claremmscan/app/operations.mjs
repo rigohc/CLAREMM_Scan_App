@@ -40,7 +40,7 @@ function links(items, active) {
       'aria-current': selected === active ? 'page' : null }, label)));
 }
 
-export function createOperationsView({ service, context, onBranch, onChange }) {
+export function createOperationsView({ service, context, onBranch, onChange, reportsOnly = false }) {
   const element = h('div', { class: 'module-page operations-page' });
   const operationDateLabel = context.demo ? 'Fecha de muestra' : 'Fecha oficial';
   const files = operationsFiles();
@@ -400,7 +400,12 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
       const pending = report === 'pending';
       const rows = await collectPages((cursor, limit) => reportPage(cursor,sig,limit),
         row => ({ product: row.product, size: row.size }), sig);
-      if (workbook) {
+      if (workbook === 'structured') {
+        const records = await service.stockRecords(rows.map(row => row.product), sig);
+        const file = await files.run('structuredStock', { rows, records });
+        sig.throwIfAborted();
+        downloadReport(file, 'Inventario_Estructurado_' + activeBranch().code + '.xlsx');
+      } else if (workbook === 'saz') {
         const result = await files.run('sazExport', { rows });
         sig.throwIfAborted();
         downloadReport(result.file, 'rastro-fichas-por-preparar-saz.xlsx');
@@ -422,15 +427,17 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
     const mixedUnits = !pending && entries.some(row => row.unit === 'pieza');
     return [
       h('section', { class: 'panel operations-panel' },
-        h('div', { class: 'operations-fields' }, branchField(true), Select({
+        h('div', { class: 'operations-fields' }, branchField(true), !reportsOnly && Select({
           id: 'ops-report', label: 'Reporte', current: report, disabled: busy,
           values: options([['stock', 'Existencias por estilo y talla'], ['pending','Pendientes SAZ por talla'], ['registry','Registro SAZ']]),
           onChange: value => { report = value; resetAndLoad(); },
         })),
         h('div', { class: 'operations-actions' },
-          Button({ label: 'Descargar CSV', kind: 'primary', disabled: busy || !entries.length, onClick: () => downloadStock(false) }),
-          !context.demo && report === 'pending' && activeBranch()?.code === 'JUAREZ' && Button({
-            label: 'Excel de fichas SAZ', disabled: busy || !entries.length, onClick: () => downloadStock(true),
+          report === 'stock' && service.stockRecords && Button({ label: 'Descargar Excel estructurado', kind: 'primary',
+            disabled: busy || !activeBranch() || !view.online, onClick: () => downloadStock('structured') }),
+          Button({ label: 'Descargar CSV', disabled: busy || !entries.length || !view.online, onClick: () => downloadStock() }),
+          !reportsOnly && !context.demo && report === 'pending' && activeBranch()?.code === 'JUAREZ' && Button({
+            label: 'Excel de fichas SAZ', disabled: busy || !entries.length, onClick: () => downloadStock('saz'),
           }))),
       h('section', { class: 'panel operations-panel' },
         h('h2', {}, registered ? 'Fichas vinculadas y precargadas' : pending ? 'Pendientes SAZ' : 'Existencias'),
@@ -445,7 +452,7 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
                 ...(pending ? [status,row.external,row.pairs - row.external] : [row.brand,row.run])])];
           }), 'Existencias por talla')
           : !busy && EmptyState({ title: activeBranch() ? 'Sin registros en este alcance' : 'Selecciona una sucursal', icon: 'report' }), pager()),
-      h('section', { class: 'panel operations-panel' }, h('h2', {}, 'Historial y diferencias'),
+      !reportsOnly && h('section', { class: 'panel operations-panel' }, h('h2', {}, 'Historial y diferencias'),
         h('div', { class: 'operations-actions' },
           Button({ label: 'Movimientos', href: path('movimientos') }),
           Button({ label: 'Importaciones', href: path('movimientos','lotes') }),
@@ -483,7 +490,7 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
       busy && h('p', { class: 'operations-progress', role: 'status' }, 'Procesando…'),
       issue && h('p', { class: 'operations-message operations-message--error', role: 'alert' }, issue),
       notice && h('p', { class: 'operations-message operations-message--ok', role: 'status' }, notice),
-      service.pending() && h('div', { class: 'operations-actions operations-message' },
+      !reportsOnly && service.pending() && h('div', { class: 'operations-actions operations-message' },
         h('span', {}, 'Hay una confirmación pendiente de recuperar.'),
         Button({ label: 'Recuperar confirmación', disabled: !mayWrite() || (service.pending().action === 'commit' && !maySubmit()), onClick: () => run(async sig => {
           await service.recover(sig); await load(sig);
@@ -502,7 +509,7 @@ export function createOperationsView({ service, context, onBranch, onChange }) {
       if (routeKey !== key || previousBranch !== next.branch) {
         initial = true; routeKey = key;
         resetRequest(); clearFile();
-        if (next.route.key === 'reportes') report = next.route.report === 'saz' ? 'registry' : 'stock';
+        if (next.route.key === 'reportes') report = !reportsOnly && next.route.report === 'saz' ? 'registry' : 'stock';
         resetAndLoad();
       } else if (!wasOnline && view.online && !busy) resetAndLoad();
       else render();

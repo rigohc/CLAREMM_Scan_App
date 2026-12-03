@@ -89,6 +89,7 @@ let scanDrafts = false;
 let labelPilot = false;
 let labelsView;
 let operationsPilot = false;
+let reportsPilot = false;
 let operationsView;
 let tenantView;
 let tenantPilot = false;
@@ -442,10 +443,12 @@ function screen(view) {
   if (view.route.key === 'etiquetas') return labelsScreen(view);
   if (view.context.managed && view.route.key==='integraciones' && !view.context.features?.saz) return h('div',{class:'module-page'},
     PageHeader({title:'Integraciones'}),EmptyState({title:'SAZ está desactivado para esta empresa',actions:[Button({label:'Ver configuración',href:'#/configuracion'})]}));
-  if (view.context.operationsPilot && operationsRoutes.includes(view.route.key)) {
-    operationsView ||= createOperationsView({ context: view.context, onBranch: setBranch, onChange:view.demo?()=>{
+  const reportsOnly = !view.context.operationsPilot && view.context.reportsPilot && !view.context.scoped;
+  if (view.context.operationsPilot && operationsRoutes.includes(view.route.key) || reportsOnly && view.route.key === 'reportes') {
+    operationsView ||= createOperationsView({ context: view.context, reportsOnly, onBranch: setBranch, onChange:view.demo?()=>{
       inventoryRepository?.invalidate();inventoryView?.refresh();invalidateDashboard();
     }:undefined,service: view.demo ? sample.operations : operationsService(client, view.context, {
+      readOnly: reportsOnly,
       isOnline: () => state.get().online && state.get().context === view.context,
       onChange: () => {
         inventoryRepository?.invalidate();
@@ -626,7 +629,7 @@ async function useSession(session, { verify = false, suspend = false } = {}) {
     const verified = await loadContext(client, session, request.signal, requestedOrganization,
       { tenantPilot, legacyOrganization, permittedTenants, onlyOrganization });
     const context = { ...verified, scanCloud: scanCloud && verified.canOperate, labelPilot: labelPilot && verified.canOperate,
-      operationsPilot, workerReady };
+      operationsPilot, reportsPilot, workerReady };
     if (request.signal.aborted) return;
     requestedOrganization = context.selection || context.organization?.id || null;
     cacheVerifiedScope(context);
@@ -665,7 +668,7 @@ async function initialize() {
   }
   initializing = true;
   try {
-    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, scanDrafts, labelPilot, operationsPilot,
+    ({ client, catalogWrites, normalizedKeys, scanWrites, scanCloud, scanDrafts, labelPilot, operationsPilot, reportsPilot,
       tenantPilot,legacyOrganization,authStorageKey,permittedTenants,onlyOrganization,workerReady } = await connect());
     client.auth.onAuthStateChange((event, session) => {
       const version = ++authEventVersion;
