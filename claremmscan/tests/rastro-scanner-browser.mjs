@@ -1,4 +1,4 @@
-import { classify, labelQueue } from '../app/scan-domain.mjs';
+import { classify, labelQueue, shoeCandidateFits } from '../app/scan-domain.mjs';
 import { localLabels, prepareEvidence, recognitionService, similarFingerprint } from '../app/recognition.mjs';
 import { openScanStore } from '../app/scan-store.mjs';
 import { scanWorkflow } from '../app/scan-workflow.mjs';
@@ -21,9 +21,9 @@ function scope(organization = crypto.randomUUID(), actor = 'test-actor') {
 }
 
 async function setup(context, { recognition = { read: async () => ({ labels: [reading], provider: 'fixture', raw: {}, attempts: ['fixture'] }) },
-  writer, isOnline = () => true, onReceipt } = {}) {
+  writer, isOnline = () => true, onReceipt, draftOnly } = {}) {
   const store = await openScanStore(context.organization.id, context.user.id);
-  return { store, workflow: scanWorkflow({ context, store, lookup, recognition, writer, isOnline, onReceipt }) };
+  return { store, workflow: scanWorkflow({ context, store, lookup, recognition, writer, isOnline, onReceipt, draftOnly }) };
 }
 
 export async function scannerScenarios() {
@@ -38,6 +38,10 @@ export async function scannerScenarios() {
   const mixed = await classify({ ...reading, size: '20.5' }, async () => ({ products: [{ ...product, corrida: '18.0-21.0' }],
     runs: [{ linea: 'NIÑAS', talla_inicial: 18, talla_final: 21, incremento: 1 }], complete: true }));
   assert(mixed.incident === 'size');
+  assert(!shoeCandidateFits(mixed.candidates[0], { ...reading, size: '20.5' }, reading));
+  assert(shoeCandidateFits(mixed.candidates[0], reading, reading));
+  const half = await classify({ ...reading, size: '21.5' }, lookup);
+  assert(shoeCandidateFits(half.candidates[0], { ...reading, size: '21.5' }, reading));
   assert((await classify(reading, async () => ({ products: [product], complete: false }))).incident === 'conflict');
   assert(localLabels('RI-380 NEGRO\n21.0\nRI-380 NEGRO\n21.0').length === 2);
   const recognizer = recognitionService({ remote: true, isOnline: () => true,
@@ -138,15 +142,21 @@ export async function scannerScenarios() {
   await attempt(() => flow.confirm(one.id), /ya no admite cambios/);
   flow.close();
 
-  const { workflow: defaults } = await setup(scope());
+  const { workflow: defaults } = await setup({ ...scope(), role: 'admin' }, { draftOnly: true });
   const defaultSession = await defaults.createSession('juarez', location);
-  const source = await defaults.manual(defaultSession.id, { style: 'LIBETY', color: 'GRIS' });
-  const empty = await defaults.manual(defaultSession.id, { style: 'LIBETY', color: 'NEGRO' });
-  const established = await defaults.manual(defaultSession.id, { style: 'LIBETY', color: 'AZUL', brand: 'Marca conservada' });
-  assert(await defaults.applyDefaults(source.id, { brand: 'OCMI', productType: 'ropa', material: 'TEXTIL' }) === 2);
+  const common = { brand: 'OCMI', productType: 'ropa', material: 'TEXTIL' };
+  const source = await defaults.manual(defaultSession.id, { ...common, style: 'LIBETY', color: 'GRIS', size: '40.0' });
+  const run = await defaults.defineRun(source.id, source.reading, { name: 'EU 38 a 42', system: 'EU', sizes: ['38', '40', '42'] });
+  await defaults.review(source.id, { reading: { run: run.id } });
+  const empty = await defaults.manual(defaultSession.id, { style: 'LIBETY', color: 'NEGRO', size: '42' });
+  const outside = await defaults.manual(defaultSession.id, { style: 'LIBETY', color: 'GRIS', size: '41' });
+  const established = await defaults.manual(defaultSession.id, { style: 'LIBETY', color: 'AZUL', brand: 'Marca conservada', size: '42' });
+  assert(await defaults.applyDefaults(source.id, { ...common, run: run.id }) === 3);
   const drafts = (await defaults.overview()).captures;
   assert(drafts.find(row => row.id === empty.id).reading.brand === 'OCMI');
   assert(drafts.find(row => row.id === empty.id).reading.material === 'TEXTIL');
+  assert(drafts.find(row => row.id === empty.id).reading.run === run.id);
+  assert(drafts.find(row => row.id === outside.id).reading.run === '');
   assert(drafts.find(row => row.id === established.id).reading.brand === 'Marca conservada');
   defaults.close();
 

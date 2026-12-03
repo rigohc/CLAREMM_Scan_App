@@ -107,7 +107,7 @@ const server = http.createServer(async (req, res) => {
 function stubSupabase(userId = 'test-user') {
   const now = new Date().toISOString();
   const state = { requests: [], receipts: [], auth: null, role: 'operator', company: 'test-company', name: 'Cuenta de pruebas', style: '000034',
-    sazCutUnits: 9, reviewsUnavailable: false };
+    catalogReviewReads: 0, catalogReviewRpcMissing: false };
   window.fixture = state;
   const branches = [{ id: 'j', code: 'JUAREZ', name: 'Juárez fixture' }, { id: 'n', code: 'NUEVO_LEON', name: 'Nuevo León fixture' }];
   const levels = [
@@ -134,7 +134,19 @@ function stubSupabase(userId = 'test-user') {
       getUser: async () => ({ data: { user: state.session.user } }),
       onAuthStateChange: listener => { state.auth = listener; },
     },
-    rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName }) {
+    rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName }, options) {
+      if (name === 'rastro_catalog_review_rows') {
+        const query = {
+          order() { return query; }, range() { return query; }, abortSignal() { return query; },
+          // oxlint-disable-next-line unicorn/no-thenable -- Emula la consulta paginada de Supabase.
+          then(resolve) {
+            state.catalogReviewReads++;
+            if (!options?.get) throw Error('La consulta del tablero debe usar GET.');
+            return Promise.resolve(resolve(state.catalogReviewRpcMissing ? { error: { code: 'PGRST202' } } : { data: review }));
+          },
+        };
+        return query;
+      }
       return { async abortSignal(signal) {
         signal.throwIfAborted();
         if (name === 'rastro_scan_define_run' && userId === 'draft-operator' && state.role === 'admin') {
@@ -177,24 +189,18 @@ function stubSupabase(userId = 'test-user') {
       let scoped;
       const query = {
         select(value, options) { selected = value; head = options?.head; return query; },
-        eq(field, value) { if (field === 'branch_id') scoped = [value]; return query; },
-        neq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; }, gte() { return query; }, or() { return query; },
+        eq() { return query; }, neq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; }, gte() { return query; }, or() { return query; },
         in(field, values) { if (field === 'branch_id') scoped = values; return query; },
         order() { return query; }, limit() { return query; }, range() { return query; }, abortSignal() { return query; },
         // oxlint-disable-next-line unicorn/no-thenable -- Emula la ejecución diferida de las consultas Supabase.
         then(resolve) {
           state.requests.push({ table, selected, scoped });
-          if (table === 'products' && selected === 'id,descripcion' && state.reviewsUnavailable) {
-            return new Promise(done => setTimeout(done, 1200)).then(() => resolve({ error: { message: 'Consulta agotada.' } }));
-          }
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
             branches, products: selected.startsWith('id,estilo,color') ? (userId === 'draft-operator'
               ? [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', corrida:'44.00-60.00' }]
               : inventory.map(row => ({ ...row, estilo: state.style }))) : review,
             estilo_corridas: [{ corridas: { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
-            saz_registration_batches: [{ branch_id: 'j', source_file: 'Corte de prueba.xls', registered_on: '2026-12-02',
-              pair_count: state.sazCutUnits, product_count: 3, variant_count: 4 }],
             inventory_levels: levels, inventory_movements_relational: movements,
           }[table];
           return Promise.resolve(resolve(head ? { data: null, count: 2 }
@@ -718,26 +724,15 @@ async function run() {
     await viewport(1440);
     await go('/app/#/inicio');
     await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '12'"));
-    assert.ok(await evaluate("document.querySelector('.dashboard-saz-cut')?.textContent.includes('9 unidades registradas')"));
-    await evaluate("window.fixture.sazCutUnits=10; window.fixture.reviewsUnavailable=true");
-    await click('#dashboard-refresh');
-    await until(() => evaluate("document.querySelector('.dashboard-saz-cut')?.textContent.includes('10 unidades registradas')"));
-    assert.equal(await evaluate("document.querySelector('.metric-value').textContent"), '12');
-    assert.ok(await evaluate("document.querySelector('#dashboard-refresh').disabled"), 'El corte se muestra mientras se consulta la revisión.');
-    await until(() => evaluate("document.querySelectorAll('.metric')[4].textContent.includes('Consulta no disponible')"));
-    assert.ok(await evaluate("!document.querySelector('main').textContent.includes('Algunas lecturas no se completaron')"));
-    await evaluate("window.fixture.reviewsUnavailable=false");
-    await evaluate("{const branch=document.querySelector('#active-branch');branch.value='n';branch.dispatchEvent(new Event('change'))}");
-    await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '5'"));
-    assert.ok(await evaluate("!document.querySelector('.dashboard-saz-cut')"));
-    await evaluate("{const branch=document.querySelector('#active-branch');branch.value='all';branch.dispatchEvent(new Event('change'))}");
-    await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '12'"));
+    await until(() => evaluate("document.querySelectorAll('.metric-value')[4]?.textContent === '1'"));
+    assert.equal(await evaluate('window.fixture.catalogReviewReads'), 1);
     assert.equal(await evaluate("document.querySelectorAll('.metric-value')[2].textContent"), '2');
     assert.ok(await evaluate("document.body.textContent.includes('Cuenta de pruebas') && !document.querySelector('.demo-note')"));
-    await evaluate("{const branch=document.querySelector('#active-branch');branch.value='j';branch.dispatchEvent(new Event('change'))}");
+    await evaluate("{window.fixture.catalogReviewRpcMissing=true;const branch=document.querySelector('#active-branch');branch.value='j';branch.dispatchEvent(new Event('change'))}");
     await until(() => evaluate("document.querySelector('.metric-value')?.textContent === '7'"));
-    await until(() => evaluate("document.querySelectorAll('.metric-value')[4]?.textContent === '1'"));
-    assert.ok(await evaluate("window.fixture.requests.every(x=>['organization_members','branches','inventory_levels','inventory_movements_relational','products','saz_registration_batches'].includes(x.table))"));
+    assert.equal(await evaluate("document.querySelectorAll('.metric-value')[4].textContent"), '1');
+    assert.ok(await evaluate("window.fixture.requests.some(x=>x.table==='products' && x.selected==='id,descripcion')"));
+    assert.ok(await evaluate("window.fixture.requests.every(x=>['organization_members','branches','inventory_levels','inventory_movements_relational','products'].includes(x.table))"));
     const reads = await evaluate('window.fixture.requests.length');
     await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
     await until(() => evaluate("document.querySelector('.offline-note')?.textContent.includes('última lectura')"));
@@ -851,6 +846,14 @@ async function run() {
     await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'LIBETY'"));
     await click('.scan-detail form button[type=submit]');
     await until(() => evaluate("document.querySelector('#scan-review-run optgroup[label=\"Corridas registradas\"] option[value=run-eu]')"));
+    const editReviewSize = size => evaluate(`{
+      const field = document.getElementById('scan-review-size');
+      field.focus(); field.value = ${JSON.stringify(size)}; field.dispatchEvent(new Event('input'));
+    }`);
+    await editReviewSize('48.0');
+    assert.equal(await evaluate("document.querySelector('#scan-review-run option[value=run-eu]')"), null);
+    assert.equal(await evaluate("document.activeElement.id"), 'scan-review-size');
+    await editReviewSize('40.0');
     await evaluate("{const run=document.getElementById('scan-review-run');run.value='run-eu';run.dispatchEvent(new Event('change'))}");
     assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('36.0 · 38.0 · 40.0')"));
     await click('.scan-detail form button[type=submit]');
@@ -923,11 +926,26 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('#scan-review-color-options option[value=GRIS]')"));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Usar marca OCMI').click()");
     assert.equal(await evaluate("document.querySelector('#scan-review-brand').value"), 'OCMI');
-    await evaluate("document.querySelector('.scan-transcription summary').click()");
-    await until(() => evaluate("document.querySelector('#scan-review-run optgroup[label=\"Corridas base CLAREMM\"] option[value=\"base:28.0–42.0\"]')"));
+    const editReviewType = type => evaluate(`{
+      const field = document.getElementById('scan-review-type');
+      field.value = ${JSON.stringify(type)}; field.dispatchEvent(new Event('change'));
+    }`);
+    await editReviewType('calzado');
+    await click('#scan-review-primary');
+    await until(() => evaluate("document.getElementById('scan-review-runs')?.textContent.includes('Corrida de referencia · 44.00-60.00')"));
+    assert.ok(await evaluate("document.getElementById('scan-review-runs').textContent.includes('Talla fuera de corrida')"));
+    assert.deepEqual(await evaluate(`(() => {
+      const select = document.getElementById('scan-candidate');
+      return [select.labels[0].textContent, select.disabled, select.options.length];
+    })()`), ['Corrida', true, 1]);
+    await editReviewSize('44.0');
+    assert.ok(await evaluate("Array.from(document.getElementById('scan-candidate').options).some(o=>o.textContent.includes('44.00-60.00'))"));
+    await editReviewSize('40.0');
+    await editReviewType('ropa');
+    await click('#scan-review-primary');
+    await until(() => evaluate("document.querySelector('#scan-review-run:not(:disabled) optgroup[label=\"Corridas base CLAREMM\"] option[value=\"base:28.0–42.0\"]')"));
     assert.equal(await evaluate("document.getElementById('scan-run-name')"), null);
-    assert.ok(await evaluate("Array.from(document.getElementById('scan-review-run').options).find(o=>o.value==='base:44.0–60.0').textContent.includes('talla fuera')"));
-    assert.ok(await evaluate("Array.from(document.getElementById('scan-review-run').options).some(o=>o.value==='base:21.5–27.0')"));
+    assert.ok(await evaluate("Array.from(document.getElementById('scan-review-run').options).every(o=>!['base:44.0–60.0','base:21.5–27.0'].includes(o.value))"));
     const chooseBase = () => evaluate("{const run=document.getElementById('scan-review-run');run.value='base:28.0–42.0';run.dispatchEvent(new Event('change'))}");
     await chooseBase();
     assert.deepEqual(await evaluate("['start','end','step'].map(k=>document.getElementById('scan-run-'+k).value)"), ['28.0','42.0','']);

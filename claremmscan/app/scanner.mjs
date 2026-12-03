@@ -1,9 +1,9 @@
 import { navigate } from './navigation.mjs';
 import { Button, ConfirmDialog, EmptyState, Icon, Input, PageHeader, Select, StatusBadge, Toast, h, replaceContents } from './components.mjs';
-import { colorKey } from './inventory-domain.mjs';
+import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { dayKey } from './data.mjs';
-import { captureStates, incidents, text, timestamp } from './scan-domain.mjs';
+import { captureStates, incidents, shoeCandidateFits, text, timestamp } from './scan-domain.mjs';
 import { canvasBlob, prepareEvidence } from './recognition.mjs';
 import { loadScanReferences, scanReferenceHints, scanRunReferences } from './scan-references.mjs';
 import { barcodeStatus, dynamicSizeKey, inventoryUnit, isDynamicType, orderedSizes, productTypes } from './size-runs.mjs';
@@ -532,6 +532,10 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     function change(value, list) {
       edited[key] = value;
       edited.provenance = { ...edited.provenance, [key]: { source: 'manual' } };
+      if (['style', 'color', 'size'].includes(key)) {
+        const runFields = element.querySelector('#scan-review-runs');
+        if (runFields) replaceContents(runFields, reviewRunFields(row, available));
+      }
       if (!styleHints) return;
       styleHintRequest?.abort();
       if (!isOnline() || value.trim().length < 3) return;
@@ -564,26 +568,69 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     return workflow.review(row.id, pendingReview());
   }
 
+  function reviewRunFields(row, available) {
+    const dynamic = isDynamicType(edited.productType);
+    const size = dynamic ? dynamicSizeKey(edited.size) : sizeKey(edited.size);
+    const matchedRun = row.runChoices?.find(run => run.id === edited.run && run.product_type === edited.productType);
+    const candidates = (row.candidates || []).filter(choice => {
+      if (dynamic) return !choice.legacy && choice.type === edited.productType && choice.runId === edited.run &&
+        matchedRun?.size_values.includes(size);
+      return shoeCandidateFits(choice, edited, row.reading);
+    });
+    const related = dynamic ? [] : (row.candidates || []).filter(choice => !choice.legacy && !isDynamicType(choice.type) &&
+      styleKey(choice.style) === styleKey(edited.style) && colorKey(choice.color) === colorKey(edited.color));
+    const references = [...new Set(related.map(choice => choice.run).filter(Boolean))];
+    const savedMismatch = row.incident === 'size' && size === sizeKey(row.reading.size) &&
+      styleKey(edited.style) === styleKey(row.reading.style) && colorKey(edited.color) === colorKey(row.reading.color);
+    const outside = !candidates.length && size && references.length && (savedMismatch || related.some(choice => choice.shoeRun));
+    return [
+      dynamic && dynamicRuns(row, available),
+      (!dynamic || candidates.length > 0) && Select({
+        id: 'scan-candidate', label: dynamic ? 'Ficha candidata' : 'Corrida',
+        values: [all(candidates.length ? 'Seleccionar' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
+          ...candidates.map(item => ({ id: item.id, name: [item.run, item.color, item.brand, item.material].filter(Boolean).join(' · ') }))],
+        current: candidates.some(item => item.id === edited.candidate) ? edited.candidate : '',
+        disabled: !available || busy || !candidates.length,
+        onChange: id => {
+          const choice = candidates.find(item => item.id === id);
+          if (id && !choice) return;
+          edited.candidate = id;
+          if (choice) {
+            const values = { style: choice.style, color: choice.color };
+            if (choice.type) Object.assign(values, { productType: choice.type, run: choice.runId, brand: choice.brand, material: choice.material,
+              ...(!edited.barcode && choice.barcode && { barcode: choice.barcode }), ...(!edited.price && choice.price > 0 && { price: String(choice.price) }) });
+            for (const [key, value] of Object.entries(values)) {
+              if (edited[key] === value) continue;
+              edited[key] = value;
+              edited.provenance = { ...edited.provenance, [key]: { source: 'catalog' } };
+            }
+          }
+          render();
+        },
+      }),
+      outside && h('p', { class: 'scan-error', role: 'status' }, 'Talla fuera de corrida.',
+        ' Corrida de referencia · ', references.join(' / ')),
+    ];
+  }
+
   function dynamicRuns(row, available) {
-    if (!isDynamicType(edited.productType)) return null;
-    const choices = (row.runChoices || []).filter(run => run.product_type === edited.productType);
-    const selected = choices.find(run => run.id === edited.run);
-    const missing = edited.run && !selected ? [{ id: edited.run, name: 'Corrida guardada · vuelve a validar' }] : [];
     const size = dynamicSizeKey(edited.size);
+    const registered = (row.runChoices || []).filter(run => run.product_type === edited.productType);
+    const selected = registered.find(run => run.id === edited.run);
+    const choices = registered.filter(run => run.size_values.includes(size));
     const outside = selected && size && !selected.size_values.includes(size);
     const relatedRanges = (row.references || []).filter(item => colorKey(item.color) === colorKey(edited.color)).map(item => item.corrida);
-    const bases = available ? scanRunReferences(relatedRanges, size) : [];
-    const baseOptions = bases.map(base => ({ id: 'base:' + base.name,
-      name: base.name + (size && !base.covers ? ' · talla fuera' : '') }));
+    const bases = available ? scanRunReferences(relatedRanges, size).filter(base => base.covers) : [];
+    const baseOptions = bases.map(base => ({ id: 'base:' + base.name, name: base.name }));
     const field = (key, label) => Input({ id: 'scan-run-' + key, label, value: runDraft[key], disabled: busy,
       onInput: value => { runDraft[key] = value; } });
     return h('div', { class: 'scan-location-form' },
-      Select({ id: 'scan-review-run', label: 'Corrida', values: [all('Elegir corrida'), ...missing,
+      Select({ id: 'scan-review-run', label: 'Corrida', values: [all(choices.length || bases.length ? 'Elegir corrida' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
         ...(choices.length ? [{ name: 'Corridas registradas', options: choices.map(run => ({
-          id: run.id, name: [run.nombre, run.size_system, run.size_brand, size && !run.size_values.includes(size) ? 'talla fuera' : ''].filter(Boolean).join(' · '),
+          id: run.id, name: [run.nombre, run.size_system, run.size_brand].filter(Boolean).join(' · '),
         })) }] : []),
         ...(bases.length ? [{ name: 'Corridas base CLAREMM', options: baseOptions, disabled: !workflow.canDefineRun }] : []),
-      ], current: runDraft?.base || edited.run || '', disabled: !available || busy, onChange: value => {
+      ], current: runDraft?.base || edited.run || '', disabled: !available || busy || !choices.length && !bases.length, onChange: value => {
         if (value.startsWith('base:')) {
           const base = bases.find(item => 'base:' + item.name === value);
           if (!base || !workflow.canDefineRun) return;
@@ -592,6 +639,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
           render();
           return;
         }
+        if (value && !choices.some(run => run.id === value)) return;
         runDraft = null;
         edited.run = value;
         edited.candidate = '';
@@ -600,6 +648,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       } }),
       available && bases.length > 0 && !workflow.canDefineRun && h('p', { class: 'scan-meta' },
         'Un usuario con permisos de catálogo puede usar un rango base para definir una corrida.'),
+      edited.run && !selected && h('p', { class: 'scan-meta' }, 'Hay una corrida guardada. Vuelve a validar para consultar sus tallas.'),
       !runDraft && selected && h('p', { class: 'scan-meta' }, 'Tallas · ', selected.size_values.join(' · ')),
       !runDraft && selected?.id.startsWith('draft:') && h('p', { class: 'scan-meta' }, 'Propuesta local'),
       !runDraft && selected?.id.startsWith('draft:') && available && !workflow.draftOnly && workflow.canDefineRun &&
@@ -610,7 +659,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
               choose(await workflow.promoteRun(row.id, pendingReview()));
             }, 'Corrida maestra publicada y seleccionada.') }),
         }),
-      !runDraft && outside && h('p', { class: 'scan-error', role: 'status' }, 'La talla queda fuera de esta corrida. Corrige la talla, elige otra corrida o solicita revisión.'),
+      !runDraft && outside && h('p', { class: 'scan-error', role: 'status' },
+        'Talla fuera de corrida. Corrida de referencia · ', selected.nombre),
       available && workflow.canDefineRun && Button({ label: runDraft ? 'Cancelar nueva corrida' : workflow.draftOnly ? 'Proponer corrida' : 'Crear corrida', disabled: busy,
         onClick: () => { runDraft = runDraft ? null : emptyRunDraft(); render(); } }),
       runDraft?.base && available && h('p', { class: 'scan-meta' }, 'Completa el sistema y el incremento para usar el rango base.'),
@@ -744,26 +794,9 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       ['invalid', 'mismatch'].includes(symbolWarning) && h('p', { class: 'scan-error' },
         symbolWarning === 'mismatch' ? 'El código decodificado difiere del impreso. Revisa la fotografía.' : 'El dígito de control no coincide. Revisa el código impreso.'),
       edited.runHint && h('p', { class: 'scan-meta' }, 'Corrida impresa · ', edited.runHint, ' · OCR'),
-      dynamicRuns(row, available),
+      h('div', { id: 'scan-review-runs', class: 'scan-location-form' }, reviewRunFields(row, available)),
       Input({ id: 'scan-review-quantity', label: unit === 'par' ? 'Pares físicos' : 'Piezas físicas', type: 'number', value: edited.quantity,
         disabled: !available || Boolean(row.photoId), onInput: value => { edited.quantity = value; } }),
-      row.candidates.some(item => !item.legacy) && Select({ id: 'scan-candidate', label: 'Ficha candidata', values: [all('Seleccionar'),
-        ...row.candidates.filter(item => !item.legacy).map(item => ({ id: item.id, name: [item.style, item.color, item.run, item.brand, item.material].filter(Boolean).join(' · ') }))],
-      current: edited.candidate, disabled: !available, onChange: id => {
-        edited.candidate = id;
-        const choice = row.candidates.find(item => item.id === id);
-        if (choice) {
-          const values = { style: choice.style, color: choice.color };
-          if (choice.type) Object.assign(values, { productType: choice.type, run: choice.runId, brand: choice.brand, material: choice.material,
-            ...(!edited.barcode && choice.barcode && { barcode: choice.barcode }), ...(!edited.price && choice.price > 0 && { price: String(choice.price) }) });
-          for (const [key, value] of Object.entries(values)) {
-            if (edited[key] === value) continue;
-            edited[key] = value;
-            edited.provenance = { ...edited.provenance, [key]: { source: 'catalog' } };
-          }
-        }
-        render();
-      } }),
       (row.duplicate || edited.physicalDistinct) && h('label', { class: 'scan-check' }, h('input', {
         type: 'checkbox', checked: edited.physicalDistinct, disabled: !available,
         onchange: event => { edited.physicalDistinct = event.target.checked; },
