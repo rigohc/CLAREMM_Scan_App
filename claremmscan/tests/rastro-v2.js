@@ -121,6 +121,10 @@ function stubSupabase(userId = 'test-user') {
   const inventory = [{ id: 'fixture-product', estilo: '000034', marca: 'Marca de prueba', color: 'NEGRO', precio: 659,
     corrida: '18.0-21.5', linea: 'NIÑAS', estado: 'PENDIENTE EN SAZ', registry: [],
     variants: [{ id: 'v1', size: '21.0', levels: [{ branch_id: 'j', quantity: 4 }] }] }];
+  const photoScope = [
+    { id: 'fixture-product', estilo: '000034', color: 'NEGRO', corrida: '18.0-21.5', imagen: '', updated_at: now },
+    { id: 'fixture-photo-sibling', estilo: '034', color: 'NEGRO', corrida: '22.0-26.0', imagen: 'foto-vigente', updated_at: now },
+  ];
   const movements = [{
     id: 'm1', branch_id: 'j', operation: 'add', created_at: now, quantity: 4, previous_quantity: 0, new_quantity: 4,
     reason: 'Captura scanner', product_variants: { size: '21.0', products: { estilo: '000034', color: 'NEGRO' } },
@@ -128,6 +132,9 @@ function stubSupabase(userId = 'test-user') {
   const session = { user: { id: userId, email: 'pruebas@example.invalid' },expires_at:Math.floor(Date.now()/1000)+3600 };
   state.session = session;
   window.supabase = { createClient: url => ({
+    storage: { from: () => ({
+      async upload(path, image) { state.photoUpload = { path, size: image.size, type: image.type }; return { error: null }; },
+    }) },
     auth: {
       getSession: async () => {
         localStorage.setItem('sb-'+new URL(url).hostname.split('.')[0]+'-auth-token',JSON.stringify(session));
@@ -137,7 +144,15 @@ function stubSupabase(userId = 'test-user') {
       onAuthStateChange: listener => { state.auth = listener; },
     },
     rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName, p_system: system,
-      p_branch: branch, p_value: value, p_definition: definition }, options) {
+      p_branch: branch, p_value: value, p_definition: definition, p_product: photoProduct }, options) {
+      if (name === 'rastro_review_photo_scope') return { async abortSignal(signal) {
+        signal.throwIfAborted();
+        return { data: photoProduct === 'fixture-product' && options?.get ? photoScope : [] };
+      } };
+      if (name === 'rastro_apply_catalog_command' && intent.kind === 'image') {
+        state.photoCommand = intent;
+        return Promise.resolve({ data: { eventId: intent.eventId, event: 'ImageAttached', updated: intent.records.length } });
+      }
       if (name === 'rastro_catalog_review_rows') {
         const query = {
           order() { return query; }, range() { return query; }, abortSignal() { return query; },
@@ -665,7 +680,7 @@ async function run() {
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
     const cameraScript = await send('Page.addScriptToEvaluateOnNewDocument', {
-      source: '(' + stubSupabase.toString() + ')("camera-test-user")',
+      source: '(' + stubSupabase.toString() + ')("camera-test-user"); window.fixture.role="admin";',
     });
     await go('/app/?scan-pilot=1#/escaner');
     await ready('Escáner');
@@ -748,6 +763,36 @@ async function run() {
     }
     const scanScenarios = await evaluate("import('../tests/rastro-scanner-browser.mjs').then(m=>m.scannerScenarios())");
     console.log(JSON.stringify({ scanScenarios }));
+    await viewport(1440);
+    await evaluate("document.querySelector('#scan-take-product-photo').scrollIntoView({block:'center'})");
+    const photoActionProof = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    await fs.writeFile(path.join(screenshotsDir, 'rastro-revision-tomar-foto.png'), Buffer.from(photoActionProof.data, 'base64'));
+    await viewport(390);
+    const takeProductPhoto = async () => {
+      await click('#scan-take-product-photo');
+      await until(() => evaluate("document.querySelector('.review-photo video')?.videoWidth > 0 && !document.querySelector('#review-photo-capture').disabled"));
+      await click('#review-photo-capture');
+      await until(() => evaluate("document.querySelector('#review-photo-preview:not([hidden])')?.naturalWidth > 0 && document.querySelector('#review-photo-save:not(:disabled)')?.textContent==='Reemplazar foto existente'"));
+    };
+    await takeProductPhoto();
+    await click('dialog.review-photo-dialog .overlay-heading button');
+    assert.equal(await evaluate('Boolean(window.fixture.photoUpload)'), false);
+    await takeProductPhoto();
+    assert.ok(await evaluate("document.querySelector('.review-photo-dialog').textContent.includes('2 fichas del mismo estilo y color')"));
+    const previewProof = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    await fs.writeFile(path.join(screenshotsDir, 'rastro-revision-foto-previa.png'), Buffer.from(previewProof.data, 'base64'));
+    await click('#review-photo-save');
+    await until(() => evaluate("document.querySelector('.review-photo-dialog')?.textContent.includes('Foto guardada en 2 fichas.')"));
+    assert.deepEqual(await evaluate('window.fixture.photoCommand.records.map(row=>row.id)'), ['fixture-product','fixture-photo-sibling']);
+    assert.equal(await evaluate('window.fixture.photoCommand.imageScope'), 'style-color');
+    assert.equal(await evaluate('window.fixture.photoCommand.confirmed'), true);
+    assert.ok(await evaluate("window.fixture.photoUpload.type==='image/png' && window.fixture.photoUpload.size<=102400 && window.fixture.photoUpload.path.endsWith('/000034-NEGRO.png')"));
+    assert.equal(await evaluate('window.fixture.receipts.length'), 0);
+    const savedProof = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    await fs.writeFile(path.join(screenshotsDir, 'rastro-revision-foto-guardada.png'), Buffer.from(savedProof.data, 'base64'));
+    await evaluate("[...document.querySelectorAll('dialog[open] button')].find(button=>button.textContent==='Listo').click()");
+    assert.ok(await evaluate("document.querySelector('#scan-review-style').value==='000034'"));
+    console.log(JSON.stringify({ reviewProductPhoto: 'cámara, vista previa, cancelación, reemplazo confirmado y regreso a la misma lectura' }));
     const scanBenchmark = process.env.RASTRO_SCAN_BENCHMARK === '1'
       ? await evaluate("import('../tests/rastro-scanner-browser.mjs').then(m=>m.scannerBenchmark())") : null;
     if (scanBenchmark) console.log(JSON.stringify({ scanBenchmark }));
@@ -1116,13 +1161,20 @@ async function run() {
     await editRunField('range','17.5-21.5');
     await evaluate("[...document.querySelectorAll('#scan-review-runs button')].find(b=>b.textContent==='Guardar corrida y validar').click()");
     await click('dialog[open] .button--primary');
-    await until(() => evaluate("window.fixture.shoeDefinition?.end==='21.5' && document.querySelector('#scan-review-batch:not(:disabled)')?.textContent.includes('3 cajas')"));
+    await until(() => evaluate("window.fixture.shoeDefinition?.end==='21.5' && document.querySelector('#scan-review-batch:not(:disabled)') && document.querySelector('.scan-group-button')?.textContent.includes('2 tallas · 3 pares')"));
+    assert.equal(await evaluate("document.querySelectorAll('.scan-reading-group').length"), 1);
+    assert.ok(await evaluate("document.querySelector('.scan-group-button').textContent.includes('17.5-21.5') && !document.querySelector('.scan-group-readings').open"));
+    const groupProof = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    await fs.writeFile(path.join(screenshotsDir, 'rastro-revision-tallas-agrupadas.png'), Buffer.from(groupProof.data, 'base64'));
+    await click('.scan-group-readings summary');
+    assert.equal(await evaluate("document.querySelectorAll('.scan-group-readings[open] .scan-row-button').length"), 3);
     assert.equal(await evaluate('window.fixture.shoeIntents.length'), 0);
-    await click('#scan-review-batch');
-    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('talla 19.0 × 2')"));
+    await click('.scan-reading-group > .button');
+    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('2 tallas · 3 pares por validar')"));
     await click('dialog[open] .button--primary');
     await until(() => evaluate("document.querySelector('#scan-review-primary:not(:disabled)')?.textContent==='Confirmar lote (3 cajas)'"));
     await click('#scan-review-primary');
+    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('2 tallas · 3 pares')"));
     await click('dialog[open] .button--primary');
     await until(() => evaluate("document.querySelector('.scan-feedback')?.textContent.includes('3 cajas confirmadas')"));
     assert.deepEqual(await evaluate('window.fixture.shoeIntents.map(item => [item.size, item.quantity])'), [['19.0',1],['19.5',1],['19.0',1]]);

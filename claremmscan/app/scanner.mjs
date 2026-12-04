@@ -2,8 +2,10 @@ import { navigate } from './navigation.mjs';
 import { Button, ConfirmDialog, EmptyState, Icon, Input, PageHeader, Select, StatusBadge, Toast, h, replaceContents } from './components.mjs';
 import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
 import { productHref } from './inventory-repository.mjs';
+import { CaptureProductPhoto } from './product-photo.mjs';
 import { dayKey } from './data.mjs';
-import { captureStates, catalogProductType, coversSize, identity, incidents, matchingValidationBatch, shoeCandidateFits, text, timestamp } from './scan-domain.mjs';
+import { captureStates, catalogProductType, coversSize, incidents, matchingValidationBatch, shoeCandidateFits, text, timestamp,
+  validationBatchKey, validationBatchTotals } from './scan-domain.mjs';
 import { canvasBlob, prepareEvidence } from './recognition.mjs';
 import { loadScanReferences, scanReferenceHints, scanRunReferences } from './scan-references.mjs';
 import { barcodeStatus, dynamicSizeKey, inventoryUnit, isDynamicType, orderedSizes, productTypes, referenceKey } from './size-runs.mjs';
@@ -30,11 +32,16 @@ const badge = state => StatusBadge({ label: captureStates[state], tone: state ==
   state === 'error' ? 'error' : ['review', 'pending', 'queued'].includes(state) ? 'warning' : 'neutral' });
 const all = name => ({ id: '', name });
 const countLabel = (count, singular, plural = singular + 's') => count + ' ' + (count === 1 ? singular : plural);
+function batchTotalsLabel(rows) {
+  const { sizes, quantity } = validationBatchTotals(rows);
+  const unit = inventoryUnit(rows[0].reading.productType);
+  return `${countLabel(sizes.size, 'talla')} · ${countLabel(quantity, unit, unit === 'par' ? 'pares' : 'piezas')}`;
+}
 const reviewQueues = { review: 'Por revisar', ready: 'Por confirmar', history: 'Historial' };
 const queueFor = row => row.cloudConflict ? 'review' : row.state === 'ready' ? 'ready' :
   ['pending', 'confirmed', 'rejected'].includes(row.state) ? 'history' : 'review';
 
-export function createScannerView({ workflow, context, isOnline, demoEvidence, canAttachPhoto }) {
+export function createScannerView({ workflow, context, isOnline, demoEvidence, repository }) {
   const element = h('div', { class: 'module-page scan-workspace' });
   const video = h('video', { autoplay: true, playsinline: true, muted: true, 'aria-label': 'Vista en vivo de las etiquetas' });
   video.muted = true;
@@ -53,6 +60,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
   let selectedPhoto;
   let selectedSession;
   let selectedCapture;
+  let productPhoto;
   let edited;
   let message = '';
   let error = '';
@@ -62,6 +70,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
   let showManual = false;
   let photoLimit = 24;
   let reviewLimit = 30;
+  const expandedReadingGroups = new Set();
   let reviewQueue = 'review';
   const reviewQueueKey = 'rastro-review-queue:' + context.organization.id + ':' + context.user.id;
   try {
@@ -558,6 +567,69 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
       .sort((a, b) => b.capturedAt.localeCompare(a.capturedAt) || a.ordinal - b.ordinal);
   }
 
+  function reviewGroups(rows) {
+    const groups = new Map();
+    for (const row of rows) {
+      const key = (reviewQueue === 'review' && validationBatchKey(row)) || row.id;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    return [...groups.entries()];
+  }
+
+  function reviewRowButton(row) {
+    return h('button', { class: 'scan-row-button', type: 'button', 'aria-pressed': String(row.id === selectedCapture),
+      onclick: () => { choose(row); focusReviewDetail(); } }, h('strong', {}, row.reading.style || 'Estilo pendiente'), badge(row.state),
+      h('small', {}, [row.reading.color, row.reading.size, branchName(row.branch)].filter(Boolean).join(' · ')));
+  }
+
+  function savedReview(row) {
+    return [...readingFields, ['productType'], ['run']]
+      .every(([key]) => (row.reading[key] || '') === (edited[key] || '')) && edited.candidate === row.candidate &&
+      Number(edited.quantity) === row.quantity && edited.physicalDistinct === row.physicalDistinct &&
+      (edited.reviewReason || '') === (row.reviewReason || '') && edited.expected?.revision === row.revision &&
+      edited.expected?.cloudVersion === row.cloudVersion;
+  }
+
+  function validateVisibleBatch(row, batch) {
+    if (row.id === selectedCapture && (!savedReview(row) || runDraft)) {
+      validationIssue = 'Guarda los cambios de esta lectura antes de validar el lote.';
+      render();
+      focusReviewDetail();
+      return;
+    }
+    const candidate = row.candidates.find(item => item.id === row.candidate);
+    const group = batch.length > 1;
+    ConfirmDialog({ title: group ? 'Validar lote de la misma corrida' : 'Validar caja física distinta',
+      description: `${row.reading.style} · ${row.reading.color} · ${candidate?.run || row.reading.run}. ${batchTotalsLabel(batch)} por validar. Confirma que cada lectura corresponde a una unidad física distinta.`,
+      confirmLabel: group ? 'Validar lote' : 'Validar caja', onConfirm: () => action(async () => {
+        const result = await workflow.validateBatch(row.id, batch);
+        choose((await workflow.overview()).captures.find(item => item.id === row.id), false);
+        setReviewQueue('ready');
+        filter.state = '';
+        message = `${countLabel(result.sizes.length, 'talla')} en Por confirmar.`;
+      }) });
+  }
+
+  function reviewGroup(key, rows) {
+    if (rows.length === 1) return h('li', { class: 'scan-list-row' }, reviewRowButton(rows[0]));
+    const current = rows.find(item => item.id === selectedCapture);
+    const anchor = current || rows[0];
+    const run = anchor.candidates.find(item => item.id === anchor.candidate)?.run;
+    return h('li', { class: 'scan-list-row scan-reading-group' },
+      h('button', { class: 'scan-row-button scan-group-button', type: 'button', 'aria-pressed': String(Boolean(current)),
+        onclick: () => { choose(anchor); focusReviewDetail(); } },
+      h('strong', {}, anchor.reading.style), StatusBadge({ label: batchTotalsLabel(rows), tone: 'info', dot: false }),
+      h('small', {}, [anchor.reading.color, run, branchName(anchor.branch)].filter(Boolean).join(' · '))),
+      workflow.canCapture && !workflow.draftOnly && Button({ label: 'Validar lote', kind: 'quiet', disabled: busy,
+        onClick: () => validateVisibleBatch(anchor, rows) }),
+      h('details', { class: 'scan-group-readings', open: expandedReadingGroups.has(key), ontoggle: event => {
+        if (event.target.open) expandedReadingGroups.add(key);
+        else expandedReadingGroups.delete(key);
+      } }, h('summary', {}, 'Ver ' + countLabel(rows.length, 'lectura')),
+      h('ul', { class: 'scan-list' }, rows.map(row => h('li', { class: 'scan-list-row' }, reviewRowButton(row))))));
+  }
+
   function referenceInput({ id, key, label, value, disabled, onInput, hints = [], remoteHints = false }) {
     const field = suggestionFields[key];
     const useCatalog = referenceFields.has(field);
@@ -614,6 +686,20 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
   function pendingReview() {
     return { reading: edited, candidate: edited.candidate, quantity: edited.quantity,
       physicalDistinct: edited.physicalDistinct, reviewReason: edited.reviewReason, expected: edited.expected, escalated: false };
+  }
+
+  function takeProductPhoto(row) {
+    const { style, color } = edited;
+    const productId = edited.candidate || row.intent?.product;
+    const choice = (runCatalog?.candidates || row.candidates || []).find(item => item.id === productId);
+    const target = choice || (productId === row.candidate || productId === row.intent?.product ? row.reading : null);
+    if (!productId || !target || styleKey(target.style) !== styleKey(style) || colorKey(target.color) !== colorKey(color)) {
+      validationIssue = 'Selecciona primero la ficha que corresponde al estilo y color.';
+      render();
+      return;
+    }
+    validationIssue = '';
+    productPhoto = CaptureProductPhoto({ productId, style, color, repository });
   }
 
   function saveReading(row) {
@@ -854,7 +940,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
         runIssue && !runIssue.field && h('p', { class: 'scan-error', role: 'alert' }, runIssue.message)));
   }
 
-  function reviewDetail(row) {
+  function reviewDetail(row, visibleRows) {
     if (!row || !edited) return h('section', { class: 'panel scan-panel' }, EmptyState({
       title: traceMessage || 'Selecciona una lectura', description: 'Aquí puedes comparar la etiqueta con la ficha y resolver la lectura.', icon: 'scan',
     }));
@@ -865,22 +951,10 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
     const candidate = (row.candidates || []).find(item => item.id === row.candidate);
     const unit = inventoryUnit(edited.productType);
     const symbolWarning = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
-    const batch = matchingValidationBatch(model.captures, row);
+    const batch = visibleRows.includes(row) ? matchingValidationBatch(visibleRows, row) : [];
     const readyBatch = batch.filter(item => item.state === 'ready');
-    const sizeTotals = rows => {
-      const sizes = new Map();
-      for (const item of rows) {
-        const { size } = identity(item.reading);
-        sizes.set(size, (sizes.get(size) || 0) + item.quantity);
-      }
-      return sizes;
-    };
-    const savedReading = [...readingFields, ['productType'], ['run']]
-      .every(([key]) => (row.reading[key] || '') === (edited[key] || '')) && edited.candidate === row.candidate;
-    const needsBatchValidation = available && !workflow.draftOnly && savedReading &&
-      batch.some(item => item.state === 'review');
-    const batchSummary = rows => [...sizeTotals(rows)]
-      .map(([size, quantity]) => `talla ${size}${quantity > 1 ? ` × ${quantity}` : ''}`).join(' · ');
+    const needsBatchValidation = available && !workflow.draftOnly && row.state === 'review' &&
+      (batch.length > 1 || batch.length === 1 && row.incident === 'duplicate');
     const runToCreate = () => {
       if (!available || runDraft || workflow.draftOnly ||
         row.candidate || !edited.style || !edited.color || !edited.brand || !edited.material || !edited.run || edited.run.startsWith('draft:')) return null;
@@ -900,14 +974,13 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
         run.size_values.includes(dynamicSizeKey(edited.size)) && (!run.size_brand || run.size_brand === referenceKey(edited.brand)));
     };
     const confirmLabel = readyBatch.length > 1 ? `Confirmar lote (${readyBatch.length} cajas)` : unit === 'par' ? 'Confirmar pares' : 'Confirmar piezas';
-    const canConfirmReading = () => row.state === 'ready' && workflow.canConfirm &&
-      [...readingFields, ['productType'], ['run']].every(([key]) => (row.reading[key] || '') === (edited[key] || '')) &&
-      Number(edited.quantity) === row.quantity && edited.candidate === row.candidate && edited.physicalDistinct === row.physicalDistinct &&
-      (edited.reviewReason || '') === (row.reviewReason || '');
+    const canConfirmReading = () => row.state === 'ready' && workflow.canConfirm && savedReview(row);
     const primaryLabel = () => canConfirmReading() ? confirmLabel : runToCreate() ? 'Crear ficha y validar' : 'Validar lectura';
     const updatePrimaryLabel = event => {
       const primary = event.currentTarget.querySelector('#scan-review-primary');
       if (primary && primary.textContent !== primaryLabel()) primary.textContent = primaryLabel();
+      const validate = event.currentTarget.querySelector('#scan-review-batch');
+      if (validate) validate.disabled = busy || Boolean(runDraft) || !savedReview(row);
     };
     return h('section', { class: 'panel scan-panel scan-detail', id: 'scan-reading-detail', tabindex: '-1', 'data-capture': row.id },
       h('div', { class: 'scan-panel-title' }, h('h2', {}, `Foto ${row.photoId ? row.sequence : 'manual'} · Etiqueta ${row.ordinal}`), badge(row.state)),
@@ -973,10 +1046,10 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
           const grouped = readyBatch.length > 1;
           ConfirmDialog({ title: grouped ? 'Confirmar lote de cajas' : context.demo ? 'Confirmar captura de muestra' : 'Confirmar existencia física',
             description: grouped
-              ? `${readyBatch.length} cajas de ${row.reading.style} · ${row.reading.color} · ${candidate?.run || row.reading.run}. ${batchSummary(readyBatch)}. Cada caja conservará su evidencia y sumará existencia en ${branchName(row.branch)}.`
+              ? `${row.reading.style} · ${row.reading.color} · ${candidate?.run || row.reading.run}. Se darán de alta ${batchTotalsLabel(readyBatch)} en ${branchName(row.branch)}.`
               : `${row.quantity} ${unit === 'par' ? 'par(es)' : 'pieza(s)'} de ${row.reading.style} · ${row.reading.color} · ${row.reading.size} en ${branchName(row.branch)}.`,
             confirmLabel, onConfirm: () => action(async () => {
-              if (grouped) await workflow.confirmBatch(row.id);
+              if (grouped) await workflow.confirmBatch(row.id, readyBatch);
               else await workflow.confirm(row.id);
               const ids = new Set(grouped ? readyBatch.map(item => item.id) : [row.id]);
               const settled = (await workflow.overview()).captures.filter(item => ids.has(item.id));
@@ -1023,21 +1096,14 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
         value: edited.reviewReason || '', disabled: !available, onInput: value => { edited.reviewReason = value; } }),
       validationNotice && h('p', { class: 'scan-meta scan-validation-status', role: 'status' }, validationNotice),
       validationIssue && h('p', { class: 'scan-error', role: 'alert' }, validationIssue),
+      batch.length > 1 && h('p', { class: 'scan-batch-total' }, batchTotalsLabel(batch), row.state === 'ready' ? ' por confirmar' : ' por validar'),
       h('div', { class: 'scan-actions scan-review-controls' },
-        needsBatchValidation && Button({ id: 'scan-review-batch', label: batch.length > 1 ? `Validar lote (${batch.length} cajas)` : 'Validar como caja distinta',
-          disabled: busy || Boolean(runDraft), onClick: () => ConfirmDialog({ title: batch.length > 1 ? 'Validar cajas de la misma corrida' : 'Validar caja física distinta',
-            description: `${row.reading.style} · ${row.reading.color} · ${candidate?.run || row.reading.run}. ${batchSummary(batch)}. Se tomarán como cajas físicas distintas y sólo se agruparán las que pertenezcan a esta misma corrida.`,
-            confirmLabel: batch.length > 1 ? 'Validar lote' : 'Validar caja', onConfirm: () => action(async () => {
-              const result = await workflow.validateBatch(row.id);
-              choose((await workflow.overview()).captures.find(item => item.id === row.id), false);
-              setReviewQueue('ready');
-              filter.state = '';
-              message = `${result.count} caja(s) validadas. ${result.sizes.map(item => `Talla ${item.size}: ${item.quantity}`).join(' · ')}`;
-            }) }) }),
+        needsBatchValidation && Button({ id: 'scan-review-batch', label: batch.length > 1 ? 'Validar lote' : 'Validar como caja distinta',
+          disabled: busy || Boolean(runDraft) || !savedReview(row), onClick: () => validateVisibleBatch(row, batch) }),
         available && h('button', { id: 'scan-review-primary', class: 'button button--primary', type: 'submit',
           disabled: busy || Boolean(runDraft) }, primaryLabel()),
-        canAttachPhoto && (row.candidate || row.intent?.product) && Button({ label:'Foto de producto', icon:'camera',
-          href: productHref(row.candidate || row.intent.product) + '/fotos' }),
+        repository?.photoEditable && (edited.candidate || row.intent?.product) && Button({ id: 'scan-take-product-photo',
+          label: 'Tomar foto', icon: 'camera', disabled: busy || !isOnline(), onClick: () => takeProductPhoto(row) }),
         (available || candidate) && h('details', { class: 'scan-review-more' },
           h('summary', { id: 'scan-review-more-toggle' }, 'Más acciones', Icon('chevron', 14)),
           h('div', { class: 'scan-review-options' },
@@ -1060,6 +1126,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
 
   function review() {
     const results = reviewRows();
+    const groups = reviewGroups(results);
     const row = traceKey ? model.captures.find(item => item.id === selectedCapture) : results.find(item => item.id === selectedCapture);
     const counts = { review: 0, ready: 0, history: 0 };
     for (const item of model.captures) if (matches(item, '')) counts[queueFor(item)]++;
@@ -1088,15 +1155,9 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
           model.captures.some(item => item.state === 'pending' || (item.state === 'error' && item.retryable)) &&
             Button({ label: 'Sincronizar pendientes', disabled: busy || !workflow.canConfirm || !isOnline(), onClick: () => action(() => workflow.sync(true)) }),
           !results.length && h('p', { class: 'scan-meta' }, 'Sin lecturas en esta cola.'),
-          h('ul', { class: 'scan-list' }, results.slice(0, reviewLimit).map(item => h('li', { class: 'scan-list-row' },
-            h('button', { class: 'scan-row-button', type: 'button', 'aria-pressed': String(item.id === selectedCapture),
-              onclick: () => {
-                choose(item);
-                focusReviewDetail();
-              } }, h('strong', {}, item.reading.style || 'Estilo pendiente'), badge(item.state),
-            h('small', {}, [item.reading.color, item.reading.size, branchName(item.branch)].filter(Boolean).join(' · ')))))),
-          results.length > reviewLimit && Button({ label: 'Ver más lecturas', onClick: () => { reviewLimit += 30; render(); } })),
-        reviewDetail(row)),
+          h('ul', { class: 'scan-list' }, groups.slice(0, reviewLimit).map(([key, rows]) => reviewGroup(key, rows))),
+          groups.length > reviewLimit && Button({ label: 'Ver más lecturas', onClick: () => { reviewLimit += 30; render(); } })),
+        reviewDetail(row, results)),
     ];
   }
 
@@ -1164,7 +1225,11 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
       try { await workflow.synchronize(); }
       catch (failure) { if (!closed) Toast({ message: failure.message, tone: 'error' }); }
     },
-    leave() { styleHintRequest?.abort(); runRequest?.abort(); clearTimeout(runTimer); cancelCamera(); clearPreview(); },
+    leave() {
+      productPhoto?.close();
+      productPhoto = null;
+      styleHintRequest?.abort(); runRequest?.abort(); clearTimeout(runTimer); cancelCamera(); clearPreview();
+    },
     close() { closed = true; this.leave(); clearTimeout(refreshTimer); workflow.changes.removeEventListener('change', changed); workflow.close(); },
   };
 }

@@ -191,8 +191,7 @@ function startScanner(view) {
         onReceipt: invalidateStock,
       });
       cloud?.start();
-      scanView = createScannerView({workflow,context,isOnline,demoEvidence:sample?.demoEvidence,
-        canAttachPhoto: repository.photoEditable });
+      scanView = createScannerView({ workflow, context, isOnline, demoEvidence: sample?.demoEvidence, repository });
       void scanView.refresh();
       void scanView.reconnect();
     }).catch(error => { if (context === state.get().context) scanError = error.message; }).finally(() => {

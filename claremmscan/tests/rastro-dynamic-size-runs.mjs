@@ -230,6 +230,20 @@ if (process.env.RASTRO_SUPABASE_STATUS_FILE) {
   const clothing = await supabaseInventorySource(editor.client, fullScope).detail(libetyId, request());
   const image = { ...catalogIntent({ kind:'image', productId:libetyId, value:png, reason:'Fotografía de prueba' }, clothing), eventId:randomUUID() };
   assert.equal((await rpcCatalogWriter(editor.client, { photoOnly:true }).commit(image, fullScope)).event,'ImageAttached');
+  const otherColor = await catalog.create({ ...libety, color: 'NEGRO' }, branch);
+  const photoRows = await supabaseInventorySource(editor.client, fullScope).reviewPhotoScope(libetyId, request());
+  assert.deepEqual(new Set(photoRows.map(row => row.id)), new Set([product, differentFinish, alphabeticProduct, libetyId, historical.id]));
+  const sharedPhoto = catalogIntent({ kind: 'image', imageScope: 'style-color', productId: libetyId,
+    value: png, reason: 'Fotografía desde revisión' }, { ...clothing, products: photoRows });
+  assert.equal(sharedPhoto.overwrite, true);
+  const sharedReceipt = await rpcCatalogWriter(editor.client, { photoOnly: true })
+    .commit({ ...sharedPhoto, eventId: randomUUID() }, fullScope);
+  assert.equal(sharedReceipt.updated, photoRows.length);
+  const paths = await valid(admin.from('products').select('id,imagen').in('id', [otherColor, ...photoRows.map(row => row.id)]));
+  const savedPaths = new Set(paths.filter(row => row.id !== otherColor).map(row => row.imagen));
+  assert.equal(savedPaths.size, 1);
+  assert.ok([...savedPaths][0]?.endsWith('/LIBETY-GRIS.png'));
+  assert.ok(!paths.find(row => row.id === otherColor).imagen);
   const daily = operationsService(editor.client, fullScope, { readOnly:true });
   const dailyRows = await daily.dailyStock(branch, dayKey(new Date()), request());
   assert.equal(dailyRows.filter(row => row.product === shoeId && row.size === '19.0').reduce((sum, row) => sum + row.pairs,0),2);

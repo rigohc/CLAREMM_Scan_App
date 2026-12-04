@@ -4,6 +4,7 @@ import {
 import { buildSizeMatrix, colorKey, EDIT_FIELDS, integrationStatus, productColors, productPresentation } from './inventory-domain.mjs';
 import { isDynamicType, productCategory, productTypes } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
+import { productPng } from './product-photo.mjs';
 
 const money = new Map();
 const integer = new Intl.NumberFormat('es-MX');
@@ -194,27 +195,6 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved,
     actions: [review] });
   dialog.classList.add('product-editor');
   return dialog;
-}
-
-async function productPng(file) {
-  if (!(file instanceof Blob) || !file.size || file.size > 30_000_000) throw Error('Selecciona una foto de hasta 30 MB.');
-  if (file.type === 'image/png' && file.size < 100_000) return file;
-  const image = await createImageBitmap(file, { imageOrientation:'from-image' }).catch(() => {
-    throw Error('No se pudo abrir la foto. Prueba con un archivo JPEG o PNG.');
-  });
-  try {
-    const canvas = document.createElement('canvas');
-    const longest = Math.max(image.width, image.height);
-    for (let limit = 1024; limit >= 96; limit = Math.floor(limit * 0.8)) {
-      const scale = Math.min(1, limit / longest);
-      canvas.width = Math.max(1, Math.round(image.width * scale));
-      canvas.height = Math.max(1, Math.round(image.height * scale));
-      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-      const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (png?.type === 'image/png' && png.size < 100_000) return png;
-    }
-    throw Error('No se pudo comprimir la foto por debajo de 100 KB.');
-  } finally { image.close(); }
 }
 
 export function ProductImageManager({ presentation, repository, signal, edit }) {

@@ -1,4 +1,4 @@
-import { classify, createCapture, evidenceFields, identity, matchingValidationBatch, orderedCaptures, readingFromLabel, readingKey, stockIntent, text, timestamp } from './scan-domain.mjs';
+import { classify, createCapture, evidenceFields, identity, matchingValidationBatch, orderedCaptures, readingFromLabel, readingKey, stockIntent, text, timestamp, validationBatchTotals } from './scan-domain.mjs';
 import { colorKey, styleKey } from './inventory-domain.mjs';
 import { PHOTO_LIMIT } from './scan-store.mjs';
 import { similarFingerprint } from './recognition.mjs';
@@ -10,6 +10,18 @@ const sameLocation = (a, b) => a.room === b.room && a.zone === b.zone && a.shelf
 const matchIdentity = (a, b) => Object.keys(a).length === Object.keys(b).length &&
   Object.keys(a).every(key => a[key] && a[key] === b[key]);
 const maxPhotos = 1000;
+
+function selectedBatch(batch, anchor, selection) {
+  if (!selection) return batch;
+  const expected = new Map(selection.map(item => [item.id, item]));
+  const selected = batch.filter(item => expected.has(item.id));
+  if (!expected.has(anchor.id) || selected.length !== expected.size || selected.some(item => {
+    const before = expected.get(item.id);
+    return item.revision !== before.revision || item.cloudVersion !== before.cloudVersion || item.state !== before.state;
+  })) throw Error('Cambió el grupo de lecturas. Abre el lote de nuevo para revisar el total.');
+  return selected;
+}
+
 async function evidenceUsage(tx) {
   const saved = await tx.get('usage', 'evidence');
   if (saved) return saved;
@@ -523,33 +535,29 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
         return count;
       });
     },
-    async validateBatch(id) {
+    async validateBatch(id, selection) {
       allowed();
       return store.write(['captures'], async tx => {
         const anchor = await editable(tx, id);
         if (!anchor.candidate) throw Error('Primero selecciona la ficha y la corrida que corresponden a la caja.');
         const rows = await tx.all('captures', anchor.sessionId);
-        const batch = matchingValidationBatch(rows, anchor);
+        branchAllowed(anchor.branch);
+        const batch = selectedBatch(matchingValidationBatch(rows, anchor), anchor, selection);
         if (!batch.length) throw Error('No hay cajas de la misma ficha y corrida para validar.');
-        const sizes = new Map();
         const updated = [];
-        for (const item of batch) {
-          const current = await tx.get('captures', item.id);
-          if (!current || current.revision !== item.revision || current.cloudVersion !== item.cloudVersion || current.intent ||
-            !['review', 'ready'].includes(current.state)) continue;
+        for (const current of batch) {
+          await editable(tx, current.id);
           const candidate = current.candidates.find(choice => choice.id === anchor.candidate);
-          if (!candidate) continue;
           const result = { incident: 'exact', candidates: current.candidates, eligible: [candidate],
             runs: current.runChoices, shoeRuns: current.shoeRuns, references: current.references };
           const next = applyReview(current, { candidate: anchor.candidate, physicalDistinct: true }, result, rows);
-          if (next.state !== 'ready' || next.candidate !== anchor.candidate) continue;
+          if (next.state !== 'ready' || next.candidate !== anchor.candidate) throw Error('No se pudo validar el lote. Revisa la ficha y la corrida.');
           await tx.put('captures', withPendingEdit(next));
-          updated.push(next.id);
-          const { size } = identity(next.reading);
-          sizes.set(size, (sizes.get(size) || 0) + next.quantity);
+          updated.push(next);
         }
-        if (!updated.length) throw Error('Las lecturas cambiaron. Vuelve a abrir el lote antes de validar.');
-        return { count: updated.length, ids: updated, sizes: [...sizes].map(([size, quantity]) => ({ size, quantity })) };
+        const { sizes, quantity } = validationBatchTotals(updated);
+        return { count: updated.length, ids: updated.map(item => item.id), quantity,
+          sizes: [...sizes].map(([size, quantity]) => ({ size, quantity })) };
       });
     },
     async resolve(id, resolution, reviewReason) {
@@ -581,7 +589,7 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
       });
       return workflow.sync();
     },
-    async confirmBatch(id) {
+    async confirmBatch(id, selection) {
       allowed();
       if (!workflow.canConfirm) throw Error('La confirmación de existencias permanece deshabilitada en este modo.');
       const queued = await store.write(['captures', 'photos'], async tx => {
@@ -589,7 +597,7 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
         if (anchor.state !== 'ready' || !anchor.candidate) throw Error('Valida la ficha y la corrida antes de confirmar el lote.');
         branchAllowed(anchor.branch);
         const rows = await tx.all('captures', anchor.sessionId);
-        const batch = matchingValidationBatch(rows, anchor).filter(row => row.state === 'ready');
+        const batch = selectedBatch(matchingValidationBatch(rows, anchor).filter(row => row.state === 'ready'), anchor, selection);
         if (!batch.length) throw Error('El lote ya no tiene cajas listas para confirmar.');
         for (const item of batch) {
           const photo = item.photoId && await tx.get('photos', item.photoId);

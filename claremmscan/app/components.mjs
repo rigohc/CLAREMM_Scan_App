@@ -2,6 +2,7 @@ import { routeHref } from './navigation.mjs';
 const icons = {
   home: 'M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z',
   scan: 'M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3m-8 0H5a1 1 0 0 1-1-1v-3m0-4h16',
+  camera: 'M4 7h4l2-3h4l2 3h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1zm12 6a4 4 0 1 0-8 0 4 4 0 0 0 8 0z',
   box: 'M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4m-9 4v10m-4.5-16l9 4',
   review: 'M8 4H5v17h14V4h-3M8 3h8v4H8zm0 10l2 2 5-5',
   moves: 'M3 7h17l-4-4m5 4l-4 4M21 17H4l4-4m-5 4l4 4',

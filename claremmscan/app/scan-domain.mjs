@@ -56,7 +56,8 @@ function candidateCoversReading(candidate, capture) {
   if (!isDynamicType(capture.reading.productType)) return Boolean(candidate.shoeRun && coversSize(candidate.shoeRun, sizeKey(capture.reading.size)));
   if (candidate.type !== capture.reading.productType || candidate.runId !== capture.reading.run) return false;
   const run = (capture.runChoices || []).find(item => item.id === candidate.runId && item.product_type === candidate.type);
-  return Boolean(run?.size_values.includes(dynamicSizeKey(capture.reading.size)));
+  // Las lecturas sincronizadas conservan el resultado exacto aunque no incluyan las opciones locales.
+  return run ? run.size_values.includes(dynamicSizeKey(capture.reading.size)) : candidate.matches === true;
 }
 
 function candidateRunKey(candidate, capture) {
@@ -68,14 +69,30 @@ function candidateRunKey(candidate, capture) {
 
 // A batch is deliberately narrower than product identity: the catalog candidate also pins the
 // selected size run. This lets different sizes share one review without crossing corridas.
+export function validationBatchKey(capture) {
+  if (capture.intent || capture.cloudConflict || capture.escalated || !['review', 'ready'].includes(capture.state) ||
+    (capture.incident && !['exact', 'ambiguous', 'duplicate'].includes(capture.incident))) return '';
+  const candidate = selectedCandidate(capture);
+  const run = candidateRunKey(candidate, capture);
+  if (!run || !candidateCoversReading(candidate, capture)) return '';
+  const { style, color } = identity(capture.reading);
+  return JSON.stringify([capture.sessionId, capture.branch, style, color, candidate.id, run]);
+}
+
 export function matchingValidationBatch(captures, anchor) {
-  const candidate = selectedCandidate(anchor);
-  const run = candidateRunKey(candidate, anchor);
-  if (!candidate || !run) return [];
-  return orderedCaptures(captures.filter(capture => capture.sessionId === anchor.sessionId && capture.branch === anchor.branch &&
-    !capture.intent && !capture.cloudConflict && !capture.escalated && ['review', 'ready'].includes(capture.state) &&
-    capture.candidate === anchor.candidate && candidateRunKey(selectedCandidate(capture), capture) === run &&
-    candidateCoversReading(selectedCandidate(capture), capture)));
+  const key = validationBatchKey(anchor);
+  return key ? orderedCaptures(captures.filter(capture => validationBatchKey(capture) === key)) : [];
+}
+
+export function validationBatchTotals(captures) {
+  const sizes = new Map();
+  let quantity = 0;
+  for (const capture of captures) {
+    const { size } = identity(capture.reading);
+    sizes.set(size, (sizes.get(size) || 0) + capture.quantity);
+    quantity += capture.quantity;
+  }
+  return { sizes, quantity };
 }
 
 export function catalogProductType(product) {

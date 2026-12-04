@@ -279,6 +279,10 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       return request((lines.length ? query.in('linea', lines) : query).order('linea').order('talla_inicial').limit(80), signal);
     },
 
+    reviewPhotoScope(id, signal) {
+      return request(client.rpc('rastro_review_photo_scope', { p_org: organization, p_product: id }, { get: true }), signal);
+    },
+
     async detail(id, signal, cursor = null) {
       const [anchor] = await request(products(BASE_COLUMNS).eq('id', id).limit(1), signal);
       if (!anchor) return null;
@@ -384,6 +388,7 @@ export function catalogIntent(command, detail) {
   let overwrite = false;
   let event;
   let imageName;
+  const sharedPhoto = kind === 'image' && command.imageScope === 'style-color';
   if (kind === 'price') {
     const text = String(input ?? '').trim();
     if (!/^\d{1,12}([.,]\d{1,2})?$/.test(text)) throw inventoryError('validation', 'Escribe un precio válido con hasta dos decimales.');
@@ -399,7 +404,8 @@ export function catalogIntent(command, detail) {
     if (!(input instanceof Blob) || input.type !== 'image/png' || input.size < 8 || input.size > 102400) {
       throw inventoryError('validation', 'La fotografía debe ser PNG de hasta 100 KB.');
     }
-    rows = isDynamicType(productCategory(product)) ? [product] :
+    if (sharedPhoto) rows = detail.products.filter(row => lookup(row) === lookup(product));
+    else rows = isDynamicType(productCategory(product)) ? [product] :
       detail.products.filter(row => !isDynamicType(productCategory(row)) && lookup(row) === lookup(product));
     overwrite = rows.some(row => row.imagen);
     event = 'ImageAttached';
@@ -427,6 +433,7 @@ export function catalogIntent(command, detail) {
   const changedFields = kind === 'fields' ? Object.keys(value) : [{ price: 'precio', image: 'imagen', style: 'estilo' }[kind]];
   return {
     kind, event, value, reason, productId: product.id, style: detail.estilo, imageName,
+    ...(sharedPhoto && { imageScope: 'style-color' }),
     overwrite, records: rows.map(row => ({
       id: row.id, revision: row.updated_at, estilo: row.estilo, color: row.color, corrida: row.corrida,
       previous: Object.fromEntries(changedFields.map(field => [field, row[field] ?? ''])),
@@ -566,6 +573,15 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
       return get(JSON.stringify(['shoeRuns', keys, size]), abort => source.shoeRuns(keys, abort, size), signal);
     },
     detail: detailPage,
+    async reviewPhotoScope(id, signal) {
+      revision();
+      if (!photoEditable || !online()) throw inventoryError('permission', 'Se requieren permisos de catálogo y conexión para guardar fotos.');
+      const products = await source.reviewPhotoScope(id, signal);
+      const anchor = products.find(product => product.id === id);
+      if (products.length > MAX_EDIT_RECORDS) throw inventoryError('scope', 'El estilo y color superan 120 fichas. Solicita una revisión de catálogo.');
+      if (!anchor) throw inventoryError('not_found', 'La ficha dejó de estar disponible.');
+      return { id, estilo: anchor.estilo, products, complete: true };
+    },
     async editScope(detail, signal, kind) {
       revision();
       if (!mayEdit(kind)) throw inventoryError('permission', 'La sesión solo puede consultar el catálogo.');
