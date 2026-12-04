@@ -3,7 +3,7 @@ import { Button, ConfirmDialog, EmptyState, Icon, Input, PageHeader, Select, Sta
 import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { dayKey } from './data.mjs';
-import { captureStates, catalogProductType, coversSize, incidents, shoeCandidateFits, text, timestamp } from './scan-domain.mjs';
+import { captureStates, catalogProductType, coversSize, identity, incidents, matchingValidationBatch, shoeCandidateFits, text, timestamp } from './scan-domain.mjs';
 import { canvasBlob, prepareEvidence } from './recognition.mjs';
 import { loadScanReferences, scanReferenceHints, scanRunReferences } from './scan-references.mjs';
 import { barcodeStatus, dynamicSizeKey, inventoryUnit, isDynamicType, orderedSizes, productTypes, referenceKey } from './size-runs.mjs';
@@ -646,21 +646,31 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
       }) });
   }
 
+  function newShoeDraft() {
+    const hinted = globalThis.ClaremmCorridas.parseCorridaText(edited.runHint, edited.line);
+    return { shoe: true, line: edited.line || hinted.linea || '', range: hinted.valid ? `${hinted.inicial}-${hinted.final}` : '', step: '0.5' };
+  }
+
   function customShoeRun(row) {
     const field = (key, label) => Input({ id: 'scan-run-' + key, label, value: runDraft[key], disabled: busy,
       onInput: value => { runDraft[key] = value; } });
-    return h('div', { class: 'scan-fields' }, field('line', 'Línea de calzado'), field('start', 'Talla inicial'),
-      field('end', 'Talla final'), Select({ id: 'scan-run-step', label: 'Incremento',
+    const ranges = scanRunReferences((row.references || []).map(item => item.corrida).filter(Boolean), edited.size);
+    return h('div', { class: 'scan-fields' }, field('line', 'Línea de calzado'),
+      Input({ id: 'scan-run-range', label: 'Corrida (inicial-final)', value: runDraft.range, list: 'scan-shoe-run-options',
+        placeholder: 'Ej. 18-21.5', disabled: busy, onInput: value => { runDraft.range = value; } }),
+      h('datalist', { id: 'scan-shoe-run-options' }, ranges.map(item => h('option', { value: `${item.start}-${item.end}` }))),
+      Select({ id: 'scan-run-step', label: 'Incremento',
         values: [{ id: '0.5', name: '0.5' }, { id: '1.0', name: '1.0 (según catálogo)' }], current: runDraft.step,
         disabled: busy, onChange: step => { runDraft.step = step; } }),
-      Button({ label: 'Crear ficha y validar', kind: 'primary', disabled: busy, onClick: () => {
-        const { line, start, end, step } = runDraft;
-        const run = globalThis.ClaremmCorridas.validateCorrida({ linea: line, inicial: start, final: end, incremento: step });
+      Button({ label: 'Guardar corrida y validar', kind: 'primary', disabled: busy, onClick: () => {
+        const { line, range, step } = runDraft;
+        const parsed = String(range || '').replace(/[–—]/g, '-').replace(/\s+/g, '').replace(/,/g, '.').match(/^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/);
+        const run = globalThis.ClaremmCorridas.validateCorrida({ linea: line, inicial: parsed?.[1], final: parsed?.[2], incremento: step });
         if (!run.valid || !coversSize(run, sizeKey(edited.size))) {
           showRunIssue('', run.errors[0] || 'La corrida debe incluir la talla ' + edited.size + '.');
           return;
         }
-        createScannedProduct(row, run.nombre, { line, start, end, step });
+        createScannedProduct(row, run.nombre, { line, start: parsed[1], end: parsed[2], step });
       } }),
       runIssue && h('p', { class: 'scan-error', role: 'alert' }, runIssue.message));
   }
@@ -686,8 +696,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
     const switchType = suggested && { id: 'type:' + suggested, name: 'Usar ' + productTypes[suggested] + ' y elegir corrida' };
     const masterRuns = dynamic || suggested ? [] : (row.shoeRuns || []).filter(run => coversSize(run, size));
     const proposed = masterRuns.find(run => run.id === edited.run);
-    const custom = !dynamic && !suggested && !candidates.length && available && size &&
-      !workflow.draftOnly && workflow.canDefineRun;
+    const custom = !dynamic && !suggested && available && size && workflow.canDefineShoeRun;
     const savedMismatch = row.incident === 'size' && size === sizeKey(row.reading.size) &&
       styleKey(edited.style) === styleKey(row.reading.style) && colorKey(edited.color) === colorKey(row.reading.color);
     const knownRanges = related.filter(choice => choice.shoeRun);
@@ -700,15 +709,15 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
         values: [all(candidates.length || masterRuns.length || switchType || custom ? 'Seleccionar una opción' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
           ...(switchType ? [switchType] : []),
           ...candidates.map(item => ({ id: item.id, name: [item.run, item.color, item.brand, item.material].filter(Boolean).join(' · ') })),
-          ...(masterRuns.length ? [{ name: 'Corridas del catálogo para proponer', options: masterRuns.map(run => ({
+          ...(masterRuns.length ? [{ name: 'Corridas sugeridas del catálogo', options: masterRuns.map(run => ({
             id: run.id, name: run.linea + ' · ' + run.nombre,
-          })) }] : []), ...(custom ? [{ id:'shoe-custom', name:'Definir rango de calzado…' }] : [])],
+          })) }] : []), ...(custom ? [{ id:'shoe-custom', name:'Capturar otra corrida…' }] : [])],
         current: runDraft?.shoe ? 'shoe-custom' : proposed?.id || (candidates.some(item => item.id === edited.candidate) ? edited.candidate : ''),
         disabled: !available || busy || (!candidates.length && !masterRuns.length && !switchType && !custom),
         onChange: id => {
           runIssue = null;
           if (id === 'shoe-custom' && custom) {
-            runDraft = { shoe: true, line: edited.line || '', start: '', end: '', step:'0.5' };
+            runDraft = newShoeDraft();
             render();
             return;
           }
@@ -856,15 +865,33 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
     const candidate = (row.candidates || []).find(item => item.id === row.candidate);
     const unit = inventoryUnit(edited.productType);
     const symbolWarning = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
+    const batch = matchingValidationBatch(model.captures, row);
+    const readyBatch = batch.filter(item => item.state === 'ready');
+    const sizeTotals = rows => {
+      const sizes = new Map();
+      for (const item of rows) {
+        const { size } = identity(item.reading);
+        sizes.set(size, (sizes.get(size) || 0) + item.quantity);
+      }
+      return sizes;
+    };
+    const savedReading = [...readingFields, ['productType'], ['run']]
+      .every(([key]) => (row.reading[key] || '') === (edited[key] || '')) && edited.candidate === row.candidate;
+    const needsBatchValidation = available && !workflow.draftOnly && savedReading &&
+      batch.some(item => item.state === 'review');
+    const batchSummary = rows => [...sizeTotals(rows)]
+      .map(([size, quantity]) => `talla ${size}${quantity > 1 ? ` × ${quantity}` : ''}`).join(' · ');
     const runToCreate = () => {
-      if (!available || runDraft || workflow.draftOnly || !workflow.canDefineRun ||
+      if (!available || runDraft || workflow.draftOnly ||
         row.candidate || !edited.style || !edited.color || !edited.brand || !edited.material || !edited.run || edited.run.startsWith('draft:')) return null;
       const barcode = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
       if (['invalid', 'mismatch'].includes(barcode)) return null;
       if (!isDynamicType(edited.productType)) {
+        if (!workflow.canDefineShoeRun) return null;
         const run = (runCatalog?.shoeRuns || row.shoeRuns || []).find(run => run.id === edited.run && coversSize(run, sizeKey(edited.size)));
         return run && { nombre: run.nombre, shoe: { id: run.id.slice('shoe:'.length) } };
       }
+      if (!workflow.canDefineRun) return null;
       const candidates = runCatalog?.candidates || row.candidates;
       if (candidates.some(item => styleKey(item.style) === styleKey(edited.style) && colorKey(item.color) === colorKey(edited.color) &&
         referenceKey(item.brand) === referenceKey(edited.brand) && referenceKey(item.material) === referenceKey(edited.material) &&
@@ -872,7 +899,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
       return (row.runChoices || []).find(run => run.id === edited.run && run.product_type === edited.productType &&
         run.size_values.includes(dynamicSizeKey(edited.size)) && (!run.size_brand || run.size_brand === referenceKey(edited.brand)));
     };
-    const confirmLabel = unit === 'par' ? 'Confirmar pares' : 'Confirmar piezas';
+    const confirmLabel = readyBatch.length > 1 ? `Confirmar lote (${readyBatch.length} cajas)` : unit === 'par' ? 'Confirmar pares' : 'Confirmar piezas';
     const canConfirmReading = () => row.state === 'ready' && workflow.canConfirm &&
       [...readingFields, ['productType'], ['run']].every(([key]) => (row.reading[key] || '') === (edited[key] || '')) &&
       Number(edited.quantity) === row.quantity && edited.candidate === row.candidate && edited.physicalDistinct === row.physicalDistinct &&
@@ -943,9 +970,20 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
         event.preventDefault();
         if (busy || !available || runDraft) return;
         if (canConfirmReading()) {
-          ConfirmDialog({ title: context.demo ? 'Confirmar captura de muestra' : 'Confirmar existencia física',
-            description: `${row.quantity} ${unit === 'par' ? 'par(es)' : 'pieza(s)'} de ${row.reading.style} · ${row.reading.color} · ${row.reading.size} en ${branchName(row.branch)}.`,
-            confirmLabel, onConfirm: () => action(() => workflow.confirm(row.id)) });
+          const grouped = readyBatch.length > 1;
+          ConfirmDialog({ title: grouped ? 'Confirmar lote de cajas' : context.demo ? 'Confirmar captura de muestra' : 'Confirmar existencia física',
+            description: grouped
+              ? `${readyBatch.length} cajas de ${row.reading.style} · ${row.reading.color} · ${candidate?.run || row.reading.run}. ${batchSummary(readyBatch)}. Cada caja conservará su evidencia y sumará existencia en ${branchName(row.branch)}.`
+              : `${row.quantity} ${unit === 'par' ? 'par(es)' : 'pieza(s)'} de ${row.reading.style} · ${row.reading.color} · ${row.reading.size} en ${branchName(row.branch)}.`,
+            confirmLabel, onConfirm: () => action(async () => {
+              if (grouped) await workflow.confirmBatch(row.id);
+              else await workflow.confirm(row.id);
+              const ids = new Set(grouped ? readyBatch.map(item => item.id) : [row.id]);
+              const settled = (await workflow.overview()).captures.filter(item => ids.has(item.id));
+              const confirmed = settled.filter(item => item.state === 'confirmed').length;
+              message = confirmed === ids.size ? (grouped ? `${confirmed} cajas confirmadas.` : 'Existencia confirmada.')
+                : `${confirmed} de ${ids.size} lecturas confirmadas. Consulta el estado de las demás en Revisión.`;
+            }) });
           return;
         }
         const run = runToCreate();
@@ -986,6 +1024,16 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, c
       validationNotice && h('p', { class: 'scan-meta scan-validation-status', role: 'status' }, validationNotice),
       validationIssue && h('p', { class: 'scan-error', role: 'alert' }, validationIssue),
       h('div', { class: 'scan-actions scan-review-controls' },
+        needsBatchValidation && Button({ id: 'scan-review-batch', label: batch.length > 1 ? `Validar lote (${batch.length} cajas)` : 'Validar como caja distinta',
+          disabled: busy || Boolean(runDraft), onClick: () => ConfirmDialog({ title: batch.length > 1 ? 'Validar cajas de la misma corrida' : 'Validar caja física distinta',
+            description: `${row.reading.style} · ${row.reading.color} · ${candidate?.run || row.reading.run}. ${batchSummary(batch)}. Se tomarán como cajas físicas distintas y sólo se agruparán las que pertenezcan a esta misma corrida.`,
+            confirmLabel: batch.length > 1 ? 'Validar lote' : 'Validar caja', onConfirm: () => action(async () => {
+              const result = await workflow.validateBatch(row.id);
+              choose((await workflow.overview()).captures.find(item => item.id === row.id), false);
+              setReviewQueue('ready');
+              filter.state = '';
+              message = `${result.count} caja(s) validadas. ${result.sizes.map(item => `Talla ${item.size}: ${item.quantity}`).join(' · ')}`;
+            }) }) }),
         available && h('button', { id: 'scan-review-primary', class: 'button button--primary', type: 'submit',
           disabled: busy || Boolean(runDraft) }, primaryLabel()),
         canAttachPhoto && (row.candidate || row.intent?.product) && Button({ label:'Foto de producto', icon:'camera',

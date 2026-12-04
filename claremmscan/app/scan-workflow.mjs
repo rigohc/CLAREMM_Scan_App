@@ -1,4 +1,4 @@
-import { classify, createCapture, evidenceFields, identity, orderedCaptures, readingFromLabel, readingKey, stockIntent, text, timestamp } from './scan-domain.mjs';
+import { classify, createCapture, evidenceFields, identity, matchingValidationBatch, orderedCaptures, readingFromLabel, readingKey, stockIntent, text, timestamp } from './scan-domain.mjs';
 import { colorKey, styleKey } from './inventory-domain.mjs';
 import { PHOTO_LIMIT } from './scan-store.mjs';
 import { similarFingerprint } from './recognition.mjs';
@@ -403,6 +403,7 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
     styleHints: dynamicCatalog?.styleHints,
     reviewOptions: (reading, branch, request) => evaluate(reading, branch, AbortSignal.any([signal, request])),
     canDefineRun: Boolean((draftOnly || dynamicCatalog?.define) && !context.scoped && ['admin', 'editor'].includes(context.role)),
+    canDefineShoeRun: Boolean(!draftOnly && dynamicCatalog?.createShoe && ['admin', 'editor', 'operator'].includes(context.role)),
     canProposeRun: Boolean(canCapture && !context.scoped && (draftOnly || dynamicCatalog)),
     async defineRun(id, reading, run) {
       allowed();
@@ -452,7 +453,9 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
     },
     async createPresentation(id, values, expected, shoe) {
       allowed();
-      if (draftOnly || !workflow.canDefineRun) throw Error('La cuenta no puede dar de alta presentaciones en este entorno.');
+      if (draftOnly || (shoe ? !workflow.canDefineShoeRun : !workflow.canDefineRun)) {
+        throw Error('La cuenta no puede dar de alta presentaciones en este entorno.');
+      }
       const row = await store.read(['captures'], tx => editable(tx, id));
       if (expected && (expected.revision !== row.revision || expected.cloudVersion !== row.cloudVersion)) {
         throw Error('La lectura cambió. Abre su versión actual.');
@@ -461,7 +464,33 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
       const reading = reviewedReading(row.reading, values);
       const candidate = shoe ? await dynamicCatalog.createShoe(reading, row.branch, shoe, signal)
         : await dynamicCatalog.create(reading, row.branch, signal);
-      return workflow.review(id, { reading: shoe ? { ...values, run: '' } : values, candidate, expected, escalated: false });
+      const updated = await workflow.review(id, { reading: shoe ? { ...values, run: '' } : values, candidate, expected, escalated: false });
+      await workflow.refreshBatchCandidates(updated.id);
+      return updated;
+    },
+    async refreshBatchCandidates(id) {
+      allowed();
+      const { anchor, selected } = await store.read(['captures'], async tx => {
+        const anchor = await editable(tx, id);
+        const selected = (await tx.all('captures', anchor.sessionId)).filter(item => item.id !== anchor.id && item.state === 'review' &&
+          !item.intent && !cloudOnly(item) && !item.cloudConflict && !item.escalated && styleKey(item.reading.style) === styleKey(anchor.reading.style) &&
+          colorKey(item.reading.color) === colorKey(anchor.reading.color));
+        return { anchor, selected };
+      });
+      const evaluated = [];
+      for (const row of selected) evaluated.push({ row, result: await evaluate(row.reading, row.branch) });
+      return store.write(['captures'], async tx => {
+        let count = 0;
+        for (const { row, result } of evaluated) {
+          const current = await tx.get('captures', row.id);
+          if (!current || current.revision !== row.revision || current.cloudVersion !== row.cloudVersion || current.intent || current.state !== 'review') continue;
+          const next = applyReview(current, {}, result, await peers(tx, current.reading));
+          if (next.candidate !== anchor.candidate) continue;
+          await tx.put('captures', withPendingEdit({ ...next, state: 'review' }));
+          count++;
+        }
+        return count;
+      });
     },
     async applyDefaults(id, defaults) {
       allowed();
@@ -494,6 +523,35 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
         return count;
       });
     },
+    async validateBatch(id) {
+      allowed();
+      return store.write(['captures'], async tx => {
+        const anchor = await editable(tx, id);
+        if (!anchor.candidate) throw Error('Primero selecciona la ficha y la corrida que corresponden a la caja.');
+        const rows = await tx.all('captures', anchor.sessionId);
+        const batch = matchingValidationBatch(rows, anchor);
+        if (!batch.length) throw Error('No hay cajas de la misma ficha y corrida para validar.');
+        const sizes = new Map();
+        const updated = [];
+        for (const item of batch) {
+          const current = await tx.get('captures', item.id);
+          if (!current || current.revision !== item.revision || current.cloudVersion !== item.cloudVersion || current.intent ||
+            !['review', 'ready'].includes(current.state)) continue;
+          const candidate = current.candidates.find(choice => choice.id === anchor.candidate);
+          if (!candidate) continue;
+          const result = { incident: 'exact', candidates: current.candidates, eligible: [candidate],
+            runs: current.runChoices, shoeRuns: current.shoeRuns, references: current.references };
+          const next = applyReview(current, { candidate: anchor.candidate, physicalDistinct: true }, result, rows);
+          if (next.state !== 'ready' || next.candidate !== anchor.candidate) continue;
+          await tx.put('captures', withPendingEdit(next));
+          updated.push(next.id);
+          const { size } = identity(next.reading);
+          sizes.set(size, (sizes.get(size) || 0) + next.quantity);
+        }
+        if (!updated.length) throw Error('Las lecturas cambiaron. Vuelve a abrir el lote antes de validar.');
+        return { count: updated.length, ids: updated, sizes: [...sizes].map(([size, quantity]) => ({ size, quantity })) };
+      });
+    },
     async resolve(id, resolution, reviewReason) {
       allowed();
       return store.write(['captures'], async tx => {
@@ -522,6 +580,36 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
         await tx.put('captures', { ...row, state: 'pending', intent: stockIntent(row), cloudManaged: sharedAudit, queuedAt: timestamp() });
       });
       return workflow.sync();
+    },
+    async confirmBatch(id) {
+      allowed();
+      if (!workflow.canConfirm) throw Error('La confirmación de existencias permanece deshabilitada en este modo.');
+      const queued = await store.write(['captures', 'photos'], async tx => {
+        const anchor = await editable(tx, id);
+        if (anchor.state !== 'ready' || !anchor.candidate) throw Error('Valida la ficha y la corrida antes de confirmar el lote.');
+        branchAllowed(anchor.branch);
+        const rows = await tx.all('captures', anchor.sessionId);
+        const batch = matchingValidationBatch(rows, anchor).filter(row => row.state === 'ready');
+        if (!batch.length) throw Error('El lote ya no tiene cajas listas para confirmar.');
+        for (const item of batch) {
+          const photo = item.photoId && await tx.get('photos', item.photoId);
+          if (photo?.cloudDuplicateOf) throw Error('Una fotografía del lote ya está registrada en otro respaldo.');
+          if (photo?.similarTo?.length && !item.reviewReason) {
+            throw Error('Una foto parecida requiere registrar por qué corresponde a otra caja física.');
+          }
+          if (!item.physicalDistinct && rows.some(peer => peer.id !== item.id && peer.state !== 'rejected' &&
+            matchIdentity(identity(peer.reading), identity(item.reading)))) {
+            throw Error('Hay tallas repetidas sin confirmar como cajas físicas distintas. Valida el lote nuevamente.');
+          }
+        }
+        for (const item of batch) {
+          const current = await editable(tx, item.id);
+          await tx.put('captures', { ...current, state: 'pending', intent: stockIntent(current), cloudManaged: sharedAudit, queuedAt: timestamp() });
+        }
+        return batch.length;
+      });
+      await workflow.sync();
+      return queued;
     },
     async sync(retry = false) {
       if (draftOnly || !writer || !isOnline() || signal.aborted) return;

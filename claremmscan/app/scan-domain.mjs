@@ -46,6 +46,38 @@ export function shoeCandidateFits(candidate, reading, original) {
   return candidate.matches && size === sizeKey(original.size) && colorKey(reading.color) === colorKey(original.color);
 }
 
+function selectedCandidate(capture) {
+  return (capture?.candidates || []).find(candidate => candidate.id === capture.candidate);
+}
+
+function candidateCoversReading(candidate, capture) {
+  if (!candidate || styleKey(candidate.style) !== styleKey(capture.reading.style) ||
+    colorKey(candidate.color) !== colorKey(capture.reading.color)) return false;
+  if (!isDynamicType(capture.reading.productType)) return Boolean(candidate.shoeRun && coversSize(candidate.shoeRun, sizeKey(capture.reading.size)));
+  if (candidate.type !== capture.reading.productType || candidate.runId !== capture.reading.run) return false;
+  const run = (capture.runChoices || []).find(item => item.id === candidate.runId && item.product_type === candidate.type);
+  return Boolean(run?.size_values.includes(dynamicSizeKey(capture.reading.size)));
+}
+
+function candidateRunKey(candidate, capture) {
+  if (!candidate) return '';
+  if (isDynamicType(capture.reading.productType)) return ['dynamic', candidate.type, candidate.runId].join(':');
+  const run = candidate.shoeRun;
+  return run?.valid ? ['shoe', run.inicial, run.final, run.incremento].join(':') : '';
+}
+
+// A batch is deliberately narrower than product identity: the catalog candidate also pins the
+// selected size run. This lets different sizes share one review without crossing corridas.
+export function matchingValidationBatch(captures, anchor) {
+  const candidate = selectedCandidate(anchor);
+  const run = candidateRunKey(candidate, anchor);
+  if (!candidate || !run) return [];
+  return orderedCaptures(captures.filter(capture => capture.sessionId === anchor.sessionId && capture.branch === anchor.branch &&
+    !capture.intent && !capture.cloudConflict && !capture.escalated && ['review', 'ready'].includes(capture.state) &&
+    capture.candidate === anchor.candidate && candidateRunKey(selectedCandidate(capture), capture) === run &&
+    candidateCoversReading(selectedCandidate(capture), capture)));
+}
+
 export function catalogProductType(product) {
   if (isDynamicType(product.product_type)) return product.product_type;
   for (const value of [product.departamento, product.linea]) {

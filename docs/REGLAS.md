@@ -44,6 +44,7 @@ Cualquier agente, ingeniero o módulo POS debe cumplirlas. El código que las im
 | R-ST-11 | Consulta y exportación de existencia actual usan las mismas tablas relacionales. Las tallas equivalentes como `21` y `21.0` se suman dentro de la misma ficha y sucursal. Un reporte de carga SAZ identifica por separado la existencia y el saldo pendiente. |
 | R-ST-12 | La captura manual y por cámara registra `StockIncreased` con identificador perdurable. La base confirma cantidad y movimiento juntos. Capturas pendientes quedan en el dispositivo y se excluyen de la existencia oficial hasta la confirmación. |
 | R-ST-13 | El Excel estructurado de Reportes consulta existencias confirmadas de la sucursal seleccionada. Conserva las columnas base de CLAREMM 26 y agrega las tallas presentes en sus saldos antes de Total Existencia. El resumen agrupa por sublínea y marca. |
+| R-ST-14 | En revisión se pueden validar y confirmar juntas cajas físicas de la misma sesión únicamente cuando coinciden estilo compacto + color exacto + corrida de catálogo. Las tallas distintas deben pertenecer a esa corrida; cada talla repetida conserva evidencia e identificador propios y emite su propio `StockIncreased`, por lo que sus unidades se suman sin perder auditoría. |
 
 ## Precio e imagen
 

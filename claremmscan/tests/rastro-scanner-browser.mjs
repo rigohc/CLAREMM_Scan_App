@@ -1,4 +1,4 @@
-import { classify, coversSize, labelQueue, shoeCandidateFits } from '../app/scan-domain.mjs';
+import { classify, coversSize, labelQueue, matchingValidationBatch, shoeCandidateFits } from '../app/scan-domain.mjs';
 import { localLabels, prepareEvidence, recognitionService, similarFingerprint } from '../app/recognition.mjs';
 import { openScanStore } from '../app/scan-store.mjs';
 import { scanWorkflow } from '../app/scan-workflow.mjs';
@@ -21,9 +21,9 @@ function scope(organization = crypto.randomUUID(), actor = 'test-actor') {
 }
 
 async function setup(context, { recognition = { read: async () => ({ labels: [reading], provider: 'fixture', raw: {}, attempts: ['fixture'] }) },
-  writer, isOnline = () => true, onReceipt, draftOnly } = {}) {
+  writer, isOnline = () => true, onReceipt, draftOnly, dynamicCatalog, shoeLookup, catalogLookup = lookup } = {}) {
   const store = await openScanStore(context.organization.id, context.user.id);
-  return { store, workflow: scanWorkflow({ context, store, lookup, recognition, writer, isOnline, onReceipt, draftOnly }) };
+  return { store, workflow: scanWorkflow({ context, store, lookup: catalogLookup, recognition, writer, isOnline, onReceipt, draftOnly, dynamicCatalog, shoeLookup }) };
 }
 
 export async function scannerScenarios() {
@@ -48,6 +48,28 @@ export async function scannerScenarios() {
   assert(suggested.incident === 'draft' && !suggested.eligible.length && coversSize(suggested.shoeRuns[0], '22.5'));
   assert((await classify({ ...selectedRun, size: '25.0' }, lookup, undefined, { shoeLookup: masters })).incident === 'size');
   assert((await classify(reading, async () => ({ products: [product], complete: false }))).incident === 'conflict');
+  const batchCandidate = { id: product.id, style: product.estilo, color: product.color, run: product.corrida,
+    shoeRun: { valid: true, inicial: 18, final: 21.5, incremento: .5 } };
+  const batchRow = (id, size, color = reading.color) => ({ id, sequence: Number(id), ordinal: 1, sessionId: 'batch', branch: 'juarez',
+    state: 'review', candidate: product.id, candidates: [batchCandidate], reading: { ...reading, size, color } });
+  const otherRun = { ...batchRow('5', '22.5'), candidates: [{ ...batchCandidate, run: '21.5-24.5',
+    shoeRun: { valid: true, inicial: 21.5, final: 24.5, incremento: .5 } }] };
+  const plannedBatch = matchingValidationBatch([batchRow('1', '21'), batchRow('2', '20.5'), batchRow('3', '21'),
+    batchRow('4', '21', 'BLANCO NEGRO'), otherRun], batchRow('1', '21'));
+  assert(plannedBatch.length === 3 && plannedBatch.map(row => row.reading.size).join(',') === '21,20.5,21');
+  const operator = await setup({ ...scope(), role: 'operator', scoped: true }, { dynamicCatalog: { define() {}, createShoe() {} } });
+  assert(operator.workflow.canDefineShoeRun && !operator.workflow.canDefineRun, 'Operación debe poder capturar corrida de calzado sin editar otras corridas.');
+  operator.workflow.close();
+  let refreshedCatalog = [];
+  const refreshSetup = await setup(scope(), { catalogLookup: async () => ({ products: refreshedCatalog, complete: true }) });
+  const refreshSession = await refreshSetup.workflow.createSession('juarez', location);
+  const refreshAnchor = await refreshSetup.workflow.manual(refreshSession.id, reading);
+  const refreshPeer = await refreshSetup.workflow.manual(refreshSession.id, { ...reading, size: '20.5' });
+  refreshedCatalog = [product];
+  const reviewedAnchor = await refreshSetup.workflow.review(refreshAnchor.id);
+  assert(await refreshSetup.workflow.refreshBatchCandidates(reviewedAnchor.id) === 1);
+  assert((await refreshSetup.workflow.overview()).captures.find(row => row.id === refreshPeer.id).candidate === product.id);
+  refreshSetup.workflow.close();
   assert(localLabels('RI-380 NEGRO\n21.0\nRI-380 NEGRO\n21.0').length === 2);
   const recognizer = recognitionService({ remote: true, isOnline: () => true,
     fetcher: async () => Response.json({ labels: [{ ...reading }], provider: 'fixture', rawText: 'RI-380' }) });
@@ -99,11 +121,11 @@ export async function scannerScenarios() {
   assert(afterLink.captures.length === 2 && afterLink.captures[0].clarification[0] === thirdPhoto.photo.id);
   assert(afterLink.photos.find(item => item.id === thirdPhoto.photo.id).clarificationOf === one.id);
   assert((await flow.review(one.id)).incident === 'duplicate');
-  assert((await flow.review(one.id, { physicalDistinct: true })).state === 'ready');
-  assert((await flow.review(two.id, { physicalDistinct: true })).state === 'ready');
+  const validatedBatch = await flow.validateBatch(one.id);
+  assert(validatedBatch.count === 2 && validatedBatch.sizes[0].quantity === 2);
+  assert((await flow.overview()).captures.every(row => row.state === 'ready' && row.physicalDistinct));
   online = false;
-  await flow.confirm(one.id);
-  await flow.confirm(two.id);
+  assert(await flow.confirmBatch(one.id) === 2);
   assert((await flow.overview()).captures.every(row => row.state === 'pending') && receipts.size === 0);
   await attempt(() => flow.removePhoto(first.id, capturePhoto.photo.id), /confirmación/);
   await flow.sessionAction(first.id, 'paused');

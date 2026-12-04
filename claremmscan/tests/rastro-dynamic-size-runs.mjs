@@ -212,8 +212,11 @@ if (process.env.RASTRO_SUPABASE_STATUS_FILE) {
     { corrida: '44.00-60.00', precio: 1999 });
   const shoe = { style:'HR1732', color:'NEGRO', brand:'DURAMIL', material:'PLASTICO', productType:'calzado', size:'19.0', price:'450.00' };
   const range = { line:'NIÑAS', start:'17.5', end:'21.5', step:'0.5' };
+  const operatorCatalog = scanPresentationCatalog(operator.client, org, () => {});
+  const outsiderCatalog = scanPresentationCatalog(outsider.client, org, () => {});
+  await assert.rejects(outsiderCatalog.createShoe(shoe, branch, range), { code:'42501' });
   await assert.rejects(catalog.createShoe({ ...shoe, size:'22.0' }, branch, range), { code:'22023' });
-  const shoeId = await catalog.createShoe(shoe, branch, range);
+  const shoeId = await operatorCatalog.createShoe(shoe, branch, range);
   assert.equal(await catalog.createShoe(shoe, branch, range), shoeId);
   assert.deepEqual(await valid(admin.from('product_variants').select('size').eq('product_id', shoeId)), []);
   assert.equal(await catalog.createShoe({ ...shoe, size:'19.5' }, branch, range), shoeId);

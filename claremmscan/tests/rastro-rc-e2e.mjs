@@ -118,6 +118,14 @@ async function flow(company,foreign){
   assert.equal((await repo.captureLookup('00')).products.length,0);
   assert.deepEqual(await valid(operator.client.from('products').select('id').eq('organization_id',org)),[]);
   await assert.rejects(rpc(operator,'branch_catalog',{p_org:foreign.org,p_style:'34'}),{code:'42501'});
+  const shoe = { p_org: org,
+    p_value: { style:'CAJA99', color:'NEGRO', brand:'Prueba', material:'SINTETICO', size:'19.5' },
+    p_definition: { line:'NIÑAS', start:'17.5', end:'21.5', step:'0.5' } };
+  await assert.rejects(rpc(operator,'scan_create_shoe',{ ...shoe, p_branch:hidden }),{code:'42501'});
+  await assert.rejects(rpc(viewer,'scan_create_shoe',{ ...shoe, p_branch:main }),{code:'42501'});
+  const shoeId = await rpc(operator,'scan_create_shoe',{ ...shoe, p_branch:main });
+  assert.equal((await repo.captureLookup('CAJA99')).products[0].id, shoeId);
+  assert.deepEqual(await valid(service.from('product_variants').select('id').eq('product_id',shoeId)), []);
   const a=scanCloudSource(operator.client,scoped);
   const b=scanCloudSource(viewer.client,scoped);
   const timestamp=new Date().toISOString();

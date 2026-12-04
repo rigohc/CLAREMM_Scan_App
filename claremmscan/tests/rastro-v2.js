@@ -108,7 +108,7 @@ const server = http.createServer(async (req, res) => {
 function stubSupabase(userId = 'test-user') {
   const now = new Date().toISOString();
   const state = { requests: [], receipts: [], auth: null, role: 'operator', company: 'test-company', name: 'Cuenta de pruebas', style: '000034',
-    catalogReviewReads: 0, catalogReviewRpcMissing: false };
+    catalogReviewReads: 0, catalogReviewRpcMissing: false, shoeIntents: [] };
   window.fixture = state;
   const branches = [{ id: 'j', code: 'JUAREZ', name: 'Juárez fixture' }, { id: 'n', code: 'NUEVO_LEON', name: 'Nuevo León fixture' }];
   if (location.search.includes('reports-pilot=1')) branches.push({ id:'online', code:'CLAREM_SHOP_ONLINE', name:'CLAREM SHOP ONLINE' });
@@ -165,7 +165,7 @@ function stubSupabase(userId = 'test-user') {
           state.presentation = value;
           return { data: 'fixture-ropa' };
         }
-        if (name === 'rastro_scan_create_shoe' && userId === 'draft-operator' && state.role === 'admin') {
+        if (name === 'rastro_scan_create_shoe' && userId === 'draft-operator' && ['admin', 'operator'].includes(state.role)) {
           state.shoeDefinition = definition;
           state.shoe = { id:'fixture-shoe', estilo:value.style, color:value.color, marca:value.brand, acabado:value.material,
             corrida:definition.start + '-' + definition.end, linea:definition.line, product_type:'calzado' };
@@ -191,6 +191,7 @@ function stubSupabase(userId = 'test-user') {
         const receipt = { movement_id: 'm-fixture-scan', event: intent.event, received_at: new Date().toISOString() };
         state.lastIntent = intent;
         state.receipts.push(receipt);
+        if (intent.product === 'fixture-shoe') state.shoeIntents.push(intent);
         const before = levels[0].quantity;
         levels[0].quantity += intent.quantity;
         inventory[0].variants[0].levels[0].quantity += intent.quantity;
@@ -932,7 +933,7 @@ async function run() {
     console.log(JSON.stringify({ scannerClothing: 'talla exacta, corrida elegida y confirmación en piezas desde el navegador' }));
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     const draftsScript = await send('Page.addScriptToEvaluateOnNewDocument', {
-      source: '(' + stubSupabase.toString() + ')("draft-operator"); if (location.search.includes("scan-pilot=1")) window.fixture.role="admin";',
+      source: '(' + stubSupabase.toString() + ')("draft-operator"); if (location.search === "?scan-pilot=1") window.fixture.role="admin";',
     });
     await go('/app/?scan-drafts=1#/escaner');
     await until(() => evaluate("document.querySelector('#scan-new-room')"));
@@ -1092,29 +1093,41 @@ async function run() {
     assert.deepEqual(await evaluate("[window.fixture.lastIntent.size,window.fixture.lastIntent.quantity,window.fixture.lastIntent.product]"),
       ['40.0',1,'fixture-ropa']);
     console.log(JSON.stringify({ scannerRecovery: 'validación junto al campo, misma evidencia, alta de ficha y recibo de una pieza sintética' }));
-    await evaluate("location.hash='#/escaner'");
-    await ready('Escáner');
-    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Captura manual').click()");
-    await evaluate(`{
-      const type = document.getElementById('scan-manual-type');
-      type.value = 'calzado'; type.dispatchEvent(new Event('change'));
-      for (const [id,value] of Object.entries({style:'HR1732', color:'NEGRO', size:'19.0', brand:'DURAMIL', material:'PLASTICO', price:'450'})) {
-        const field=document.getElementById('scan-manual-'+id); field.value=value; field.dispatchEvent(new Event('input'));
-      }
-    }`);
-    await click('.scan-camera form button[type=submit]');
-    await ready('Centro de revisión');
-    await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'HR1732'"));
+    await go('/app/?scan-pilot=1&shoe-operator=1#/escaner');
+    for (const size of ['19', '19.5', '19.0']) {
+      await ready('Escáner');
+      await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Captura manual').click()");
+      await evaluate(`{
+        const type = document.getElementById('scan-manual-type');
+        type.value = 'calzado'; type.dispatchEvent(new Event('change'));
+        for (const [id,value] of Object.entries({style:'HR1732', color:'NEGRO', size:${JSON.stringify(size)}, brand:'DURAMIL', material:'PLASTICO', price:'450'})) {
+          const field=document.getElementById('scan-manual-'+id); field.value=value; field.dispatchEvent(new Event('input'));
+        }
+      }`);
+      await click('.scan-camera form button[type=submit]');
+      await ready('Centro de revisión');
+      await until(() => evaluate(`document.querySelector('#scan-review-size')?.value === ${JSON.stringify(size)}`));
+      if (size !== '19.0') await evaluate("location.hash='#/escaner'");
+    }
+    assert.equal(await evaluate('window.fixture.role'), 'operator');
     await until(() => evaluate("document.querySelector('#scan-candidate:not(:disabled) option[value=\"shoe:fixture-shoe-run\"]')"));
     await evaluate("{const field=document.getElementById('scan-candidate');field.value='shoe-custom';field.dispatchEvent(new Event('change'))}");
     await editRunField('line','NIÑAS');
-    await editRunField('start','17.5');
-    await editRunField('end','21.5');
-    await evaluate("[...document.querySelectorAll('#scan-review-runs button')].find(b=>b.textContent==='Crear ficha y validar').click()");
+    await editRunField('range','17.5-21.5');
+    await evaluate("[...document.querySelectorAll('#scan-review-runs button')].find(b=>b.textContent==='Guardar corrida y validar').click()");
     await click('dialog[open] .button--primary');
-    await until(() => evaluate("window.fixture.shoeDefinition?.end==='21.5' && document.querySelector('#scan-queue-ready')?.textContent.includes('(1)')"));
-    await click('#scan-queue-ready');
-    await until(() => evaluate("document.querySelector('a[href*=\"fixture-shoe/fotos\"]')"));
+    await until(() => evaluate("window.fixture.shoeDefinition?.end==='21.5' && document.querySelector('#scan-review-batch:not(:disabled)')?.textContent.includes('3 cajas')"));
+    assert.equal(await evaluate('window.fixture.shoeIntents.length'), 0);
+    await click('#scan-review-batch');
+    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('talla 19.0 × 2')"));
+    await click('dialog[open] .button--primary');
+    await until(() => evaluate("document.querySelector('#scan-review-primary:not(:disabled)')?.textContent==='Confirmar lote (3 cajas)'"));
+    await click('#scan-review-primary');
+    await click('dialog[open] .button--primary');
+    await until(() => evaluate("document.querySelector('.scan-feedback')?.textContent.includes('3 cajas confirmadas')"));
+    assert.deepEqual(await evaluate('window.fixture.shoeIntents.map(item => [item.size, item.quantity])'), [['19.0',1],['19.5',1],['19.0',1]]);
+    assert.equal(await evaluate('new Set(window.fixture.shoeIntents.map(item => item.event)).size'), 3);
+    console.log(JSON.stringify({ scannerShoeBatch: 'operador, corrida escrita y tres cajas confirmadas en dos tallas' }));
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: draftsScript.identifier });
     console.log(JSON.stringify({ scannerDraft: 'OCR de referencia, propuesta local, recarga offline y cero recibos de stock' }));
     if (cloudFixture) await require('./rastro-scan-cloud-browser.js')({
