@@ -34,7 +34,7 @@ const reviewQueues = { review: 'Por revisar', ready: 'Por confirmar', history: '
 const queueFor = row => row.cloudConflict ? 'review' : row.state === 'ready' ? 'ready' :
   ['pending', 'confirmed', 'rejected'].includes(row.state) ? 'history' : 'review';
 
-export function createScannerView({ workflow, context, isOnline, demoEvidence }) {
+export function createScannerView({ workflow, context, isOnline, demoEvidence, canAttachPhoto }) {
   const element = h('div', { class: 'module-page scan-workspace' });
   const video = h('video', { autoplay: true, playsinline: true, muted: true, 'aria-label': 'Vista en vivo de las etiquetas' });
   video.muted = true;
@@ -113,6 +113,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       const advance = !busy && view?.route.key === 'revision' && !traceKey && selectedCapture &&
         (!selected || queueFor(selected) !== reviewQueue);
       if (advance) choose(reviewRows()[0], false);
+      else if (selected && view?.route.key === 'revision' && runRequest?.signal.aborted) refreshRunCatalog(selected);
       render();
       if (advance) focusReviewDetail();
     } catch (failure) {
@@ -483,6 +484,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   function refreshRunCatalog(row, delay = 0) {
     clearTimeout(runTimer);
     runRequest?.abort();
+    runRequest = null;
     runCatalog = null;
     runError = '';
     if (!row || !workflow.canCapture || row.intent || ['confirmed', 'rejected', 'pending'].includes(row.state) ||
@@ -580,7 +582,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     function change(value, list) {
       edited[key] = value;
       edited.provenance = { ...edited.provenance, [key]: { source: 'manual' } };
-      if (['style', 'color', 'brand'].includes(key) || key === 'size' && !runCatalog) {
+      if (['style', 'color', 'brand'].includes(key) || key === 'size' && (!runCatalog || !isDynamicType(edited.productType))) {
         refreshRunCatalog(row, 170);
       }
       if (['style', 'color', 'brand', 'size'].includes(key)) {
@@ -618,6 +620,51 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     return workflow.review(row.id, pendingReview());
   }
 
+  function createScannedProduct(row, name, shoe) {
+    const barcode = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
+    if (['invalid', 'mismatch'].includes(barcode)) {
+      if (runDraft?.shoe) showRunIssue('', 'Revisa el código de barras antes de crear la ficha.');
+      else { validationIssue = 'Revisa el código de barras antes de crear la ficha.'; render(); }
+      return;
+    }
+    if (!isOnline()) {
+      validationIssue = 'Conéctate para crear la ficha de catálogo.';
+      render();
+      return;
+    }
+    ConfirmDialog({ title: 'Crear ficha y validar',
+      description: [edited.style, edited.color, edited.brand, edited.material, name].join(' · '),
+      confirmLabel: 'Crear ficha y validar', onConfirm: () => action(async () => {
+        validationIssue = '';
+        const updated = await workflow.createPresentation(row.id, edited, edited.expected, shoe);
+        choose(updated);
+        message = updated.state === 'ready' ? 'Ficha creada. Lectura disponible en Por confirmar.' :
+          'Ficha guardada. La lectura sigue por revisar · ' + incidents[updated.incident] + '.';
+      }, '', failure => {
+        if (runDraft?.shoe) runIssue = { message: failure.message };
+        else validationIssue = failure.message;
+      }) });
+  }
+
+  function customShoeRun(row) {
+    const field = (key, label) => Input({ id: 'scan-run-' + key, label, value: runDraft[key], disabled: busy,
+      onInput: value => { runDraft[key] = value; } });
+    return h('div', { class: 'scan-fields' }, field('line', 'Línea de calzado'), field('start', 'Talla inicial'),
+      field('end', 'Talla final'), Select({ id: 'scan-run-step', label: 'Incremento',
+        values: [{ id: '0.5', name: '0.5' }, { id: '1.0', name: '1.0 (según catálogo)' }], current: runDraft.step,
+        disabled: busy, onChange: step => { runDraft.step = step; } }),
+      Button({ label: 'Crear ficha y validar', kind: 'primary', disabled: busy, onClick: () => {
+        const { line, start, end, step } = runDraft;
+        const run = globalThis.ClaremmCorridas.validateCorrida({ linea: line, inicial: start, final: end, incremento: step });
+        if (!run.valid || !coversSize(run, sizeKey(edited.size))) {
+          showRunIssue('', run.errors[0] || 'La corrida debe incluir la talla ' + edited.size + '.');
+          return;
+        }
+        createScannedProduct(row, run.nombre, { line, start, end, step });
+      } }),
+      runIssue && h('p', { class: 'scan-error', role: 'alert' }, runIssue.message));
+  }
+
   function reviewRunFields(row, available) {
     if (runCatalog && row.id === selectedCapture) row = { ...row, candidates: runCatalog.candidates, incident: runCatalog.incident,
       references: runCatalog.references || row.references, shoeRuns: runCatalog.shoeRuns, runChoices: runCatalog.runs || row.runChoices };
@@ -639,6 +686,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const switchType = suggested && { id: 'type:' + suggested, name: 'Usar ' + productTypes[suggested] + ' y elegir corrida' };
     const masterRuns = dynamic || suggested ? [] : (row.shoeRuns || []).filter(run => coversSize(run, size));
     const proposed = masterRuns.find(run => run.id === edited.run);
+    const custom = !dynamic && !suggested && !candidates.length && available && size &&
+      !workflow.draftOnly && workflow.canDefineRun;
     const savedMismatch = row.incident === 'size' && size === sizeKey(row.reading.size) &&
       styleKey(edited.style) === styleKey(row.reading.style) && colorKey(edited.color) === colorKey(row.reading.color);
     const knownRanges = related.filter(choice => choice.shoeRun);
@@ -648,15 +697,22 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       dynamic && dynamicRuns(row, available),
       (!dynamic || candidates.length > 0) && Select({
         id: 'scan-candidate', label: dynamic ? 'Ficha candidata' : 'Corrida',
-        values: [all(candidates.length || masterRuns.length || switchType ? 'Seleccionar una opción' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
+        values: [all(candidates.length || masterRuns.length || switchType || custom ? 'Seleccionar una opción' : size ? 'Sin corrida compatible' : 'Escribe una talla'),
           ...(switchType ? [switchType] : []),
           ...candidates.map(item => ({ id: item.id, name: [item.run, item.color, item.brand, item.material].filter(Boolean).join(' · ') })),
           ...(masterRuns.length ? [{ name: 'Corridas del catálogo para proponer', options: masterRuns.map(run => ({
             id: run.id, name: run.linea + ' · ' + run.nombre,
-          })) }] : [])],
-        current: proposed?.id || (candidates.some(item => item.id === edited.candidate) ? edited.candidate : ''),
-        disabled: !available || busy || (!candidates.length && !masterRuns.length && !switchType),
+          })) }] : []), ...(custom ? [{ id:'shoe-custom', name:'Definir rango de calzado…' }] : [])],
+        current: runDraft?.shoe ? 'shoe-custom' : proposed?.id || (candidates.some(item => item.id === edited.candidate) ? edited.candidate : ''),
+        disabled: !available || busy || (!candidates.length && !masterRuns.length && !switchType && !custom),
         onChange: id => {
+          runIssue = null;
+          if (id === 'shoe-custom' && custom) {
+            runDraft = { shoe: true, line: edited.line || '', start: '', end: '', step:'0.5' };
+            render();
+            return;
+          }
+          runDraft = null;
           if (switchType && id === switchType.id) { editType(row, suggested); return; }
           if (masterRuns.some(run => run.id === id)) {
             edited.run = id;
@@ -684,7 +740,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       }),
       outside && h('p', { class: 'scan-error', role: 'status' }, 'Talla fuera de corrida.',
         ' Corrida de referencia · ', references.join(' / ')),
-      proposed && h('p', { class: 'scan-meta' }, 'La corrida propuesta queda por revisar antes de confirmar existencias.'),
+      runDraft?.shoe && custom && customShoeRun(row),
       runError && available && h('p', { class: 'scan-error', role: 'status' }, runError),
     ];
   }
@@ -801,10 +857,14 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
     const unit = inventoryUnit(edited.productType);
     const symbolWarning = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
     const runToCreate = () => {
-      if (!available || runDraft || workflow.draftOnly || !workflow.canDefineRun || !isDynamicType(edited.productType) ||
+      if (!available || runDraft || workflow.draftOnly || !workflow.canDefineRun ||
         row.candidate || !edited.style || !edited.color || !edited.brand || !edited.material || !edited.run || edited.run.startsWith('draft:')) return null;
       const barcode = edited.barcode === row.reading.barcode ? row.reading.barcodeWarning : barcodeStatus(edited.barcode);
       if (['invalid', 'mismatch'].includes(barcode)) return null;
+      if (!isDynamicType(edited.productType)) {
+        const run = (runCatalog?.shoeRuns || row.shoeRuns || []).find(run => run.id === edited.run && coversSize(run, sizeKey(edited.size)));
+        return run && { nombre: run.nombre, shoe: { id: run.id.slice('shoe:'.length) } };
+      }
       const candidates = runCatalog?.candidates || row.candidates;
       if (candidates.some(item => styleKey(item.style) === styleKey(edited.style) && colorKey(item.color) === colorKey(edited.color) &&
         referenceKey(item.brand) === referenceKey(edited.brand) && referenceKey(item.material) === referenceKey(edited.material) &&
@@ -890,20 +950,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
         }
         const run = runToCreate();
         if (run) {
-          if (!isOnline()) {
-            validationIssue = 'Conéctate para crear la ficha de catálogo.';
-            render();
-            return;
-          }
-          ConfirmDialog({ title: 'Crear ficha y validar',
-            description: [edited.style, edited.color, edited.brand, edited.material, run.nombre].join(' · '),
-            confirmLabel: 'Crear ficha y validar', onConfirm: () => action(async () => {
-              validationIssue = '';
-              const updated = await workflow.createPresentation(row.id, edited, edited.expected);
-              choose(updated);
-              message = updated.state === 'ready' ? 'Ficha creada. Lectura disponible en Por confirmar.' :
-                'Ficha guardada. La lectura sigue por revisar · ' + incidents[updated.incident] + '.';
-            }, '', failure => { validationIssue = failure.message; }) });
+          createScannedProduct(row, run.nombre, run.shoe);
           return;
         }
         void action(async () => {
@@ -941,6 +988,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
       h('div', { class: 'scan-actions scan-review-controls' },
         available && h('button', { id: 'scan-review-primary', class: 'button button--primary', type: 'submit',
           disabled: busy || Boolean(runDraft) }, primaryLabel()),
+        canAttachPhoto && (row.candidate || row.intent?.product) && Button({ label:'Foto de producto', icon:'camera',
+          href: productHref(row.candidate || row.intent.product) + '/fotos' }),
         (available || candidate) && h('details', { class: 'scan-review-more' },
           h('summary', { id: 'scan-review-more-toggle' }, 'Más acciones', Icon('chevron', 14)),
           h('div', { class: 'scan-review-options' },
@@ -1049,12 +1098,18 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence })
   void loadScanReferences().then(() => { if (view && !closed) render(); }).catch(() => {});
   return {
     mount(next) {
+      const enteringReview = next.route.key === 'revision' && view?.route.key !== 'revision';
       if (next.route.sessionId && next.route.sessionId !== view?.route.sessionId) {
         selectedSession = next.route.sessionId;
         selectedPhoto = null;
         photoLimit = 24;
       }
-      view = next; void followTrace(next); render(); return element;
+      view = next;
+      if (enteringReview && runRequest?.signal.aborted) {
+        const row = model.captures.find(item => item.id === selectedCapture);
+        if (row) refreshRunCatalog(row);
+      }
+      void followTrace(next); render(); return element;
     },
     refresh,
     async reconnect() {

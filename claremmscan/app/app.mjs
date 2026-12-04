@@ -53,8 +53,8 @@ function currentRoute() {
   const revision = fragment.match(/^#\/revision\/(?:(movimiento)\/)?([a-z0-9-]{1,80})$/i);
   if (revision) return { ...routes.find(route => route.key === 'revision'),
     ...(revision[1] ? { movementId: revision[2] } : { captureId: revision[2] }) };
-  const match = fragment.match(/^#\/inventario\/([A-Za-z0-9-]{1,80})$/);
-  if (match) return { ...routes.find(route => route.key === 'inventario'), productId: match[1] };
+  const match = fragment.match(/^#\/inventario\/([A-Za-z0-9-]{1,80})(\/fotos)?$/);
+  if (match) return { ...routes.find(route => route.key === 'inventario'), productId: match[1], productTab: match[2] ? 'photos' : 'stock' };
   return routes.find(route => '#/' + route.key === fragment) || routes[0];
 }
 normalizeRoute();
@@ -150,8 +150,9 @@ function repositoryFor(view) {
     const traceSource = scanCloud && client && view.context.canOperate && !view.context.offline && !view.demo
       ? scanCloudSource(client, view.context) : null;
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
-      writer: !view.demo && !view.context.offline && catalogWrites &&
-        !view.context.scoped && (!view.context.managed || ['admin','editor'].includes(view.context.role)) ? rpcCatalogWriter(client) : null,
+      writer: !view.demo && !view.context.offline && !view.context.scoped &&
+        (catalogWrites || scanWrites && !view.context.managed) && ['admin','editor'].includes(view.context.role)
+        ? rpcCatalogWriter(client, { photoOnly: !catalogWrites }) : null,
       onChange: () => {
         catalogChannel?.postMessage({ organization: view.context.organization.id });
         invalidateDashboard();
@@ -190,7 +191,8 @@ function startScanner(view) {
         onReceipt: invalidateStock,
       });
       cloud?.start();
-      scanView = createScannerView({workflow,context,isOnline,demoEvidence:sample?.demoEvidence});
+      scanView = createScannerView({workflow,context,isOnline,demoEvidence:sample?.demoEvidence,
+        canAttachPhoto: repository.photoEditable });
       void scanView.refresh();
       void scanView.reconnect();
     }).catch(error => { if (context === state.get().context) scanError = error.message; }).finally(() => {
@@ -497,7 +499,7 @@ function changeRoute() {
   normalizeRoute();
   const route = currentRoute();
   const previous = state.get().route;
-  if (route.key === previous.key && route.productId === previous.productId &&
+  if (route.key === previous.key && route.productId === previous.productId && route.productTab === previous.productTab &&
     route.captureId === previous.captureId && route.movementId === previous.movementId && route.sessionId === previous.sessionId &&
     route.operationPage === previous.operationPage && route.batchId === previous.batchId && route.report === previous.report) return;
   if (route.key !== 'inventario') inventoryView?.leave();

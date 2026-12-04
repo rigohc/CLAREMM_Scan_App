@@ -33,7 +33,7 @@ const crc32 = bytes => {
   return (value ^ 0xffffffff) >>> 0;
 };
 
-function zip(files) {
+export function zipFiles(files, type = 'application/zip') {
   const data = [];
   const directory = [];
   let offset = 0;
@@ -45,7 +45,7 @@ function zip(files) {
   };
   for (const [filename, content] of Object.entries(files)) {
     const path = encoder.encode(filename);
-    const bytes = encoder.encode(content);
+    const bytes = content instanceof Uint8Array ? content : encoder.encode(content);
     const crc = crc32(bytes);
     data.push(set(header(30), [[0, 32, 0x04034b50], [4, 16, 20], [12, 16, 33], [14, 32, crc],
       [18, 32, bytes.length], [22, 32, bytes.length], [26, 16, path.length]]), path, bytes);
@@ -56,7 +56,7 @@ function zip(files) {
   }
   const count = Object.keys(files).length;
   const end = set(header(22), [[0, 32, 0x06054b50], [8, 16, count], [10, 16, count], [12, 32, directorySize], [16, 32, offset]]);
-  return new Blob([...data, ...directory, end], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  return new Blob([...data, ...directory, end], { type });
 }
 
 const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -84,7 +84,7 @@ export function labelsXlsx(items) {
       '<cols><col min="1" max="3" width="38" customWidth="1"/><col min="4" max="16" width="20" customWidth="1"/>' +
       '<col min="17" max="18" width="45" customWidth="1"/></cols><sheetData>' + cells + '</sheetData>' +
       '<autoFilter ref="A1:R' + rows.length + '"/></worksheet>',
-  });
+  }, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 }
 
 export function buildLabelFile(kind, items, template, signal) {

@@ -450,7 +450,7 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
       return workflow.review(id, { ...patch, candidate: '', reading: { ...reading, run: master.id,
         provenance: { ...reading.provenance, run: { source: 'catalog' } } } });
     },
-    async createPresentation(id, values, expected) {
+    async createPresentation(id, values, expected, shoe) {
       allowed();
       if (draftOnly || !workflow.canDefineRun) throw Error('La cuenta no puede dar de alta presentaciones en este entorno.');
       const row = await store.read(['captures'], tx => editable(tx, id));
@@ -459,8 +459,9 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
       }
       branchAllowed(row.branch);
       const reading = reviewedReading(row.reading, values);
-      await dynamicCatalog.create(reading, row.branch, signal);
-      return workflow.review(id, { reading: values, expected, escalated: false });
+      const candidate = shoe ? await dynamicCatalog.createShoe(reading, row.branch, shoe, signal)
+        : await dynamicCatalog.create(reading, row.branch, signal);
+      return workflow.review(id, { reading: shoe ? { ...values, run: '' } : values, candidate, expected, escalated: false });
     },
     async applyDefaults(id, defaults) {
       allowed();

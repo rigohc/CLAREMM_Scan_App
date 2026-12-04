@@ -5,7 +5,9 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import './rastro-identities.mjs';
 import { buildSizeMatrix, productPresentation } from '../app/inventory-domain.mjs';
-import { scanPresentationCatalog, supabaseInventorySource } from '../app/inventory-repository.mjs';
+import { catalogIntent, rpcCatalogWriter, scanPresentationCatalog, supabaseInventorySource } from '../app/inventory-repository.mjs';
+import { operationsService } from '../app/operations-service.mjs';
+import { dayKey } from '../app/data.mjs';
 import { flattenLabels, templates } from '../app/labels-domain.mjs';
 import { stockRows } from '../app/operations-domain.mjs';
 import { interpretedLabel, localLabels } from '../app/recognition.mjs';
@@ -208,5 +210,26 @@ if (process.env.RASTRO_SUPABASE_STATUS_FILE) {
   assert.deepEqual(await valid(admin.from('product_variants').select('size').eq('product_id', libetyId)), [{ size: '40.0' }]);
   assert.deepEqual(await valid(admin.from('products').select('corrida,precio').eq('id', historical.id).single()),
     { corrida: '44.00-60.00', precio: 1999 });
+  const shoe = { style:'HR1732', color:'NEGRO', brand:'DURAMIL', material:'PLASTICO', productType:'calzado', size:'19.0', price:'450.00' };
+  const range = { line:'NIÑAS', start:'17.5', end:'21.5', step:'0.5' };
+  await assert.rejects(catalog.createShoe({ ...shoe, size:'22.0' }, branch, range), { code:'22023' });
+  const shoeId = await catalog.createShoe(shoe, branch, range);
+  assert.equal(await catalog.createShoe(shoe, branch, range), shoeId);
+  assert.deepEqual(await valid(admin.from('product_variants').select('size').eq('product_id', shoeId)), []);
+  assert.equal(await catalog.createShoe({ ...shoe, size:'19.5' }, branch, range), shoeId);
+  for (const [size, accumulated] of [['19.0',1],['19.5',1],['19.0',2]]) {
+    const reading = await capture({ ...shoe, size }, shoeId);
+    const result = await cloud.commit(reading.id, reading.version, request());
+    assert.equal(result.receipt.new_quantity, accumulated);
+  }
+  const png = new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQI12P4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==','base64')], {type:'image/png'});
+  const fullScope = { ...scope, user:editor };
+  const clothing = await supabaseInventorySource(editor.client, fullScope).detail(libetyId, request());
+  const image = { ...catalogIntent({ kind:'image', productId:libetyId, value:png, reason:'Fotografía de prueba' }, clothing), eventId:randomUUID() };
+  assert.equal((await rpcCatalogWriter(editor.client, { photoOnly:true }).commit(image, fullScope)).event,'ImageAttached');
+  const daily = operationsService(editor.client, fullScope, { readOnly:true });
+  const dailyRows = await daily.dailyStock(branch, dayKey(new Date()), request());
+  assert.equal(dailyRows.filter(row => row.product === shoeId && row.size === '19.0').reduce((sum, row) => sum + row.pairs,0),2);
+  assert.ok((await daily.dailyPhotos(dayKey(new Date()), request()))['LIBETY-GRIS.png'] instanceof Uint8Array);
   console.log('Hotfix · Supabase local: permisos, deduplicación, recibos cloud, tallas exactas, stock por sucursal, exportación y exclusión SAZ.');
 }

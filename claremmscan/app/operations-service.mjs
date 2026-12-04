@@ -1,4 +1,5 @@
 import { PAGE_SIZE } from './operations-domain.mjs';
+import { dynamicSizeKey } from './size-runs.mjs';
 import { awaitJob, jobService } from './tenant-service.mjs';
 
 export function operationsService(client, context, { storage = globalThis.localStorage, onChange = () => {}, isOnline = () => true,
@@ -74,6 +75,20 @@ export function operationsService(client, context, { storage = globalThis.localS
   }
 
   const pageArgs = (cursor, limit) => ({ p_before: cursor?.at ?? null, p_id: cursor?.id ?? null, p_limit: limit });
+  async function readPages(build, signal) {
+    const records = [];
+    for (let offset = 0; ; offset += 400) {
+      const { data, error } = await build().range(offset, offset + 399).abortSignal(signal);
+      if (error) throw Error(error.message);
+      records.push(...data);
+      if (data.length < 400) return records;
+    }
+  }
+  function dayFilter(date) {
+    const start = date + 'T00:00:00-06:00';
+    const end = new Date(Math.min(Date.now(), Date.parse(start) + 86_400_000)).toISOString();
+    return query => query.eq('organization_id', org).gte('created_at', start).lt('created_at', end);
+  }
   return {
     pending, recover,
     async prepare(branch, meta, rows, signal) {
@@ -107,14 +122,42 @@ export function operationsService(client, context, { storage = globalThis.localS
     stock: (branch, cursor, signal, limit = PAGE_SIZE, pendingOnly = false) => call('stock', scope(branch, false),
       { p_after: cursor?.product ?? null, p_size: cursor?.size ?? null, p_limit: limit, p_pending: pendingOnly }, signal),
     ...(!context.scoped && !context.managed && {
-      async stockRecords(ids, signal) {
+      async dailyStock(branch, date, signal) {
+        const selected = scope(branch, false);
+        const filter = dayFilter(date);
+        const movements = await readPages(() => filter(client.from('inventory_movements_relational')
+          .select('quantity,product_variants!inner(product_id,size,products!inner(product_type))'))
+          .eq('branch_id', selected).eq('reason', 'Captura scanner · Rastro').gt('quantity', 0).order('created_at').order('id'), signal);
+        return movements.map(({ quantity, product_variants: variant }) => ({
+          product: variant.product_id, size: dynamicSizeKey(variant.size), pairs: quantity,
+          unit: variant.products.product_type === 'calzado' ? 'par' : 'pieza',
+        }));
+      },
+      async dailyPhotos(date, signal) {
+        const filter = dayFilter(date);
+        const events = await readPages(() => filter(client.from('rastro_catalog_events').select('request'))
+          .eq('event_type','ImageAttached').order('created_at', { ascending:false }).order('event_id'), signal);
+        const files = Object.create(null);
+        for (const { request } of events) {
+          const path = request.value;
+          const name = typeof path === 'string' && path.startsWith(org + '/products/') && path.split('/').at(-1);
+          if (!name || !/^[A-Z0-9-]+\.png$/.test(name) || files[name]) continue;
+          signal.throwIfAborted();
+          const { data, error } = await client.storage.from('product-images').download(path);
+          if (error || !data) throw Error('No se pudo descargar ' + name + '.');
+          files[name] = new Uint8Array(await data.arrayBuffer());
+        }
+        return files;
+      },
+      async stockRecords(ids, signal, { includeInactive = false } = {}) {
         const keys = [...new Set(ids)];
         const pages = [];
         for (let offset = 0; offset < keys.length; offset += 80) {
           signal.throwIfAborted();
-          const { data, error } = await client.from('products')
+          const query = client.from('products')
             .select('id,estilo,color,precio,marca,proveedor,temporada,sublinea,departamento,clasificacion,linea,corrida,acabado,suela,plantilla,tacon,forro,catalogo,status,observaciones,costo')
-            .eq('organization_id', org).eq('activo', true).in('id', keys.slice(offset, offset + 80)).abortSignal(signal);
+            .eq('organization_id', org).in('id', keys.slice(offset, offset + 80));
+          const { data, error } = await (includeInactive ? query : query.eq('activo', true)).abortSignal(signal);
           if (error) throw Error(error.message);
           pages.push(...data);
         }

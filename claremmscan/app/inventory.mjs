@@ -27,6 +27,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   let quickDialog;
   let network;
   let detailId;
+  let detailTab;
   let detailView;
   let initialized = false;
   let waiting = false;
@@ -276,12 +277,14 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     }
     const next = view.route.productId;
     if (next) {
-      if (next !== detailId || !detailView) {
+      if (next !== detailId || !detailView || detailTab !== view.route.productTab) {
         closeQuick();
         productRequest?.abort();
         productRequest = new AbortController();
         detailId = next;
+        detailTab = view.route.productTab;
         detailView = ProductDetail({ id: next, repository, context, branch, signal: productRequest.signal, isOnline,
+          initialTab: detailTab,
           notifyChange: () => { initialized = false; } });
       } else if (branchChanged) detailView.setBranch(branch);
       return detailView;

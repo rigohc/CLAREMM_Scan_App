@@ -82,6 +82,10 @@ async function request(builder, signal) {
 }
 
 export function scanPresentationCatalog(client, organization, invalidate) {
+  const valueFor = reading => ({
+    style: reading.style, color: reading.color, brand: reading.brand, material: reading.material, run: reading.run,
+    type: reading.productType, size: reading.size, price: reading.price || null, barcode: reading.barcode || '',
+  });
   async function call(name, args, signal) {
     const query = client.rpc(name, { p_org: organization, ...args });
     const { data, error } = await (signal ? query.abortSignal(signal) : query);
@@ -101,10 +105,12 @@ export function scanPresentationCatalog(client, organization, invalidate) {
     define: (reading, branch, run, signal) => call('rastro_scan_define_run', { p_branch: branch,
       p_type: reading.productType, p_brand: reading.brand || '', p_name: run.name, p_system: run.system, p_sizes: run.sizes }, signal),
     async create(reading, branch, signal) {
-      const id = await call('rastro_scan_create_presentation', { p_branch: branch, p_value: {
-        style: reading.style, color: reading.color, brand: reading.brand, material: reading.material, run: reading.run,
-        type: reading.productType, size: reading.size, price: reading.price || null, barcode: reading.barcode || '',
-      } }, signal);
+      const id = await call('rastro_scan_create_presentation', { p_branch: branch, p_value: valueFor(reading) }, signal);
+      invalidate();
+      return id;
+    },
+    async createShoe(reading, branch, definition, signal) {
+      const id = await call('rastro_scan_create_shoe', { p_branch: branch, p_value: valueFor(reading), p_definition: definition }, signal);
       invalidate();
       return id;
     },
@@ -266,11 +272,11 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         complete: rows.length <= MAX_RESULTS && links.length <= MAX_RESULTS };
     },
 
-    shoeRuns(lines, signal) {
+    shoeRuns(lines, signal, size) {
       if (context.scoped) return Promise.resolve([]);
-      return request(client.from('corridas').select('id,linea,talla_inicial,talla_final,incremento')
-        .eq('organization_id', organization).eq('activa', true).in('linea', lines)
-        .order('talla_inicial').limit(80), signal);
+      const query = client.from('corridas').select('id,linea,talla_inicial,talla_final,incremento')
+        .eq('organization_id', organization).eq('activa', true).lte('talla_inicial', size).gte('talla_final', size);
+      return request((lines.length ? query.in('linea', lines) : query).order('linea').order('talla_inicial').limit(80), signal);
     },
 
     async detail(id, signal, cursor = null) {
@@ -323,9 +329,11 @@ function inventoryError(code, message) {
   return Object.assign(Error(message), { code });
 }
 
-export function rpcCatalogWriter(client) {
+export function rpcCatalogWriter(client, { photoOnly = false } = {}) {
   return {
+    photoOnly,
     async commit(intent, context, guard = () => {}) {
+      if (photoOnly && intent.kind !== 'image') throw inventoryError('permission', 'Esta sesión solo puede adjuntar fotos de producto.');
       const { imageName, records, ...command } = intent;
       const organization = context.organization.id;
       if (command.kind === 'image') {
@@ -391,7 +399,8 @@ export function catalogIntent(command, detail) {
     if (!(input instanceof Blob) || input.type !== 'image/png' || input.size < 8 || input.size > 102400) {
       throw inventoryError('validation', 'La fotografía debe ser PNG de hasta 100 KB.');
     }
-    rows = detail.products.filter(row => lookup(row) === lookup(product));
+    rows = isDynamicType(productCategory(product)) ? [product] :
+      detail.products.filter(row => !isDynamicType(productCategory(row)) && lookup(row) === lookup(product));
     overwrite = rows.some(row => row.imagen);
     event = 'ImageAttached';
     const part = value => search().normalize(value).replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -432,7 +441,9 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   const retention = 30_000;
   let closed = false;
   const online = () => context.demo || isOnline();
-  const editable = Boolean(writer && context.canOperate);
+  const photoEditable = Boolean(writer && context.canOperate);
+  const editable = photoEditable && !writer.photoOnly;
+  const mayEdit = kind => kind === 'image' ? photoEditable : editable;
   const revision = () => { if (closed) throw inventoryError('session', 'La sesión de inventario terminó.'); };
 
   function invalidate(clear = false) {
@@ -498,7 +509,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     get(JSON.stringify(['detail', id, cursor]), abort => source.detail(id, abort, cursor), signal);
 
   return {
-    editable,
+    editable, photoEditable,
     hasTrace: Boolean(traceSource),
     trace(ids, branch, signal) {
       if (!traceSource) return Promise.resolve([]);
@@ -549,15 +560,15 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
       const keys = [...new Set([...identitySpellings(value), style])];
       return get(JSON.stringify(['scan', style]), abort => source.captureLookup(style, keys, abort), signal);
     },
-    shoeRuns(lines, signal) {
+    shoeRuns(lines, signal, size) {
       if (!source.shoeRuns) return Promise.resolve([]);
       const keys = [...lines].sort();
-      return get(JSON.stringify(['shoeRuns', keys]), abort => source.shoeRuns(keys, abort), signal);
+      return get(JSON.stringify(['shoeRuns', keys, size]), abort => source.shoeRuns(keys, abort, size), signal);
     },
     detail: detailPage,
-    async editScope(detail, signal) {
+    async editScope(detail, signal, kind) {
       revision();
-      if (!editable) throw inventoryError('permission', 'La sesión solo puede consultar el catálogo.');
+      if (!mayEdit(kind)) throw inventoryError('permission', 'La sesión solo puede consultar el catálogo.');
       if (detail.complete !== false) return detail;
       const first = await detailPage(detail.id, signal);
       if (!first) throw inventoryError('not_found', 'La ficha dejó de estar disponible.');
@@ -591,12 +602,12 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     },
     preview(command, detail) {
       revision();
-      if (!editable) throw inventoryError('permission', 'La sesión solo puede consultar el catálogo.');
+      if (!mayEdit(command.kind)) throw inventoryError('permission', 'La sesión solo puede consultar el catálogo.');
       return { ...catalogIntent(command, detail), eventId: crypto.randomUUID() };
     },
     commit(intent, confirmed) {
       revision();
-      if (!editable || !online()) return Promise.reject(inventoryError('permission', 'La edición requiere permisos y conexión.'));
+      if (!mayEdit(intent.kind) || !online()) return Promise.reject(inventoryError('permission', 'La edición requiere permisos y conexión.'));
       if (!confirmed) return Promise.reject(inventoryError('confirmation', 'Confirma el alcance antes de guardar.'));
       if (writes.has(intent.eventId)) return writes.get(intent.eventId);
       const promise = Promise.resolve().then(() => {

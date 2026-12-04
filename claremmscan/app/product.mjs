@@ -154,15 +154,18 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved,
     ? Object.entries(EDIT_FIELDS).map(([field, label]) => Input({ id: 'edit-' + field, label, value: blank[field],
       onInput: next => { value = { ...value, [field]: next }; pending = null; } }))
     : kind === 'image'
-      ? h('label', { class: 'product-file' }, 'Selecciona una fotografía PNG',
-        h('input', { type: 'file', accept: 'image/png', onchange: event => { value = event.target.files[0]; pending = null; } }))
+      ? h('label', { class: 'product-file' }, 'Toma o selecciona una foto de producto',
+        h('input', { type: 'file', accept: 'image/*', onchange: event => { value = event.target.files[0]; pending = null; } }))
       : Input({ id: 'edit-value', label: kind === 'price' ? 'Precio · '+(currency || 'MXN') : 'Nuevo estilo', value,
         onInput: next => { value = next; pending = null; } });
-  const review = Button({ label: 'Revisar alcance', kind: 'primary', onClick: () => {
+  const review = Button({ label: 'Revisar alcance', kind: 'primary', onClick: async () => {
     try {
       message.textContent = '';
       const draft = kind === 'fields' ? Object.fromEntries(Object.entries(value).filter(([key, item]) => item !== blank[key])) : value;
-      if (!pending) pending = repository.preview({ kind, value: draft, reason, productId: product.id }, detail);
+      if (!pending) {
+        review.disabled = true;
+        pending = repository.preview({ kind, value: kind === 'image' ? await productPng(draft) : draft, reason, productId: product.id }, detail);
+      }
       const intent = pending;
       ConfirmDialog({ title: 'Confirmar cambio',
         description: editScopes[intent.kind] + ' · ' + intent.records.length +
@@ -182,6 +185,7 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved,
           } finally { review.disabled = false; }
         } });
     } catch (error) { message.textContent = error.message; }
+    finally { review.disabled = false; }
   } });
   const labels = { fields: 'Editar información', price: 'Actualizar precio', style: 'Corregir código de estilo', image: 'Actualizar fotografía' };
   const dialog = Drawer({ title: labels[kind],
@@ -190,6 +194,27 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved,
     actions: [review] });
   dialog.classList.add('product-editor');
   return dialog;
+}
+
+async function productPng(file) {
+  if (!(file instanceof Blob) || !file.size || file.size > 30_000_000) throw Error('Selecciona una foto de hasta 30 MB.');
+  if (file.type === 'image/png' && file.size < 100_000) return file;
+  const image = await createImageBitmap(file, { imageOrientation:'from-image' }).catch(() => {
+    throw Error('No se pudo abrir la foto. Prueba con un archivo JPEG o PNG.');
+  });
+  try {
+    const canvas = document.createElement('canvas');
+    const longest = Math.max(image.width, image.height);
+    for (let limit = 1024; limit >= 96; limit = Math.floor(limit * 0.8)) {
+      const scale = Math.min(1, limit / longest);
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (png?.type === 'image/png' && png.size < 100_000) return png;
+    }
+    throw Error('No se pudo comprimir la foto por debajo de 100 KB.');
+  } finally { image.close(); }
 }
 
 export function ProductImageManager({ presentation, repository, signal, edit }) {
@@ -201,7 +226,8 @@ export function ProductImageManager({ presentation, repository, signal, edit }) 
     ProductPhoto({ product: presentation.product, path: image.path, repository, signal, className: 'product-photo--large' }),
     image.conflict && StatusBadge({ label: 'El color tiene más de una imagen en el catálogo', tone: 'warning' }),
     !image.path && h('p', { class: 'product-help' }, 'Este color aún no tiene fotografía.'),
-    h('p', { class: 'product-help' }, 'La misma foto aplica a las corridas del estilo y color seleccionados.'));
+    h('p', { class: 'product-help' }, isDynamicType(productCategory(presentation.product))
+      ? 'La foto se asocia a esta presentación.' : 'La misma foto aplica a las corridas del estilo y color seleccionados.'));
 }
 
 export function ProductHistory({ repository, presentation, branches, selectedBranch, signal }) {
@@ -267,14 +293,14 @@ function variantList(detail) {
     ] }));
 }
 
-export function ProductDetail({ id, repository, context, branch, quick = false, signal, isOnline, notifyChange }) {
+export function ProductDetail({ id, repository, context, branch, quick = false, signal, isOnline, notifyChange, initialTab = 'stock' }) {
   const root = h('article', { class: 'product-detail' + (quick ? ' product-detail--quick' : '') });
   const unique = quick ? 'quick-product-content' : 'product-content';
   let detail;
   let selectedColor = '';
   let selectedRun = '';
   let selectedBranch = branch;
-  let tab = 'stock';
+  let tab = initialTab;
   let paintRequest;
   let readRequest;
   let page = 0;
@@ -296,7 +322,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     const canEdit = repository.editable && isOnline() && !dynamic;
     const edit = kind => async () => {
       try {
-        const editableDetail = kind === 'fields' ? detail : await repository.editScope(detail, paintSignal);
+        const editableDetail = kind === 'fields' ? detail : await repository.editScope(detail, paintSignal, kind);
         if (paintSignal.aborted) return;
         ProductEditor({ kind, presentation, repository, detail: editableDetail, currency:context.organization?.currency, onSaved: () => {
           notifyChange?.();
@@ -315,7 +341,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
           ['Código de barras', product.codigo_barras], ['Plantilla', product.plantilla], ['Forro', product.forro],
           ['Suela', product.suela], ['Tacón', product.tacon], ['Catálogo', product.catalogo]])),
       variants: () => variantList(detail),
-      photos: () => ProductImageManager({ presentation, repository, signal: paintSignal, edit: canEdit ? edit('image') : null }),
+      photos: () => ProductImageManager({ presentation, repository, signal: paintSignal, edit: repository.photoEditable && isOnline() ? edit('image') : null }),
       trace: () => ProductTrace({ repository, presentation, branch: selectedBranch, signal: paintSignal }),
       history: () => ProductHistory({ repository, presentation, branches: context.branches,
         selectedBranch, signal: paintSignal }),

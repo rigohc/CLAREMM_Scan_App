@@ -6,6 +6,8 @@ import { batchRows, columnNames, movementFilters, movementRows, operationNames, 
 import { collectPages } from './operations-service.mjs';
 import { downloadReport, operationsFiles } from './operations-files.mjs';
 import { integrationService } from './integration-service.mjs';
+import { dayKey } from './data.mjs';
+import { zipFiles } from './labels-export.mjs';
 
 const date = value => value ? new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '—';
 const options = entries => entries.map(([id, name]) => ({ id, name }));
@@ -421,6 +423,25 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
     });
   }
 
+  function downloadToday(photos = false) {
+    void run(async sig => {
+      const date = dayKey(new Date());
+      if (photos) {
+        const images = await service.dailyPhotos(date, sig);
+        sig.throwIfAborted();
+        if (!Object.keys(images).length) { notice = 'Hoy aún no hay fotos de producto guardadas.'; return; }
+        downloadReport(zipFiles(images), 'Fotos_Producto_' + date + '.zip');
+        return;
+      }
+      const rows = await service.dailyStock(branch, date, sig);
+      if (!rows.length) { notice = 'Hoy aún no hay capturas confirmadas en esta sucursal.'; return; }
+      const records = await service.stockRecords(rows.map(row => row.product), sig, { includeInactive: true });
+      const file = await files.run('structuredStock', { rows, records });
+      sig.throwIfAborted();
+      downloadReport(file, 'Capturas_' + activeBranch().code + '_' + date + '.xlsx');
+    });
+  }
+
   function reports() {
     const registered = report === 'registry';
     const pending = report === 'pending';
@@ -435,6 +456,10 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
         h('div', { class: 'operations-actions' },
           report === 'stock' && service.stockRecords && Button({ label: 'Descargar Excel estructurado', kind: 'primary',
             disabled: busy || !activeBranch() || !view.online, onClick: () => downloadStock('structured') }),
+          report === 'stock' && service.dailyStock && Button({ label: 'Exportar capturas de hoy', icon: 'download',
+            disabled: busy || !activeBranch() || !view.online, onClick: () => downloadToday() }),
+          report === 'stock' && service.dailyPhotos && Button({ label: 'Exportar fotos de producto de hoy', icon: 'download',
+            disabled: busy || !view.online, onClick: () => downloadToday(true) }),
           Button({ label: 'Descargar CSV', disabled: busy || !entries.length || !view.online, onClick: () => downloadStock() }),
           !reportsOnly && !context.demo && report === 'pending' && activeBranch()?.code === 'JUAREZ' && Button({
             label: 'Excel de fichas SAZ', disabled: busy || !entries.length, onClick: () => downloadStock('saz'),

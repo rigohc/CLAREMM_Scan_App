@@ -103,8 +103,8 @@ export async function classify(reading, lookup, signal, { dynamicLookup, shoeLoo
   const catalogLines = colors.filter(row => !catalogProductType(row)).map(row => row.linea).filter(Boolean);
   const lines = [...new Set((catalogLines.length ? catalogLines : [reading.line]).map(core.normalizeLine).filter(Boolean))];
   const proposing = reading.run?.startsWith('shoe:');
-  const masters = shoeLookup && lines.length && (!eligible.length || proposing) ? await shoeLookup(lines, signal) : [];
-  const proposals = [...new Map([...(result.runs || []), ...masters].filter(run => run.id && lines.includes(core.normalizeLine(run.linea)))
+  const masters = shoeLookup && (!eligible.length || proposing) ? await shoeLookup(lines, signal, key.size) : [];
+  const proposals = [...new Map([...(result.runs || []), ...masters].filter(run => run.id && (!lines.length || lines.includes(core.normalizeLine(run.linea))))
     .map(run => [run.id, { ...core.validateCorrida(run), id: 'shoe:' + run.id }])).values()];
   if (proposing) {
     const proposal = proposals.find(run => run.id === reading.run);

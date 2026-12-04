@@ -137,7 +137,7 @@ function stubSupabase(userId = 'test-user') {
       onAuthStateChange: listener => { state.auth = listener; },
     },
     rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName, p_system: system,
-      p_branch: branch, p_value: value }, options) {
+      p_branch: branch, p_value: value, p_definition: definition }, options) {
       if (name === 'rastro_catalog_review_rows') {
         const query = {
           order() { return query; }, range() { return query; }, abortSignal() { return query; },
@@ -164,6 +164,12 @@ function stubSupabase(userId = 'test-user') {
         if (name === 'rastro_scan_create_presentation' && userId === 'draft-operator' && state.role === 'admin') {
           state.presentation = value;
           return { data: 'fixture-ropa' };
+        }
+        if (name === 'rastro_scan_create_shoe' && userId === 'draft-operator' && state.role === 'admin') {
+          state.shoeDefinition = definition;
+          state.shoe = { id:'fixture-shoe', estilo:value.style, color:value.color, marca:value.brand, acabado:value.material,
+            corrida:definition.start + '-' + definition.end, linea:definition.line, product_type:'calzado' };
+          return { data:state.shoe.id };
         }
         if (name === 'rastro_scan_presentations') {
           if (userId === 'draft-operator') return { data: {
@@ -203,7 +209,7 @@ function stubSupabase(userId = 'test-user') {
       let styles;
       const query = {
         select(value, options) { selected = value; head = options?.head; return query; },
-        eq() { return query; }, neq() { return query; }, gt() { return query; }, like() { return query; }, ilike() { return query; },
+        eq() { return query; }, neq() { return query; }, gt() { return query; }, lte() { return query; }, like() { return query; }, ilike() { return query; },
         gte(field, value) { if (field === 'id') lower = value; return query; },
         lt(field, value) { if (field === 'id') upper = value; return query; },
         or() { return query; }, contains() { return query; },
@@ -215,14 +221,17 @@ function stubSupabase(userId = 'test-user') {
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
             branches, products: selected.startsWith('id,estilo,color') ? (userId === 'draft-operator'
-              ? [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', linea:'ROPA CABALLERO DE LA 44 A LA 60', corrida:'44.00-60.00' }]
+              ? styles?.includes('HR1732') && state.shoe ? [state.shoe] :
+                [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', linea:'ROPA CABALLERO DE LA 44 A LA 60', corrida:'44.00-60.00' }]
               : styles?.includes('VI3217') ? [{ id: 'fixture-vi3217', estilo: 'VI3217', color: 'CAMEL', corrida: '25.00-31.00',
                 variants: [], registry: [{ reported: [{ quantity: 2 }] }] }] : inventory.map(row => ({ ...row, estilo: state.style })))
               : review.filter(row => (!lower || row.id >= lower) && (!upper || row.id < upper)),
             saz_registration_batches: state.sazCut ? [{ source_file: 'Stock.xlsx', registered_on: '2026-12-02' }] : [],
             saz_registered_stock: [{ quantity: 9, size: '21.0', branch_id: 'j', registry_id: 'registration-1',
               saz_product_registry: { estilo: '000034', color: 'NEGRO', products: { marca: 'Marca de prueba' } } }],
-            corridas: [],
+            corridas: userId === 'draft-operator' ? [
+              { id:'fixture-shoe-run', linea:'NIÑAS', talla_inicial:17.5, talla_final:21, incremento:0.5 },
+            ] : [],
             estilo_corridas: [{ corridas: { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
             inventory_levels: levels, inventory_movements_relational: movements,
           }[table];
@@ -900,14 +909,13 @@ async function run() {
     await ready('Centro de revisión');
     await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'LIBETY'"));
     await click('.scan-detail form button[type=submit]');
-    await until(() => evaluate("document.querySelector('#scan-review-run optgroup[label=\"Corridas registradas\"] option[value=run-eu]')"));
+    await until(() => evaluate("document.querySelector('#scan-review-run:not(:disabled) optgroup[label=\"Corridas registradas\"] option[value=run-eu]') && document.querySelector('#scan-review-primary:not(:disabled)')"));
     const editReviewSize = size => evaluate(`{
       const field = document.getElementById('scan-review-size');
       field.focus(); field.value = ${JSON.stringify(size)}; field.dispatchEvent(new Event('input'));
+      [Boolean(document.querySelector('#scan-review-run option[value=run-eu]')), document.activeElement.id];
     }`);
-    await editReviewSize('48.0');
-    assert.equal(await evaluate("document.querySelector('#scan-review-run option[value=run-eu]')"), null);
-    assert.equal(await evaluate("document.activeElement.id"), 'scan-review-size');
+    assert.deepEqual(await editReviewSize('48.0'), [false, 'scan-review-size']);
     await editReviewSize('40.0');
     await evaluate("{const run=document.getElementById('scan-review-run');run.value='run-eu';run.dispatchEvent(new Event('change'))}");
     assert.ok(await evaluate("document.querySelector('.scan-detail').textContent.includes('36.0 · 38.0 · 40.0')"));
@@ -1084,6 +1092,29 @@ async function run() {
     assert.deepEqual(await evaluate("[window.fixture.lastIntent.size,window.fixture.lastIntent.quantity,window.fixture.lastIntent.product]"),
       ['40.0',1,'fixture-ropa']);
     console.log(JSON.stringify({ scannerRecovery: 'validación junto al campo, misma evidencia, alta de ficha y recibo de una pieza sintética' }));
+    await evaluate("location.hash='#/escaner'");
+    await ready('Escáner');
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Captura manual').click()");
+    await evaluate(`{
+      const type = document.getElementById('scan-manual-type');
+      type.value = 'calzado'; type.dispatchEvent(new Event('change'));
+      for (const [id,value] of Object.entries({style:'HR1732', color:'NEGRO', size:'19.0', brand:'DURAMIL', material:'PLASTICO', price:'450'})) {
+        const field=document.getElementById('scan-manual-'+id); field.value=value; field.dispatchEvent(new Event('input'));
+      }
+    }`);
+    await click('.scan-camera form button[type=submit]');
+    await ready('Centro de revisión');
+    await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'HR1732'"));
+    await until(() => evaluate("document.querySelector('#scan-candidate:not(:disabled) option[value=\"shoe:fixture-shoe-run\"]')"));
+    await evaluate("{const field=document.getElementById('scan-candidate');field.value='shoe-custom';field.dispatchEvent(new Event('change'))}");
+    await editRunField('line','NIÑAS');
+    await editRunField('start','17.5');
+    await editRunField('end','21.5');
+    await evaluate("[...document.querySelectorAll('#scan-review-runs button')].find(b=>b.textContent==='Crear ficha y validar').click()");
+    await click('dialog[open] .button--primary');
+    await until(() => evaluate("window.fixture.shoeDefinition?.end==='21.5' && document.querySelector('#scan-queue-ready')?.textContent.includes('(1)')"));
+    await click('#scan-queue-ready');
+    await until(() => evaluate("document.querySelector('a[href*=\"fixture-shoe/fotos\"]')"));
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: draftsScript.identifier });
     console.log(JSON.stringify({ scannerDraft: 'OCR de referencia, propuesta local, recarga offline y cero recibos de stock' }));
     if (cloudFixture) await require('./rastro-scan-cloud-browser.js')({
