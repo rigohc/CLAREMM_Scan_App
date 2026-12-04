@@ -70,7 +70,7 @@ export function labelsXlsx(items) {
     return typeof value === 'number' && Number.isFinite(value) ? '<c r="' + ref + '"><v>' + value + '</v></c>'
       : '<c r="' + ref + '" t="inlineStr"><is><t xml:space="preserve">' + xmlEsc(value) + '</t></is></c>';
   }).join('') + '</row>').join('');
-  return zip({
+  return zipFiles({
     '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
       '<Default Extension="xml" ContentType="application/xml"/>' +
