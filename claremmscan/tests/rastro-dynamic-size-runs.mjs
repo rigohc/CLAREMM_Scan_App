@@ -233,6 +233,10 @@ if (process.env.RASTRO_SUPABASE_STATUS_FILE) {
   const otherColor = await catalog.create({ ...libety, color: 'NEGRO' }, branch);
   const photoRows = await supabaseInventorySource(editor.client, fullScope).reviewPhotoScope(libetyId, request());
   assert.deepEqual(new Set(photoRows.map(row => row.id)), new Set([product, differentFinish, alphabeticProduct, libetyId, historical.id]));
+  for (const account of [operator, outsider]) {
+    const { error } = await account.client.rpc('rastro_review_photo_scope', { p_org: org, p_product: libetyId });
+    assert.equal(error?.code, '42501');
+  }
   const sharedPhoto = catalogIntent({ kind: 'image', imageScope: 'style-color', productId: libetyId,
     value: png, reason: 'Fotografía desde revisión' }, { ...clothing, products: photoRows });
   assert.equal(sharedPhoto.overwrite, true);
