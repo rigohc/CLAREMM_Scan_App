@@ -4,6 +4,7 @@ export const isDynamicType = type => Object.hasOwn(productTypes, type) && type !
 export const productCategory = product => product?.product_type ||
   (product?.source_system === 'rastro_dynamic_catalog' ? product.linea.toLowerCase() : 'calzado');
 export const referenceKey = value => String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().replace(/\s+/gu, ' ').toUpperCase();
+export const matchesSizeRunBrand = (run, brand) => !run.size_brand || run.size_brand === referenceKey(brand);
 
 export function dynamicSizeKey(value) {
   const raw = referenceKey(value).replace(/^([.,])(?=[0-9])/, '0$1');

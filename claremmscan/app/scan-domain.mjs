@@ -1,5 +1,5 @@
 import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
-import { dynamicSizeKey, isDynamicType, productCategory, productTypes, referenceKey } from './size-runs.mjs';
+import { dynamicSizeKey, isDynamicType, matchesSizeRunBrand, productCategory, productTypes, referenceKey } from './size-runs.mjs';
 
 export const captureStates = {
   captured: 'Capturada', queued: 'Pendiente de procesamiento', processing: 'Procesando',
@@ -11,6 +11,8 @@ export const incidents = {
   exact: 'Coincidencia exacta', ambiguous: 'Coincidencia ambigua', style: 'Estilo desconocido',
   color: 'Color desconocido', draft: 'Corrida propuesta', size: 'Talla fuera de corrida', incomplete: 'Datos incompletos',
   duplicate: 'Posible duplicado', conflict: 'Conflicto con catálogo', offline: 'Catálogo pendiente de consulta',
+  'run-brand': 'La corrida pertenece a otra marca', 'run-missing': 'Sin corrida compatible para esta talla y marca',
+  presentation: 'Falta la ficha para esta corrida',
 };
 
 export const timestamp = () => new Date().toISOString();
@@ -109,9 +111,11 @@ async function classifyDynamic(reading, lookup, signal, branch) {
   if (!key.style || !key.color || !lookup) return { incident: 'incomplete', candidates: [] };
   const result = await lookup(reading, branch, signal);
   const references = result.products || [];
+  const historical = result.historical || [];
   const colors = references.filter(row => colorKey(row.color) === key.color);
+  const historicalColor = historical.some(row => colorKey(row.color) === key.color && catalogProductType(row) === reading.productType);
   const runs = result.runs || [];
-  const eligibleRuns = runs.filter(run => run.size_values.includes(key.size));
+  const eligibleRuns = runs.filter(run => matchesSizeRunBrand(run, key.brand) && run.size_values.includes(key.size));
   const run = runs.find(item => item.id === key.run);
   const candidates = colors.map(row => ({
     id: row.id, style: row.estilo, color: row.color, brand: row.marca, material: row.acabado,
@@ -120,12 +124,14 @@ async function classifyDynamic(reading, lookup, signal, branch) {
       && referenceKey(row.marca) === key.brand && referenceKey(row.acabado) === key.material && eligibleRuns.includes(run)),
   }));
   const eligible = candidates.filter(item => item.matches);
-  const incident = result.complete === false ? 'conflict' : !key.size || !key.run || !key.brand || !key.material
-    ? 'incomplete' : !run || !eligibleRuns.includes(run) ? 'size' : key.run.startsWith('draft:') ? 'draft' : eligible.length > 1 ? 'ambiguous'
-      : eligible.length ? 'exact' : references.length && !colors.length ? 'color' : 'style';
+  const incident = result.complete === false ? 'conflict' : !key.size || !key.brand || !key.material ? 'incomplete'
+    : run && !matchesSizeRunBrand(run, key.brand) ? 'run-brand'
+      : !key.run ? (historicalColor && !eligibleRuns.length ? 'run-missing' : 'incomplete')
+        : !run || !eligibleRuns.includes(run) ? 'size' : key.run.startsWith('draft:') ? 'draft' : eligible.length > 1 ? 'ambiguous'
+          : eligible.length ? 'exact' : historicalColor ? 'presentation' : references.length && !colors.length ? 'color' : 'style';
   const known = new Set(references.map(row => row.id));
   return { incident, candidates, eligible, runs,
-    references: [...references, ...(result.historical || []).filter(row => !known.has(row.id))] };
+    references: [...references, ...historical.filter(row => !known.has(row.id))] };
 }
 
 export async function classify(reading, lookup, signal, { dynamicLookup, shoeLookup, branch } = {}) {

@@ -47,6 +47,22 @@ assert.equal((await classify(label, null, null, lookup)).incident, 'incomplete')
 assert.equal((await classify(reviewed, null, null, lookup)).incident, 'exact');
 assert.equal((await classify({ ...reviewed, size: '40.5' }, null, null, lookup)).incident, 'size');
 assert.equal((await classify({ ...reviewed, material: 'PIEL' }, null, null, lookup)).incident, 'style');
+const faseReading = { productType: 'ropa', style: '304516', color: 'GRIS', brand: 'FASE 2', material: 'TEXTIL', size: 'M' };
+const faseRun = { id: 'fase-run', size_brand: 'FASE 2', size_values: ['CH', 'MD', 'GD', 'XG'], product_type: 'ropa' };
+const chatreRun = { id: 'chatre-run', size_brand: 'CHATRE', size_values: ['CH', 'M', 'G', 'XG'], product_type: 'ropa', assigned: true };
+const faseHistorical = { id: 'fase-import', estilo: '304516', color: 'GRIS', marca: 'FASE 2', acabado: 'TEXTIL',
+  linea: 'ROPA CABALLERO', corrida: '1.00-7.00', legacy: true };
+const chatrePresentation = { id: 'chatre-black', estilo: '304516', color: 'NEGRO', marca: 'CHATRE', acabado: 'TEXTIL',
+  size_run_id: chatreRun.id, product_type: 'ropa' };
+const classifyFase = (changes, presented = []) => classify({ ...faseReading, ...changes }, null, null, {
+  dynamicLookup: async () => ({ products: [chatrePresentation, ...presented], runs: [chatreRun, faseRun], historical: [faseHistorical], complete: true }),
+});
+assert.equal((await classifyFase({ run: chatreRun.id })).incident, 'run-brand');
+assert.equal((await classifyFase({})).incident, 'run-missing');
+assert.equal((await classifyFase({ run: faseRun.id })).incident, 'size');
+assert.equal((await classifyFase({ run: faseRun.id, size: 'MD' })).incident, 'presentation');
+const fasePresentation = { ...faseHistorical, id: 'fase-gray', legacy: false, size_run_id: faseRun.id, product_type: 'ropa' };
+assert.equal((await classifyFase({ run: faseRun.id, size: 'MD' }, [fasePresentation])).eligible[0]?.id, fasePresentation.id);
 assert.equal(stockIntent({ reading: reviewed, candidate: 'presentation' }).size, '40.0');
 const [, exported] = stockRows([{ type: 'ropa', unit:'pieza', size: 'XS', price: 1999, barcode: label.barcode }], 'Juárez', false);
 assert.deepEqual([exported[12],exported[15],exported[16]], ['pieza',label.barcode,1999]);

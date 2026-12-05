@@ -154,6 +154,22 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
     return { ...row, lastEdit: id, pendingEdits: [...previous, entry] };
   }
 
+  async function queueConfirmation(tx, row, acknowledgeDistinct, sessionRows) {
+    const photo = row.photoId && await tx.get('photos', row.photoId);
+    if (photo?.cloudDuplicateOf) throw Error('La misma foto ya está registrada en otro respaldo.');
+    const similar = Boolean(photo?.similarTo?.length);
+    const reviewReason = row.reviewReason || (similar && acknowledgeDistinct ? 'Se confirmó que la foto corresponde a otra unidad física.' : '');
+    if (similar && !reviewReason) throw Error('Registra por qué la foto similar corresponde a otra caja física.');
+    const physicalDistinct = row.physicalDistinct || acknowledgeDistinct;
+    if (!physicalDistinct && (sessionRows || await peers(tx, row.reading)).some(peer => peer.id !== row.id && peer.state !== 'rejected' &&
+      matchIdentity(identity(peer.reading), identity(row.reading)))) {
+      throw Error('Hay otra lectura de esta talla. Verifica si es otra caja y valida la lectura.');
+    }
+    const reviewed = physicalDistinct === row.physicalDistinct && reviewReason === (row.reviewReason || '') ? row :
+      withPendingEdit({ ...row, physicalDistinct, reviewReason, revision: (row.revision || 0) + 1 });
+    await tx.put('captures', { ...reviewed, state: 'pending', intent: stockIntent(reviewed), cloudManaged: sharedAudit, queuedAt: timestamp() });
+  }
+
   function rejectReading(row, resolution, reason) {
     return withPendingEdit({ ...row, state: 'rejected', readingKey: null, resolution, resolvedAt: timestamp(),
       reviewReason: reason, revision: (row.revision || 0) + 1 });
@@ -571,25 +587,18 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
         await tx.put('captures', updated);
       });
     },
-    async confirm(id) {
+    async confirm(id, { acknowledgeDistinct = false } = {}) {
       allowed();
       if (!workflow.canConfirm) throw Error('La confirmación de existencias permanece deshabilitada en este modo.');
       await store.write(['captures', 'photos'], async tx => {
         const row = await editable(tx, id);
         branchAllowed(row.branch);
-        const photo = row.photoId && await tx.get('photos', row.photoId);
-        if (photo?.cloudDuplicateOf) throw Error('La misma foto ya está registrada en otro respaldo.');
-        if (photo?.similarTo?.length && !row.reviewReason) throw Error('Registra por qué la foto similar corresponde a otra caja física.');
         if (row.state !== 'ready' || !row.candidate) throw Error('Valida la lectura y confirma que corresponde a una caja física.');
-        if (!row.physicalDistinct && (await peers(tx, row.reading)).some(peer => peer.id !== id && peer.state !== 'rejected'
-          && matchIdentity(identity(peer.reading), identity(row.reading)))) {
-          throw Error('Hay otra lectura de esta talla. Verifica si es otra caja y valida la lectura.');
-        }
-        await tx.put('captures', { ...row, state: 'pending', intent: stockIntent(row), cloudManaged: sharedAudit, queuedAt: timestamp() });
+        await queueConfirmation(tx, row, acknowledgeDistinct);
       });
       return workflow.sync();
     },
-    async confirmBatch(id, selection) {
+    async confirmBatch(id, selection, { acknowledgeDistinct = false } = {}) {
       allowed();
       if (!workflow.canConfirm) throw Error('La confirmación de existencias permanece deshabilitada en este modo.');
       const queued = await store.write(['captures', 'photos'], async tx => {
@@ -600,19 +609,8 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
         const batch = selectedBatch(matchingValidationBatch(rows, anchor).filter(row => row.state === 'ready'), anchor, selection);
         if (!batch.length) throw Error('El lote ya no tiene cajas listas para confirmar.');
         for (const item of batch) {
-          const photo = item.photoId && await tx.get('photos', item.photoId);
-          if (photo?.cloudDuplicateOf) throw Error('Una fotografía del lote ya está registrada en otro respaldo.');
-          if (photo?.similarTo?.length && !item.reviewReason) {
-            throw Error('Una foto parecida requiere registrar por qué corresponde a otra caja física.');
-          }
-          if (!item.physicalDistinct && rows.some(peer => peer.id !== item.id && peer.state !== 'rejected' &&
-            matchIdentity(identity(peer.reading), identity(item.reading)))) {
-            throw Error('Hay tallas repetidas sin confirmar como cajas físicas distintas. Valida el lote nuevamente.');
-          }
-        }
-        for (const item of batch) {
           const current = await editable(tx, item.id);
-          await tx.put('captures', { ...current, state: 'pending', intent: stockIntent(current), cloudManaged: sharedAudit, queuedAt: timestamp() });
+          await queueConfirmation(tx, current, acknowledgeDistinct, rows);
         }
         return batch.length;
       });

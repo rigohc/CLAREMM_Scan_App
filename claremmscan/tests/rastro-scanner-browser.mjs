@@ -198,6 +198,37 @@ export async function scannerScenarios() {
   await attempt(() => flow.confirm(one.id), /ya no admite cambios/);
   flow.close();
 
+  const confirmedBoxes = [];
+  const { store: boxStore, workflow: boxes } = await setup(scope(), { async writer(intent) {
+    confirmedBoxes.push(intent);
+    return { movement_id: crypto.randomUUID(), received_at: new Date().toISOString() };
+  } });
+  const boxSession = await boxes.createSession('juarez', location);
+  const firstBoxPhoto = await boxes.addEvidence(boxSession.id, { ...photo(10), perceptual: '0011223344556677' }, { source: 'camera' });
+  const firstBox = await boxes.manual(boxSession.id, reading, firstBoxPhoto.photo.id);
+  await boxes.review(firstBox.id);
+  const secondBoxPhoto = await boxes.addEvidence(boxSession.id, { ...photo(11), perceptual: '0011223344556678' }, { source: 'camera' });
+  assert(secondBoxPhoto.photo.similarTo.includes(firstBoxPhoto.photo.id));
+  const secondBox = await boxes.manual(boxSession.id, reading, secondBoxPhoto.photo.id);
+  await boxes.validateBatch(secondBox.id, [await boxes.review(secondBox.id)]);
+  const halfBox = await boxes.manual(boxSession.id, { ...reading, size: '20.5' });
+  await boxes.review(halfBox.id);
+  const boxBatch = (await boxes.overview()).captures;
+  assert(boxBatch.every(row => row.state === 'ready') && !boxBatch.find(row => row.id === firstBox.id).physicalDistinct);
+  await attempt(() => boxes.confirmBatch(firstBox.id, boxBatch), /otra lectura de esta talla/);
+  const backedBoxPhoto = await boxStore.read(['photos'], tx => tx.get('photos', secondBoxPhoto.photo.id));
+  await boxStore.write(['photos'], tx => tx.put('photos', { ...backedBoxPhoto, cloudDuplicateOf: firstBoxPhoto.photo.id }));
+  await attempt(() => boxes.confirmBatch(firstBox.id, boxBatch, { acknowledgeDistinct: true }), /misma foto/);
+  assert((await boxes.overview()).captures.every(row => row.state === 'ready') && confirmedBoxes.length === 0);
+  await boxStore.write(['photos'], tx => tx.put('photos', backedBoxPhoto));
+  assert(await boxes.confirmBatch(firstBox.id, boxBatch, { acknowledgeDistinct: true }) === 3);
+  const confirmedBatch = (await boxes.overview()).captures;
+  assert(confirmedBatch.every(row => row.state === 'confirmed' && row.physicalDistinct));
+  assert(confirmedBatch.find(row => row.id === secondBox.id).reviewReason.includes('unidad física'));
+  assert(confirmedBoxes.map(item => item.size).sort().join(',') === '20.5,21.0,21.0');
+  assert(new Set(confirmedBoxes.map(item => item.event)).size === 3 && confirmedBoxes.every(item => item.quantity === 1));
+  boxes.close();
+
   const { workflow: defaults } = await setup({ ...scope(), role: 'admin' }, { draftOnly: true });
   const defaultSession = await defaults.createSession('juarez', location);
   const common = { brand: 'OCMI', productType: 'ropa', material: 'TEXTIL' };

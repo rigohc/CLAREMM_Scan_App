@@ -111,6 +111,8 @@ function stubSupabase(userId = 'test-user') {
     catalogReviewReads: 0, catalogReviewRpcMissing: false, shoeIntents: [] };
   const importedShoe = { id: 'fixture-imported-shoe', estilo: 'HR1732', color: 'NEGRO', marca: 'DURAMIL',
     acabado: 'PLASTICO', linea: 'NIÑAS', corrida: '', source_system: 'branch_import' };
+  const importedGarment = { id: 'fixture-fase-import', estilo: '304516', color: 'GRIS', marca: 'FASE 2',
+    acabado: 'TEXTIL', linea: 'ROPA CABALLERO', corrida: '1.00-7.00', product_type: 'calzado' };
   window.fixture = state;
   const branches = [{ id: 'j', code: 'JUAREZ', name: 'Juárez fixture' }, { id: 'n', code: 'NUEVO_LEON', name: 'Nuevo León fixture' }];
   if (location.search.includes('reports-pilot=1')) branches.push({ id:'online', code:'CLAREM_SHOP_ONLINE', name:'CLAREM SHOP ONLINE' });
@@ -189,6 +191,14 @@ function stubSupabase(userId = 'test-user') {
           return { data:state.shoe.id };
         }
         if (name === 'rastro_scan_presentations') {
+          if (exactStyle === '304516') return { data: {
+            products: [{ id: 'fixture-chatre', estilo: '304516', color: 'NEGRO', marca: 'CHATRE', acabado: 'TEXTIL',
+              size_run_id: 'run-chatre', product_type: 'ropa', corrida: 'XG' }],
+            runs: [{ id: 'run-chatre', nombre: 'XG', size_brand: 'CHATRE', size_system: 'MX', product_type: 'ropa',
+              size_values: ['CH', 'M', 'G', 'XG'], assigned: true },
+            { id: 'run-fase', nombre: 'CH', size_brand: 'FASE 2', size_system: 'LETRAS', product_type: 'ropa',
+              size_values: ['CH', 'MD', 'GD', 'XG'] }], complete: true,
+          } };
           if (userId === 'draft-operator') return { data: {
             products: state.presentation ? [{ id: 'fixture-ropa', estilo: 'LIBETY', color: 'GRIS', marca: 'OCMI',
               acabado: 'TEXTIL', corrida: state.masterRun.nombre, size_run_id: state.masterRun.id, product_type: 'ropa' }] : [],
@@ -238,7 +248,7 @@ function stubSupabase(userId = 'test-user') {
           state.requests.push({ table, selected, scoped });
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
-            branches, products: selected.startsWith('id,estilo,color') ? (userId === 'draft-operator'
+            branches, products: selected.startsWith('id,estilo,color') ? (styles?.includes('304516') ? [importedGarment] : userId === 'draft-operator'
               ? styles?.includes('HR1732') && state.shoe ? [importedShoe, state.shoe] :
                 [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', linea:'ROPA CABALLERO DE LA 44 A LA 60', corrida:'44.00-60.00' }]
               : styles?.includes('VI3217') ? [{ id: 'fixture-vi3217', estilo: 'VI3217', color: 'CAMEL', corrida: '25.00-31.00',
@@ -981,6 +991,31 @@ async function run() {
     await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Confirmada')"));
     assert.deepEqual(await evaluate("[window.fixture.lastIntent.size, window.fixture.lastIntent.quantity, window.fixture.lastIntent.run]"), ['40.0',1,'run-eu']);
     console.log(JSON.stringify({ scannerClothing: 'talla exacta, corrida elegida y confirmación en piezas desde el navegador' }));
+    await evaluate("location.hash='#/escaner'");
+    await ready('Escáner');
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Captura manual').click()");
+    await evaluate(`{
+      const type = document.getElementById('scan-manual-type');
+      type.value = 'ropa'; type.dispatchEvent(new Event('change'));
+      for (const [id, value] of Object.entries({ style:'304516', color:'GRIS', size:'M', brand:'CHATRE', material:'TEXTIL', barcode:'0000521580302' })) {
+        const field = document.getElementById('scan-manual-'+id);
+        field.value = value; field.dispatchEvent(new Event('input'));
+      }
+    }`);
+    await click('.scan-camera form button[type=submit]');
+    await ready('Centro de revisión');
+    await until(() => evaluate("document.querySelector('#scan-review-run option[value=run-chatre]')"));
+    await evaluate("{const run=document.getElementById('scan-review-run');run.value='run-chatre';run.dispatchEvent(new Event('change'))}");
+    await evaluate("{const brand=document.getElementById('scan-review-brand');brand.value='FASE 2';brand.dispatchEvent(new Event('input'))}");
+    await click('#scan-review-primary');
+    await until(() => evaluate("document.querySelector('.scan-validation-status')?.textContent.includes('La corrida pertenece a otra marca')"));
+    assert.ok(await evaluate("!document.querySelector('#scan-review-run option[value=run-chatre]') && document.querySelector('#scan-review-runs').textContent.includes('CH · MD · GD · XG')"));
+    await editReviewSize('MD');
+    await until(() => evaluate("document.querySelector('#scan-review-run option[value=run-fase]')"));
+    await evaluate("{const run=document.getElementById('scan-review-run');run.value='run-fase';run.dispatchEvent(new Event('change'))}");
+    await click('#scan-review-primary');
+    await until(() => evaluate("document.querySelector('.scan-validation-status')?.textContent.includes('Falta la ficha para esta corrida')"));
+    console.log(JSON.stringify({ scannerClothingBrand: '304516 GRIS conserva la talla capturada y muestra la corrida de FASE 2' }));
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     const draftsScript = await send('Page.addScriptToEvaluateOnNewDocument', {
       source: '(' + stubSupabase.toString() + ')("draft-operator"); if (location.search === "?scan-pilot=1") window.fixture.role="admin";',
@@ -1178,8 +1213,8 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('2 tallas · 3 pares por validar')"));
     await click('dialog[open] .button--primary');
     await until(() => evaluate("document.querySelector('#scan-review-primary:not(:disabled)')?.textContent==='Confirmar lote (3 cajas)'"));
-    await click('#scan-review-primary');
-    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('2 tallas · 3 pares')"));
+    await click('.scan-reading-group > .button');
+    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('2 tallas · 3 pares') && document.querySelector('dialog[open]').textContent.includes('caja física distinta')"));
     await click('dialog[open] .button--primary');
     await until(() => evaluate("document.querySelector('.scan-feedback')?.textContent.includes('3 cajas confirmadas')"));
     assert.deepEqual(await evaluate('window.fixture.shoeIntents.map(item => [item.size, item.quantity])'), [['19.0',1],['19.5',1],['19.0',1]]);

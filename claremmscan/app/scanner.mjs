@@ -8,7 +8,7 @@ import { captureStates, catalogProductType, coversSize, incidents, matchingValid
   validationBatchKey, validationBatchTotals } from './scan-domain.mjs';
 import { canvasBlob, prepareEvidence } from './recognition.mjs';
 import { loadScanReferences, scanReferenceHints, scanRunReferences } from './scan-references.mjs';
-import { barcodeStatus, dynamicSizeKey, inventoryUnit, isDynamicType, orderedSizes, productTypes, referenceKey } from './size-runs.mjs';
+import { barcodeStatus, dynamicSizeKey, inventoryUnit, isDynamicType, matchesSizeRunBrand, orderedSizes, productTypes, referenceKey } from './size-runs.mjs';
 
 const locations = [['room', 'Cuarto'], ['zone', 'Zona'], ['shelf', 'Estante']];
 const readingFields = [['style', 'Estilo'], ['color', 'Color'], ['size', 'Talla'], ['brand', 'Marca'],
@@ -37,6 +37,9 @@ function batchTotalsLabel(rows) {
   const unit = inventoryUnit(rows[0].reading.productType);
   return `${countLabel(sizes.size, 'talla')} · ${countLabel(quantity, unit, unit === 'par' ? 'pares' : 'piezas')}`;
 }
+const stockConfirmLabel = (rows, unit) => rows.length > 1
+  ? `Confirmar lote (${countLabel(rows.length, unit === 'par' ? 'caja' : 'pieza')})`
+  : unit === 'par' ? 'Confirmar pares' : 'Confirmar piezas';
 const reviewQueues = { review: 'Por revisar', ready: 'Por confirmar', history: 'Historial' };
 const queueFor = row => row.cloudConflict ? 'review' : row.state === 'ready' ? 'ready' :
   ['pending', 'confirmed', 'rejected'].includes(row.state) ? 'history' : 'review';
@@ -570,7 +573,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
   function reviewGroups(rows) {
     const groups = new Map();
     for (const row of rows) {
-      const key = (reviewQueue === 'review' && validationBatchKey(row)) || row.id;
+      const key = (reviewQueue !== 'history' && validationBatchKey(row)) || row.id;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
     }
@@ -611,18 +614,50 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       }) });
   }
 
+  function confirmVisibleBatch(row, selection) {
+    const batch = selection.length ? selection : [row];
+    const current = batch.find(item => item.id === selectedCapture);
+    if (current && (!savedReview(current) || runDraft)) {
+      validationIssue = 'Guarda los cambios de esta lectura antes de confirmar el lote.';
+      render();
+      focusReviewDetail();
+      return;
+    }
+    const grouped = batch.length > 1;
+    const unit = inventoryUnit(row.reading.productType);
+    const candidate = row.candidates.find(item => item.id === row.candidate);
+    const unitName = unit === 'par' ? 'caja' : 'pieza';
+    const details = grouped
+      ? `${row.reading.style} · ${row.reading.color} · ${candidate?.run || row.reading.run}. Se darán de alta ${batchTotalsLabel(batch)} en ${branchName(row.branch)}.`
+      : `${countLabel(row.quantity, unit, unit === 'par' ? 'pares' : 'piezas')} de ${row.reading.style} · ${row.reading.color} · ${row.reading.size} en ${branchName(row.branch)}.`;
+    ConfirmDialog({ title: grouped ? 'Confirmar lote de cajas' : context.demo ? 'Confirmar captura de muestra' : 'Confirmar existencia física',
+      description: details + ' Confirma que cada lectura corresponde a una ' + unitName + ' física distinta, aunque se repita la talla.',
+      confirmLabel: stockConfirmLabel(batch, unit), onConfirm: () => action(async () => {
+        const acknowledgement = { acknowledgeDistinct: true };
+        if (grouped) await workflow.confirmBatch(row.id, batch, acknowledgement);
+        else await workflow.confirm(row.id, acknowledgement);
+        const ids = new Set(batch.map(item => item.id));
+        const settled = (await workflow.overview()).captures.filter(item => ids.has(item.id));
+        const confirmed = settled.filter(item => item.state === 'confirmed').length;
+        message = confirmed === ids.size ? (grouped ? `${confirmed} cajas confirmadas.` : 'Existencia confirmada.')
+          : `${confirmed} de ${ids.size} lecturas confirmadas. Consulta el estado de las demás en Revisión.`;
+      }) });
+  }
+
   function reviewGroup(key, rows) {
     if (rows.length === 1) return h('li', { class: 'scan-list-row' }, reviewRowButton(rows[0]));
     const current = rows.find(item => item.id === selectedCapture);
     const anchor = current || rows[0];
     const run = anchor.candidates.find(item => item.id === anchor.candidate)?.run;
+    const ready = anchor.state === 'ready';
     return h('li', { class: 'scan-list-row scan-reading-group' },
       h('button', { class: 'scan-row-button scan-group-button', type: 'button', 'aria-pressed': String(Boolean(current)),
         onclick: () => { choose(anchor); focusReviewDetail(); } },
       h('strong', {}, anchor.reading.style), StatusBadge({ label: batchTotalsLabel(rows), tone: 'info', dot: false }),
       h('small', {}, [anchor.reading.color, run, branchName(anchor.branch)].filter(Boolean).join(' · '))),
-      workflow.canCapture && !workflow.draftOnly && Button({ label: 'Validar lote', kind: 'quiet', disabled: busy,
-        onClick: () => validateVisibleBatch(anchor, rows) }),
+      (ready ? workflow.canConfirm : workflow.canCapture && !workflow.draftOnly) && Button({
+        label: ready ? 'Confirmar lote' : 'Validar lote', kind: 'quiet', disabled: busy,
+        onClick: () => ready ? confirmVisibleBatch(anchor, rows) : validateVisibleBatch(anchor, rows) }),
       h('details', { class: 'scan-group-readings', open: expandedReadingGroups.has(key), ontoggle: event => {
         if (event.target.open) expandedReadingGroups.add(key);
         else expandedReadingGroups.delete(key);
@@ -869,11 +904,16 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
 
   function dynamicRuns(row, available) {
     const size = dynamicSizeKey(edited.size);
-    const brand = referenceKey(edited.brand || edited.brandCandidate);
+    const brand = edited.brand || edited.brandCandidate || '';
     const registered = (row.runChoices || []).filter(run => run.product_type === edited.productType);
     const selected = registered.find(run => run.id === edited.run);
-    const choices = registered.filter(run => run.size_values.includes(size) && (!run.size_brand || run.size_brand === brand || run.assigned));
-    const outside = selected && size && !selected.size_values.includes(size);
+    const relatedRuns = new Set((row.candidates || []).filter(item => !item.legacy && item.type === edited.productType &&
+      styleKey(item.style) === styleKey(edited.style) && colorKey(item.color) === colorKey(edited.color)).map(item => item.runId));
+    const brandRuns = registered.filter(run => matchesSizeRunBrand(run, brand) || (!edited.brand && relatedRuns.has(run.id)));
+    const wrongBrand = selected && !brandRuns.includes(selected);
+    const choices = brandRuns.filter(run => run.size_values.includes(size));
+    const outside = selected && !wrongBrand && size && !selected.size_values.includes(size);
+    const sizeReferences = size && brand && !choices.length ? brandRuns.filter(run => run.size_brand && !run.id.startsWith('draft:')) : [];
     const relatedRanges = (row.references || []).filter(item => colorKey(item.color) === colorKey(edited.color)).map(item => item.corrida);
     const mayPropose = available && workflow.canProposeRun && Boolean(size);
     const writesMaster = !workflow.draftOnly && workflow.canDefineRun && isOnline();
@@ -892,7 +932,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
         })) }] : []),
         ...(bases.length ? [{ name: 'Corridas base CLAREMM', options: baseOptions }] : []),
         ...(mayPropose ? [{ id: 'new-run', name: writesMaster ? 'Crear otra corrida…' : 'Proponer otra corrida…' }] : []),
-      ], current: runDraft ? runDraft.base || 'new-run' : edited.run || '', disabled: !available || busy || !choices.length && !mayPropose, onChange: value => {
+      ], current: runDraft ? runDraft.base || 'new-run' : wrongBrand ? '' : edited.run || '', disabled: !available || busy || !choices.length && !mayPropose, onChange: value => {
         runIssue = null;
         if (value === 'new-run' && mayPropose) { runDraft = emptyRunDraft(); render(); return; }
         if (value.startsWith('base:')) {
@@ -911,7 +951,12 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
         render();
       } }),
       edited.run && !selected && h('p', { class: 'scan-meta' }, 'Hay una corrida guardada. Vuelve a validar para consultar sus tallas.'),
-      !runDraft && selected && h('p', { class: 'scan-meta' }, 'Tallas · ', selected.size_values.join(' · ')),
+      !runDraft && wrongBrand && h('p', { class: 'scan-error', role: 'status' }, 'La corrida guardada es de ', selected.size_brand,
+        brand ? '. Elige una para ' + brand + '.' : '. Indica la marca de la etiqueta.'),
+      !runDraft && selected && !wrongBrand && h('p', { class: 'scan-meta' }, 'Tallas · ', selected.size_values.join(' · ')),
+      !runDraft && sizeReferences.length > 0 && h('div', { class: 'scan-meta' },
+        h('p', {}, 'La talla ', edited.size, ' no está en las corridas de ', brand, '.'),
+        sizeReferences.map(run => h('p', {}, [run.nombre, run.size_system, run.size_values.join(' · ')].filter(Boolean).join(' · ')))),
       !runDraft && selected?.id.startsWith('draft:') && h('p', { class: 'scan-meta' }, 'Propuesta local'),
       !runDraft && selected?.id.startsWith('draft:') && available && !workflow.draftOnly && workflow.canDefineRun &&
         Button({ label: 'Publicar propuesta en el catálogo', disabled: busy || !isOnline() || outside,
@@ -970,10 +1015,10 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       if (candidates.some(item => styleKey(item.style) === styleKey(edited.style) && colorKey(item.color) === colorKey(edited.color) &&
         referenceKey(item.brand) === referenceKey(edited.brand) && referenceKey(item.material) === referenceKey(edited.material) &&
         (item.legacy || item.type === edited.productType && item.runId === edited.run))) return null;
-      return (row.runChoices || []).find(run => run.id === edited.run && run.product_type === edited.productType &&
-        run.size_values.includes(dynamicSizeKey(edited.size)) && (!run.size_brand || run.size_brand === referenceKey(edited.brand)));
+      return (runCatalog?.runs || row.runChoices || []).find(run => run.id === edited.run && run.product_type === edited.productType &&
+        run.size_values.includes(dynamicSizeKey(edited.size)) && matchesSizeRunBrand(run, edited.brand));
     };
-    const confirmLabel = readyBatch.length > 1 ? `Confirmar lote (${readyBatch.length} cajas)` : unit === 'par' ? 'Confirmar pares' : 'Confirmar piezas';
+    const confirmLabel = stockConfirmLabel(readyBatch, unit);
     const canConfirmReading = () => row.state === 'ready' && workflow.canConfirm && savedReview(row);
     const primaryLabel = () => canConfirmReading() ? confirmLabel : runToCreate() ? 'Crear ficha y validar' : 'Validar lectura';
     const updatePrimaryLabel = event => {
@@ -1043,20 +1088,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
         event.preventDefault();
         if (busy || !available || runDraft) return;
         if (canConfirmReading()) {
-          const grouped = readyBatch.length > 1;
-          ConfirmDialog({ title: grouped ? 'Confirmar lote de cajas' : context.demo ? 'Confirmar captura de muestra' : 'Confirmar existencia física',
-            description: grouped
-              ? `${row.reading.style} · ${row.reading.color} · ${candidate?.run || row.reading.run}. Se darán de alta ${batchTotalsLabel(readyBatch)} en ${branchName(row.branch)}.`
-              : `${row.quantity} ${unit === 'par' ? 'par(es)' : 'pieza(s)'} de ${row.reading.style} · ${row.reading.color} · ${row.reading.size} en ${branchName(row.branch)}.`,
-            confirmLabel, onConfirm: () => action(async () => {
-              if (grouped) await workflow.confirmBatch(row.id, readyBatch);
-              else await workflow.confirm(row.id);
-              const ids = new Set(grouped ? readyBatch.map(item => item.id) : [row.id]);
-              const settled = (await workflow.overview()).captures.filter(item => ids.has(item.id));
-              const confirmed = settled.filter(item => item.state === 'confirmed').length;
-              message = confirmed === ids.size ? (grouped ? `${confirmed} cajas confirmadas.` : 'Existencia confirmada.')
-                : `${confirmed} de ${ids.size} lecturas confirmadas. Consulta el estado de las demás en Revisión.`;
-            }) });
+          confirmVisibleBatch(row, readyBatch);
           return;
         }
         const run = runToCreate();
