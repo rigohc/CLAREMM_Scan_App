@@ -145,10 +145,21 @@ export async function classify(reading, lookup, signal, { dynamicLookup, shoeLoo
     return {
       id: row.id, style: row.estilo, color: row.color, brand: row.marca, run: row.corrida,
       catalogType, matches: !catalogType && colorKey(row.color) === key.color && coversSize(run, key.size), valid: run.valid,
+      catalogRunConfirmed: run.valid && assigned.length === 1,
       shoeRun: run.valid ? { valid: true, inicial: run.inicial, final: run.final, incremento: run.incremento } : null,
     };
   });
   const eligible = candidates.filter(row => row.matches);
+  const verified = eligible.length === 1 && eligible[0].catalogRunConfirmed
+    ? colors.find(row => row.id === eligible[0].id) : null;
+  const attributes = row => [core.normalizeLine(row.linea), referenceKey(row.marca), referenceKey(row.acabado)];
+  const verifiedAttributes = verified ? attributes(verified) : [];
+  const conflictsWithRun = colors.some((row, index) => {
+    if (candidates[index].valid) return false;
+    // Una ficha sin corrida con los mismos datos no compite con una única corrida confirmada.
+    const facts = attributes(row);
+    return !(verified && !text(row.corrida) && verifiedAttributes.every((value, field) => value && facts[field] === value));
+  });
   const catalogLines = colors.filter(row => !catalogProductType(row)).map(row => row.linea).filter(Boolean);
   const lines = [...new Set((catalogLines.length ? catalogLines : [reading.line]).map(core.normalizeLine).filter(Boolean))];
   const proposing = reading.run?.startsWith('shoe:');
@@ -164,7 +175,7 @@ export async function classify(reading, lookup, signal, { dynamicLookup, shoeLoo
     : !styleRows.length ? 'style'
       : !colors.length ? 'color'
         : eligible.length > 1 ? 'ambiguous'
-          : colors.length && candidates.some(row => !row.valid) ? 'conflict'
+          : conflictsWithRun ? 'conflict'
             : !eligible.length ? 'size' : 'exact';
   return { incident, candidates, eligible, shoeRuns: proposals, references: result.products };
 }

@@ -48,6 +48,22 @@ export async function scannerScenarios() {
   assert(suggested.incident === 'draft' && !suggested.eligible.length && coversSize(suggested.shoeRuns[0], '22.5'));
   assert((await classify({ ...selectedRun, size: '25.0' }, lookup, undefined, { shoeLookup: masters })).incident === 'size');
   assert((await classify(reading, async () => ({ products: [product], complete: false }))).incident === 'conflict');
+  const catalogShoe = { id: 'shoe-2k0350', estilo: '2K0350', color: 'NEGRO', marca: 'NOOKIE',
+    acabado: 'PIEL', linea: 'DAMA', corrida: '21.5-27.0' };
+  const imported = { ...catalogShoe, id: 'import-2k0350', corrida: '', precio: 0 };
+  const activeRun = { id: 'run-dama', linea: 'DAMA', talla_inicial: 21.5, talla_final: 27, incremento: .5 };
+  const classifyShoe = (size, sibling = imported, runs = [activeRun], complete = true) =>
+    classify({ style: '2K0350', color: 'NEGRO', size }, async () => ({ products: [sibling, catalogShoe], runs, complete }));
+  for (const size of ['23.5', '24.5']) {
+    const result = await classifyShoe(size);
+    assert(result.incident === 'exact' && result.eligible[0].id === catalogShoe.id, 'La ficha importada sin corrida bloqueó la corrida confirmada.');
+  }
+  assert((await classifyShoe('27.5')).incident === 'conflict');
+  assert((await classifyShoe('23.5', { ...imported, acabado: 'SINTETICO' })).incident === 'conflict');
+  assert((await classifyShoe('23.5', { ...imported, corrida: 'INVALIDA' })).incident === 'conflict');
+  assert((await classifyShoe('23.5', { ...imported, corrida: '22-25' })).incident === 'ambiguous');
+  assert((await classifyShoe('23.5', imported, [])).incident === 'conflict');
+  assert((await classifyShoe('23.5', imported, [activeRun], false)).incident === 'conflict');
   const batchCandidate = { id: product.id, style: product.estilo, color: product.color, run: product.corrida,
     shoeRun: { valid: true, inicial: 18, final: 21.5, incremento: .5 } };
   const batchRow = (id, size, color = reading.color) => ({ id, sequence: Number(id), ordinal: 1, sessionId: 'batch', branch: 'juarez',
@@ -63,15 +79,19 @@ export async function scannerScenarios() {
   const operator = await setup({ ...scope(), role: 'operator', scoped: true }, { dynamicCatalog: { define() {}, createShoe() {} } });
   assert(operator.workflow.canDefineShoeRun && !operator.workflow.canDefineRun, 'Operación debe poder capturar corrida de calzado sin editar otras corridas.');
   operator.workflow.close();
-  let refreshedCatalog = [];
-  const refreshSetup = await setup(scope(), { catalogLookup: async () => ({ products: refreshedCatalog, complete: true }) });
+  let assignedRuns = [];
+  const refreshSetup = await setup(scope(), { catalogLookup: async () => ({ products: [imported, catalogShoe], runs: assignedRuns, complete: true }) });
   const refreshSession = await refreshSetup.workflow.createSession('juarez', location);
-  const refreshAnchor = await refreshSetup.workflow.manual(refreshSession.id, reading);
-  const refreshPeer = await refreshSetup.workflow.manual(refreshSession.id, { ...reading, size: '20.5' });
-  refreshedCatalog = [product];
+  const blockedReading = { style: '2K0350', color: 'NEGRO', size: '23.5' };
+  const refreshAnchor = await refreshSetup.workflow.manual(refreshSession.id, blockedReading);
+  const refreshPeer = await refreshSetup.workflow.manual(refreshSession.id, { ...blockedReading, size: '24.5' });
+  const savedConflict = await refreshSetup.workflow.review(refreshAnchor.id);
+  assert(savedConflict.incident === 'conflict' && savedConflict.state === 'review', 'La lectura debe quedar guardada por revisar.');
+  assignedRuns = [activeRun];
   const reviewedAnchor = await refreshSetup.workflow.review(refreshAnchor.id);
+  assert(reviewedAnchor.state === 'ready' && reviewedAnchor.candidate === catalogShoe.id, 'La misma lectura debe quedar lista al revisar de nuevo.');
   assert(await refreshSetup.workflow.refreshBatchCandidates(reviewedAnchor.id) === 1);
-  assert((await refreshSetup.workflow.overview()).captures.find(row => row.id === refreshPeer.id).candidate === product.id);
+  assert((await refreshSetup.workflow.overview()).captures.find(row => row.id === refreshPeer.id).candidate === catalogShoe.id);
   refreshSetup.workflow.close();
   assert(localLabels('RI-380 NEGRO\n21.0\nRI-380 NEGRO\n21.0').length === 2);
   const recognizer = recognitionService({ remote: true, isOnline: () => true,

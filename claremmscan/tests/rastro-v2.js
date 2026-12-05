@@ -109,6 +109,8 @@ function stubSupabase(userId = 'test-user') {
   const now = new Date().toISOString();
   const state = { requests: [], receipts: [], auth: null, role: 'operator', company: 'test-company', name: 'Cuenta de pruebas', style: '000034',
     catalogReviewReads: 0, catalogReviewRpcMissing: false, shoeIntents: [] };
+  const importedShoe = { id: 'fixture-imported-shoe', estilo: 'HR1732', color: 'NEGRO', marca: 'DURAMIL',
+    acabado: 'PLASTICO', linea: 'NIÑAS', corrida: '', source_system: 'branch_import' };
   window.fixture = state;
   const branches = [{ id: 'j', code: 'JUAREZ', name: 'Juárez fixture' }, { id: 'n', code: 'NUEVO_LEON', name: 'Nuevo León fixture' }];
   if (location.search.includes('reports-pilot=1')) branches.push({ id:'online', code:'CLAREM_SHOP_ONLINE', name:'CLAREM SHOP ONLINE' });
@@ -237,7 +239,7 @@ function stubSupabase(userId = 'test-user') {
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
             branches, products: selected.startsWith('id,estilo,color') ? (userId === 'draft-operator'
-              ? styles?.includes('HR1732') && state.shoe ? [state.shoe] :
+              ? styles?.includes('HR1732') && state.shoe ? [importedShoe, state.shoe] :
                 [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', linea:'ROPA CABALLERO DE LA 44 A LA 60', corrida:'44.00-60.00' }]
               : styles?.includes('VI3217') ? [{ id: 'fixture-vi3217', estilo: 'VI3217', color: 'CAMEL', corrida: '25.00-31.00',
                 variants: [], registry: [{ reported: [{ quantity: 2 }] }] }] : inventory.map(row => ({ ...row, estilo: state.style })))
@@ -248,7 +250,10 @@ function stubSupabase(userId = 'test-user') {
             corridas: userId === 'draft-operator' ? [
               { id:'fixture-shoe-run', linea:'NIÑAS', talla_inicial:17.5, talla_final:21, incremento:0.5 },
             ] : [],
-            estilo_corridas: [{ corridas: { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
+            estilo_corridas: [{ corridas: state.shoeDefinition
+              ? { id: 'fixture-active-shoe-run', linea: state.shoeDefinition.line, talla_inicial: state.shoeDefinition.start,
+                talla_final: state.shoeDefinition.end, incremento: 0.5 }
+              : { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
             inventory_levels: levels, inventory_movements_relational: movements,
           }[table];
           return Promise.resolve(resolve(head ? { data: null, count: 2 }
@@ -1179,7 +1184,7 @@ async function run() {
     await until(() => evaluate("document.querySelector('.scan-feedback')?.textContent.includes('3 cajas confirmadas')"));
     assert.deepEqual(await evaluate('window.fixture.shoeIntents.map(item => [item.size, item.quantity])'), [['19.0',1],['19.5',1],['19.0',1]]);
     assert.equal(await evaluate('new Set(window.fixture.shoeIntents.map(item => item.event)).size'), 3);
-    console.log(JSON.stringify({ scannerShoeBatch: 'operador, corrida escrita y tres cajas confirmadas en dos tallas' }));
+    console.log(JSON.stringify({ scannerShoeBatch: 'corrida confirmada pese a ficha importada sin corrida, tres cajas en dos tallas' }));
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: draftsScript.identifier });
     console.log(JSON.stringify({ scannerDraft: 'OCR de referencia, propuesta local, recarga offline y cero recibos de stock' }));
     if (cloudFixture) await require('./rastro-scan-cloud-browser.js')({
