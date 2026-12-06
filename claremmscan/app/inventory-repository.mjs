@@ -187,7 +187,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     const scope = { p_org: organization, p_branch: branch };
     const cuts = await request(client.rpc('rastro_ops_batches', {
       ...scope, p_kind: 'cut', p_before: null, p_id: null, p_limit: 30,
-    }, { get: true }), signal);
+    }), signal);
     const sheet = cuts.find(cut => cut.source_file?.startsWith('Orden del Excel · '));
     if (!sheet) return null;
     const pageSize = 400;

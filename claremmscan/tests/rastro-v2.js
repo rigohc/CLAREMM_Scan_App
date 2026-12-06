@@ -183,8 +183,11 @@ function stubSupabase(userId = 'test-user') {
       }
       return { async abortSignal(signal) {
         signal.throwIfAborted();
-        if (name === 'rastro_ops_batches') return { data: orderedFixture && branch === 'n'
-          ? [{ id: 'fixture-excel-cut', source_file: 'Orden del Excel · Norte.xlsx', summary: { lines: orderedIds.length + 1 } }] : [] };
+        if (name === 'rastro_ops_batches') {
+          if (options?.get) throw Error('El primer cursor nulo requiere una solicitud JSON.');
+          return { data: orderedFixture && branch === 'n'
+            ? [{ id: 'fixture-excel-cut', source_file: 'Orden del Excel · Norte.xlsx', summary: { lines: orderedIds.length + 1 } }] : [] };
+        }
         if (name === 'rastro_ops_lines' && orderedFixture) return { data: [
           ...orderedIds.map((id,i) => ({ position: i + 1, product_id: id, source_rows: [i + 2] })),
           { position: orderedIds.length + 1, product_id: 'fixture-photo-sibling', source_rows: [] },
