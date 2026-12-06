@@ -152,7 +152,7 @@ function repositoryFor(view) {
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
       writer: !view.demo && !view.context.offline && !view.context.scoped &&
         (catalogWrites || scanWrites && !view.context.managed) && ['admin','editor'].includes(view.context.role)
-        ? rpcCatalogWriter(client, { photoOnly: !catalogWrites }) : null,
+        ? rpcCatalogWriter(client, { photoOnly: !catalogWrites, priceAllowed: true }) : null,
       onChange: () => {
         catalogChannel?.postMessage({ organization: view.context.organization.id });
         invalidateDashboard();

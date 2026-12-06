@@ -23,7 +23,7 @@ export async function productPng(file) {
   } finally { image.close(); }
 }
 
-export function CaptureProductPhoto({ productId, style, color, repository }) {
+export function CaptureProductPhoto({ productId, style, color, repository, onSaved }) {
   const request = new AbortController();
   const video = h('video', { autoplay: true, muted: true, playsinline: true, hidden: true, 'aria-label': 'Vista de la cámara' });
   video.muted = true;
@@ -114,7 +114,7 @@ export function CaptureProductPhoto({ productId, style, color, repository }) {
       request.signal.throwIfAborted();
       const anchor = detail.products.find(product => product.id === productId);
       if (styleKey(anchor?.estilo) !== styleKey(style) || colorKey(anchor?.color) !== colorKey(color)) {
-        throw Error('El estilo o color de la ficha cambió. Vuelve a abrir la lectura.');
+        throw Error('El estilo o color de la ficha cambió. Vuelve a abrir el producto.');
       }
       scope = detail;
     } catch (failure) {
@@ -180,9 +180,10 @@ export function CaptureProductPhoto({ productId, style, color, repository }) {
     update();
     try {
       intent ||= repository.preview({ kind: 'image', imageScope: 'style-color', productId, value: photo,
-        reason: 'Fotografía de producto guardada desde el Centro de revisión' }, scope);
+        reason: 'Fotografía de producto tomada en Rastro' }, scope);
       await repository.commit(intent, true);
       saved = true;
+      onSaved?.();
     } catch (failure) {
       if (!dialog.open) return;
       issue(failure.message);

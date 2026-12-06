@@ -1,5 +1,5 @@
 import {
-  DETAIL_PAGE_SIZE, EDIT_FIELDS, LOADED_SAZ, MAX_EDIT_RECORDS, MAX_RESULTS, PAGE_SIZE, PENDING_SAZ, colorKey, fieldsForQuery,
+  DETAIL_PAGE_SIZE, EDIT_FIELDS, EXCEL_ORDER, LOADED_SAZ, MAX_EDIT_RECORDS, MAX_RESULTS, PAGE_SIZE, PENDING_SAZ, colorKey, defaultFilters, fieldsForQuery,
   identitySpellings, listItem, lookup, normalizeFilters, runStyleKey, sizeKey, styleKey, legacyRunKey,
 } from './inventory-domain.mjs';
 
@@ -120,6 +120,7 @@ export function scanPresentationCatalog(client, organization, invalidate) {
 export function supabaseInventorySource(client, context, { normalizedKeys = false } = {}) {
   const organization = context.organization.id;
   const branches = context.branches.map(branch => branch.id);
+  const excelOrders = new Map();
   const products = columns => client.from('products').select(columns).eq('organization_id', organization).eq('activo', true);
   const scopedCatalog = (args, signal) => request(client.rpc('rastro_branch_catalog', {
     p_org: organization, p_style: null, p_ids: null, ...args,
@@ -134,7 +135,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       : query.in(alias + '.size', sizeSpellings(size));
   };
 
-  async function listPage({ filters, spec, branch, cursor, limit }, signal, match, styles = []) {
+  async function listPage({ filters, spec, branch, cursor, limit, ids }, signal, match, styles = []) {
     const size = sizeKey(filters.size) || dynamicSizeKey(filters.size);
     const hasBranch = branch !== 'all' && (spec.mode === 'browse' || Boolean(size) || Boolean(spec.globalSize));
     const withSaz = match && match !== 'brand' && !context.managed && !context.scoped &&
@@ -146,6 +147,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       embeds.push(hasBranch ? 'global_size:product_variants(present:inventory_levels!inner())' : 'global_size:product_variants()');
     }
     let query = scope(products(embeds.join(',')), branch).eq('registry.organization_id', organization);
+    if (ids) query = query.in('id', ids);
     if (withSaz) query = scope(query, branch, 'registry.reported').gt('registry.reported.quantity', 0);
     if (hasBranch) query = query.eq('matched.present.branch_id', branch).gt('matched.present.quantity', 0);
     if (size) query = sizeFilter(query, 'matched', size);
@@ -179,7 +181,52 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     return request(query.order(column, { ascending }).order('id', { ascending }).limit(limit), signal);
   }
 
+  async function excelOrder(branch, signal) {
+    const cached = excelOrders.get(branch);
+    if (cached?.expiresAt > Date.now()) return cached.ids;
+    const scope = { p_org: organization, p_branch: branch };
+    const cuts = await request(client.rpc('rastro_ops_batches', {
+      ...scope, p_kind: 'cut', p_before: null, p_id: null, p_limit: 30,
+    }, { get: true }), signal);
+    const sheet = cuts.find(cut => cut.source_file?.startsWith('Orden del Excel · '));
+    if (!sheet) return null;
+    const pageSize = 400;
+    const lineCount = Number(sheet.summary?.lines);
+    if (!Number.isInteger(lineCount) || lineCount < 1 || lineCount > 60_000) throw Error('El corte excede el tamaño admitido para este orden.');
+    const products = new Set();
+    for (let offset = 0; offset < lineCount; offset += pageSize * 4) {
+      const offsets = Array.from({ length: Math.min(4, Math.ceil((lineCount - offset) / pageSize)) }, (_, i) => offset + i * pageSize);
+      const pages = await Promise.all(offsets.map(p_after => request(client.rpc('rastro_ops_lines', {
+        ...scope, p_id: sheet.id, p_after, p_limit: pageSize,
+      }, { get: true }), signal)));
+      for (const page of pages) for (const line of page) {
+        if (line.product_id && line.source_rows?.length) products.add(line.product_id);
+      }
+    }
+    signal?.throwIfAborted();
+    const ids = [...products];
+    excelOrders.set(branch, { ids, expiresAt: Date.now() + 120_000 });
+    return ids;
+  }
+
   return {
+    clearExcelOrder() { excelOrders.clear(); },
+    async listExcel(options, signal) {
+      const { branch, cursor, limit } = options;
+      const ids = await excelOrder(branch, signal);
+      const alphabetical = { ...options, filters: { ...options.filters, order: defaultFilters.order }, cursor: null };
+      if (!ids) return { rows: await listPage({ ...alphabetical, cursor }, signal), ordered: false };
+      const rows = [];
+      for (let offset = cursor?.position || 0; offset < ids.length && rows.length < limit; offset += MAX_RESULTS) {
+        const window = ids.slice(offset, offset + MAX_RESULTS);
+        const page = await listPage({ ...alphabetical, ids: window, limit: window.length }, signal);
+        const byId = new Map(page.map(row => [row.id, row]));
+        window.forEach((id, index) => {
+          if (byId.has(id)) rows.push({ ...byId.get(id), excelPosition: offset + index + 1 });
+        });
+      }
+      return { rows: rows.slice(0, limit), ordered: true };
+    },
     async list(options, signal) {
       const { spec, cursor, mode, branch } = options;
       if (spec.globalSize || spec.mode === 'browse' || cursor && !cursor.match) {
@@ -333,11 +380,13 @@ function inventoryError(code, message) {
   return Object.assign(Error(message), { code });
 }
 
-export function rpcCatalogWriter(client, { photoOnly = false } = {}) {
+export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !photoOnly } = {}) {
   return {
-    photoOnly,
+    photoOnly, priceAllowed,
     async commit(intent, context, guard = () => {}) {
-      if (photoOnly && intent.kind !== 'image') throw inventoryError('permission', 'Esta sesión solo puede adjuntar fotos de producto.');
+      if ((photoOnly && intent.kind !== 'image' && intent.kind !== 'price') || (intent.kind === 'price' && !priceAllowed)) {
+        throw inventoryError('permission', 'Esta sesión no tiene permiso para ese cambio de catálogo.');
+      }
       const { imageName, records, ...command } = intent;
       const organization = context.organization.id;
       if (command.kind === 'image') {
@@ -450,7 +499,10 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   const online = () => context.demo || isOnline();
   const photoEditable = Boolean(writer && context.canOperate);
   const editable = photoEditable && !writer.photoOnly;
-  const mayEdit = kind => kind === 'image' ? photoEditable : editable;
+  const priceEditable = photoEditable && (writer.priceAllowed ?? editable);
+  const mayEdit = kind => kind === 'image' ? photoEditable : kind === 'price' ? priceEditable : editable;
+  const hasExcelOrder = branch => Boolean(source.listExcel && !context.scoped && !context.managed &&
+    context.branches.some(entry => entry.id === branch && entry.code === 'NUEVO_LEON'));
   const revision = () => { if (closed) throw inventoryError('session', 'La sesión de inventario terminó.'); };
 
   function invalidate(clear = false) {
@@ -516,7 +568,8 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     get(JSON.stringify(['detail', id, cursor]), abort => source.detail(id, abort, cursor), signal);
 
   return {
-    editable, photoEditable,
+    editable, photoEditable, priceEditable, hasExcelOrder,
+    refreshExcelOrder() { source.clearExcelOrder?.(); },
     hasTrace: Boolean(traceSource),
     trace(ids, branch, signal) {
       if (!traceSource) return Promise.resolve([]);
@@ -533,6 +586,8 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
       const branch = safeBranch(options.branch);
       if (!branch) return deniedBranch();
       if (spec.wait) return Promise.resolve({ rows: [], wait: spec.message });
+      const useExcel = filters.order === EXCEL_ORDER.id && spec.mode === 'browse' && hasExcelOrder(branch);
+      if (filters.order === EXCEL_ORDER.id && !useExcel) filters.order = defaultFilters.order;
       if (filters.size && !sizeKey(filters.size)) return Promise.resolve({ rows: [], wait: 'Escribe una talla entera o media válida.' });
       const suggestions = mode === 'suggestions' && spec.mode !== 'browse';
       const cap = suggestions ? MAX_RESULTS : Infinity;
@@ -542,16 +597,17 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
       return get(JSON.stringify(['list', filters, branch, cursor, count, mode]), async abort => {
         const branches = context.branches.filter(entry => branch === 'all' || entry.id === branch);
         if (!branches.length) return { rows: [], next: null, capped: false };
-        const data = await source.list({ filters, spec, branch, cursor, limit, mode }, abort);
+        const input = { filters, spec, branch, cursor, limit, mode };
+        const { rows: data, ordered } = useExcel ? await source.listExcel(input, abort) : { rows: await source.list(input, abort) };
         const page = data.slice(0, remaining);
         const last = page.at(-1);
         const more = data.length > remaining;
         const capped = more && count + remaining >= cap;
-        const next = more && !capped ? { id: last.id, value: last[filters.order.split(':')[0]],
+        const next = more && !capped ? ordered ? { position: last.excelPosition } : { id: last.id, value: last[(useExcel ? defaultFilters.order : filters.order).split(':')[0]],
           ...(last.searchMatch && { match: last.searchMatch }) } : null;
         return {
           rows: page.map(row => listItem(row, branches)), next,
-          capped, suggestions,
+          capped, suggestions, ordered,
         };
       }, signal);
     },

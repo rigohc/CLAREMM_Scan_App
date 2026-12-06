@@ -4,7 +4,7 @@ import {
 import { buildSizeMatrix, colorKey, EDIT_FIELDS, integrationStatus, productColors, productPresentation } from './inventory-domain.mjs';
 import { isDynamicType, productCategory, productTypes } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
-import { productPng } from './product-photo.mjs';
+import { CaptureProductPhoto } from './product-photo.mjs';
 
 const money = new Map();
 const integer = new Intl.NumberFormat('es-MX');
@@ -64,7 +64,7 @@ function ProductPhoto({ product, path, repository, signal, className = '' }) {
   return element;
 }
 
-export function ProductSummary({ presentation, repository, signal, quick, currency }) {
+export function ProductSummary({ presentation, repository, signal, quick, currency, editPrice }) {
   const { product, price, priceConflict, run } = presentation;
   const desc = description(product);
   return h('section', { class: 'product-summary' },
@@ -74,7 +74,9 @@ export function ProductSummary({ presentation, repository, signal, quick, curren
       h(quick ? 'h3' : 'h1', {}, product.estilo),
       h('p', { class: 'product-description' }, desc || [product.linea, product.sublinea].filter(Boolean).join(' · ')),
       ProductIntegrationStatus({ product })),
-    h('div', { class: 'product-price' }, h('span', {}, 'Precio de la corrida'), h('strong', {}, formatPrice(price,currency)),
+    h('div', { class: 'product-price' }, h('span', {}, 'Precio de la corrida'),
+      editPrice ? h('button', { type: 'button', class: 'inventory-price-action', onclick: editPrice, 'aria-label': 'Actualizar precio' },
+        h('strong', {}, formatPrice(price,currency))) : h('strong', {}, formatPrice(price,currency)),
       h('small', {}, priceConflict ? 'Precios distintos en las fichas de origen' : runLabel(run))));
 }
 
@@ -146,55 +148,62 @@ function changePreview(intent,currency) {
 
 export function ProductEditor({ kind, presentation, repository, detail, onSaved, currency }) {
   const product = presentation.product;
+  const changingPrice = kind === 'price';
   const blank = Object.fromEntries(Object.keys(EDIT_FIELDS).map(key => [key, product[key] || '']));
   let value = kind === 'fields' ? blank : kind === 'price' ? String(presentation.price ?? '') : kind === 'style' ? product.estilo : null;
-  let reason = '';
+  let reason = changingPrice ? 'Actualización de precio desde Inventario' : '';
   let pending;
+  let saving = false;
   const message = h('p', { role: 'alert', class: 'product-edit-message' });
   const fields = kind === 'fields'
     ? Object.entries(EDIT_FIELDS).map(([field, label]) => Input({ id: 'edit-' + field, label, value: blank[field],
       onInput: next => { value = { ...value, [field]: next }; pending = null; } }))
-    : kind === 'image'
-      ? h('label', { class: 'product-file' }, 'Toma o selecciona una foto de producto',
-        h('input', { type: 'file', accept: 'image/*', onchange: event => { value = event.target.files[0]; pending = null; } }))
-      : Input({ id: 'edit-value', label: kind === 'price' ? 'Precio · '+(currency || 'MXN') : 'Nuevo estilo', value,
-        onInput: next => { value = next; pending = null; } });
-  const review = Button({ label: 'Revisar alcance', kind: 'primary', onClick: async () => {
+    : Input({ id: 'edit-value', label: changingPrice ? 'Precio · '+(currency || 'MXN') : 'Nuevo estilo', value,
+      onInput: next => { value = next; pending = null; } });
+  async function save(intent) {
+    saving = true;
+    review.disabled = true;
+    message.textContent = 'Guardando y esperando confirmación…';
+    try {
+      await repository.commit(intent, true);
+      dialog.close();
+      Toast({ message: 'Cambio confirmado.' });
+      onSaved();
+    } catch (error) {
+      if (error.code === 'conflict' || error.code === 'duplicate') pending = null;
+      message.textContent = error.message;
+    } finally { saving = false; review.disabled = false; }
+  }
+  const review = Button({ label: changingPrice ? 'Guardar precio' : 'Revisar alcance', kind: 'primary', onClick: () => {
+    if (saving) return;
     try {
       message.textContent = '';
       const draft = kind === 'fields' ? Object.fromEntries(Object.entries(value).filter(([key, item]) => item !== blank[key])) : value;
-      if (!pending) {
-        review.disabled = true;
-        pending = repository.preview({ kind, value: kind === 'image' ? await productPng(draft) : draft, reason, productId: product.id }, detail);
-      }
-      const intent = pending;
-      ConfirmDialog({ title: 'Confirmar cambio',
+      const intent = pending ||= repository.preview({ kind, value: draft, reason, productId: product.id }, detail);
+      if (changingPrice && !intent.overwrite) { void save(intent); return; }
+      ConfirmDialog({ title: changingPrice ? 'Confirmar precio para la corrida' : 'Confirmar cambio',
         description: editScopes[intent.kind] + ' · ' + intent.records.length +
           (intent.records.length === 1 ? ' ficha en el alcance.' : ' fichas en el alcance.') +
           (intent.overwrite ? ' Se reemplazará el valor existente.' : ''),
-        content: changePreview(intent,currency), confirmLabel: 'Guardar cambio', onConfirm: async () => {
-          review.disabled = true;
-          message.textContent = 'Guardando y esperando confirmación…';
-          try {
-            await repository.commit(intent, true);
-            dialog.close();
-            Toast({ message: 'Cambio confirmado.' });
-            onSaved();
-          } catch (error) {
-            if (error.code === 'conflict' || error.code === 'duplicate') pending = null;
-            message.textContent = error.message;
-          } finally { review.disabled = false; }
-        } });
+        content: changePreview(intent,currency), confirmLabel: changingPrice ? 'Aplicar precio' : 'Guardar cambio', onConfirm: () => save(intent) });
     } catch (error) { message.textContent = error.message; }
-    finally { review.disabled = false; }
   } });
-  const labels = { fields: 'Editar información', price: 'Actualizar precio', style: 'Corregir código de estilo', image: 'Actualizar fotografía' };
+  const labels = { fields: 'Editar información', price: 'Actualizar precio', style: 'Corregir código de estilo' };
   const dialog = Drawer({ title: labels[kind],
     content: h('div', { class: 'product-form' }, fields,
-      Input({ id: 'edit-reason', label: 'Motivo del cambio', onInput: next => { reason = next; pending = null; } }), message),
+      changingPrice ? h('p', { class: 'product-help' }, `${product.estilo} · ${product.corrida || 'Sin corrida'}. El precio se aplica a todos los colores de esta corrida.`)
+        : Input({ id: 'edit-reason', label: 'Motivo del cambio', onInput: next => { reason = next; pending = null; } }), message),
     actions: [review] });
   dialog.classList.add('product-editor');
   return dialog;
+}
+
+export async function openInventoryPrice({ productId, repository, signal, currency, onSaved }) {
+  const detail = await repository.editScope({ id: productId, complete: false }, signal, 'price');
+  signal.throwIfAborted();
+  const product = detail.products.find(item => item.id === productId);
+  if (!product) throw Error('La ficha dejó de estar disponible.');
+  return ProductEditor({ kind: 'price', presentation: { product, price: product.precio }, repository, detail, currency, onSaved });
 }
 
 export function ProductImageManager({ presentation, repository, signal, edit }) {
@@ -202,12 +211,11 @@ export function ProductImageManager({ presentation, repository, signal, edit }) 
   return h('section', { class: 'product-tab-content' },
     h('div', { class: 'inventory-section-heading' }, h('div', {}, h('h2', {}, 'Fotografía de producto'),
       h('p', {}, presentation.product.estilo + ' · ' + presentation.product.color)),
-    edit && Button({ label: image.path ? 'Cambiar fotografía' : 'Agregar fotografía', icon: 'upload', onClick: edit })),
+    edit && Button({ label: 'Tomar foto', icon: 'camera', onClick: edit })),
     ProductPhoto({ product: presentation.product, path: image.path, repository, signal, className: 'product-photo--large' }),
     image.conflict && StatusBadge({ label: 'El color tiene más de una imagen en el catálogo', tone: 'warning' }),
     !image.path && h('p', { class: 'product-help' }, 'Este color aún no tiene fotografía.'),
-    h('p', { class: 'product-help' }, isDynamicType(productCategory(presentation.product))
-      ? 'La foto se asocia a esta presentación.' : 'La misma foto aplica a las corridas del estilo y color seleccionados.'));
+    h('p', { class: 'product-help' }, 'La misma foto aplica a las fichas del estilo y color seleccionados.'));
 }
 
 export function ProductHistory({ repository, presentation, branches, selectedBranch, signal }) {
@@ -300,6 +308,8 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     const branches = context.branches.filter(item => selectedBranch === 'all' || item.id === selectedBranch);
     const dynamic = isDynamicType(productCategory(product));
     const canEdit = repository.editable && isOnline() && !dynamic;
+    const canPrice = repository.priceEditable && isOnline() && !dynamic && sources.length > 0;
+    const canPhoto = repository.photoEditable && isOnline();
     const edit = kind => async () => {
       try {
         const editableDetail = kind === 'fields' ? detail : await repository.editScope(detail, paintSignal, kind);
@@ -312,6 +322,8 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
         if (!paintSignal.aborted) Toast({ tone: 'error', message: error.message });
       }
     };
+    const takePhoto = () => CaptureProductPhoto({ productId: product.id, style: product.estilo, color: product.color,
+      repository, onSaved: () => { notifyChange?.(); read(); } });
     const panels = {
       stock: () => ProductSizeMatrix({ presentation, branches }),
       general: () => h('section', { class: 'product-tab-content' },
@@ -321,7 +333,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
           ['Código de barras', product.codigo_barras], ['Plantilla', product.plantilla], ['Forro', product.forro],
           ['Suela', product.suela], ['Tacón', product.tacon], ['Catálogo', product.catalogo]])),
       variants: () => variantList(detail),
-      photos: () => ProductImageManager({ presentation, repository, signal: paintSignal, edit: repository.photoEditable && isOnline() ? edit('image') : null }),
+      photos: () => ProductImageManager({ presentation, repository, signal: paintSignal, edit: canPhoto ? takePhoto : null }),
       trace: () => ProductTrace({ repository, presentation, branch: selectedBranch, signal: paintSignal }),
       history: () => ProductHistory({ repository, presentation, branches: context.branches,
         selectedBranch, signal: paintSignal }),
@@ -335,8 +347,9 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     replaceContents(root,
       h('div', { class: 'product-breadcrumb' }, Button(quick ? { label: 'Abrir ficha completa', href: productHref(id), trailing: 'arrow' }
         : { label: 'Volver al inventario', href: '#/inventario', kind: 'quiet', icon: 'box' }),
-      !repository.editable && StatusBadge({ label: 'Solo consulta', tone: 'neutral', dot: false })),
-      ProductSummary({ presentation, repository, signal: paintSignal, quick, currency:context.organization?.currency }),
+      !repository.editable && !canPrice && !canPhoto && StatusBadge({ label: 'Solo consulta', tone: 'neutral', dot: false })),
+      ProductSummary({ presentation, repository, signal: paintSignal, quick, currency:context.organization?.currency,
+        editPrice: canPrice ? edit('price') : null }),
       detail.complete === false && h('div', { class: 'inventory-pages' },
         h('span', {}, 'Fichas físicas · Página ' + (page + 1) + '. Los saldos corresponden a esta página.'),
         h('div', {},
@@ -350,9 +363,10 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
         ProductRunSelector({ runs: presentation.runs, current: run, onChange: value => { selectedRun = value; paint(); } }),
         BranchSelector({ branches: context.branches, current: selectedBranch, id: 'product-branch', compact: false,
           onChange: value => { selectedBranch = value; paint(); } })),
-      canEdit && h('div', { class: 'product-edit-actions' },
-        Button({ label: 'Actualizar precio', disabled: !sources.length, onClick: edit('price') }),
-        Button({ label: 'Corregir estilo', onClick: edit('style') })),
+      (canEdit || canPrice || canPhoto) && h('div', { class: 'product-edit-actions' },
+        canPrice && Button({ label: 'Actualizar precio', onClick: edit('price') }),
+        canPhoto && Button({ label: 'Tomar foto', icon: 'camera', onClick: takePhoto }),
+        canEdit && Button({ label: 'Corregir estilo', onClick: edit('style') })),
       h('div', { class: 'product-tabs' }, Tabs({ id: unique, label: 'Información de la ficha', values: repository.hasTrace ? [...tabs, { id: 'trace', name: 'Trazabilidad' }] : tabs, current: tab,
         onChange: value => { tab = value; paint(); } })),
       h('section', { id: unique, role: 'tabpanel', 'aria-labelledby': unique + '-' + tab, tabindex: '0', class: 'product-tab-panel' }, panels[tab]()),

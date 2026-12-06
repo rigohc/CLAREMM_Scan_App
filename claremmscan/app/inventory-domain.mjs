@@ -43,6 +43,7 @@ export const ORDER_OPTIONS = [
   { id: 'marca:asc', name: 'Marca A–Z' }, { id: 'precio:desc', name: 'Mayor precio' },
   { id: 'precio:asc', name: 'Menor precio' },
 ];
+export const EXCEL_ORDER = { id: 'excel:asc', name: 'Orden del Excel' };
 export const defaultFilters = { query: '', marca: '', brandExact: false, color: '', linea: '', sublinea: '', size: '', saz: 'all', order: 'estilo:asc' };
 
 export function fieldsForQuery(value) {
@@ -61,7 +62,7 @@ export function normalizeFilters(value = {}) {
   if (filters.color) filters.color = colorKey(filters.color);
   filters.brandExact = Boolean(filters.marca && filters.brandExact === true);
   if (!['all', 'pending', 'loaded'].includes(filters.saz)) filters.saz = 'all';
-  if (!ORDER_OPTIONS.some(option => filters.order === option.id)) filters.order = defaultFilters.order;
+  if (filters.order !== EXCEL_ORDER.id && !ORDER_OPTIONS.some(option => filters.order === option.id)) filters.order = defaultFilters.order;
   return filters;
 }
 

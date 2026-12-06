@@ -125,6 +125,12 @@ function stubSupabase(userId = 'test-user') {
   const inventory = [{ id: 'fixture-product', estilo: '000034', marca: 'Marca de prueba', color: 'NEGRO', precio: 659,
     corrida: '18.0-21.5', linea: 'NIÑAS', estado: 'PENDIENTE EN SAZ', registry: [],
     variants: [{ id: 'v1', size: '21.0', levels: [{ branch_id: 'j', quantity: 4 }] }] }];
+  const orderedFixture = location.search.includes('inventory-order=1');
+  const northProduct = { ...inventory[0], updated_at: now, variants: [{ id: 'n-v1', size: '21.0', levels: [{ branch_id: 'n', quantity: 2 }] }] };
+  const orderedProducts = [northProduct, { ...northProduct, id: 'fixture-price-sibling', color: 'ROSA' },
+    { ...northProduct, id: 'fixture-photo-sibling', corrida: '22.0-26.0' },
+    ...Array.from({ length: 20 }, (_, i) => ({ ...northProduct, id: 'fixture-excel-' + i, estilo: 'ZZ' + String(i).padStart(2, '0') }))];
+  const orderedIds = ['fixture-excel-19', 'fixture-product', 'fixture-product', ...orderedProducts.slice(3,-1).map(row => row.id)];
   const photoScope = [
     { id: 'fixture-product', estilo: '000034', color: 'NEGRO', corrida: '18.0-21.5', imagen: '', updated_at: now },
     { id: 'fixture-photo-sibling', estilo: '034', color: 'NEGRO', corrida: '22.0-26.0', imagen: 'foto-vigente', updated_at: now },
@@ -148,7 +154,7 @@ function stubSupabase(userId = 'test-user') {
       onAuthStateChange: listener => { state.auth = listener; },
     },
     rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName, p_system: system,
-      p_branch: branch, p_value: value, p_definition: definition, p_product: photoProduct }, options) {
+      p_branch: branch, p_value: value, p_definition: definition, p_product: photoProduct, p_after: after }, options) {
       if (name === 'rastro_review_photo_scope') return { async abortSignal(signal) {
         signal.throwIfAborted();
         return { data: photoProduct === 'fixture-product' && options?.get ? photoScope : [] };
@@ -156,6 +162,12 @@ function stubSupabase(userId = 'test-user') {
       if (name === 'rastro_apply_catalog_command' && intent.kind === 'image') {
         state.photoCommand = intent;
         return Promise.resolve({ data: { eventId: intent.eventId, event: 'ImageAttached', updated: intent.records.length } });
+      }
+      if (name === 'rastro_apply_catalog_command' && intent.kind === 'price' && orderedFixture) {
+        state.priceCommand = intent;
+        const ids = new Set(intent.records.map(row => row.id));
+        for (const row of orderedProducts) if (ids.has(row.id)) row.precio = intent.value;
+        return Promise.resolve({ data: { eventId: intent.eventId, event: 'PriceConfirmed', updated: ids.size } });
       }
       if (name === 'rastro_catalog_review_rows') {
         const query = {
@@ -171,6 +183,12 @@ function stubSupabase(userId = 'test-user') {
       }
       return { async abortSignal(signal) {
         signal.throwIfAborted();
+        if (name === 'rastro_ops_batches') return { data: orderedFixture && branch === 'n'
+          ? [{ id: 'fixture-excel-cut', source_file: 'Orden del Excel · Norte.xlsx', summary: { lines: orderedIds.length + 1 } }] : [] };
+        if (name === 'rastro_ops_lines' && orderedFixture) return { data: [
+          ...orderedIds.map((id,i) => ({ position: i + 1, product_id: id, source_rows: [i + 2] })),
+          { position: orderedIds.length + 1, product_id: 'fixture-photo-sibling', source_rows: [] },
+        ].filter(item => item.position > after) };
         if (name === 'rastro_ops_stock') return { data: branch === 'j' ? [{
           product:'fixture-product', style:'000034', color:'NEGRO', size:'44.0', pairs:2, brand:'Marca de prueba', unit:'par',
         }] : [] };
@@ -235,20 +253,22 @@ function stubSupabase(userId = 'test-user') {
       let lower;
       let upper;
       let styles;
+      let pickedIds;
       const query = {
         select(value, options) { selected = value; head = options?.head; return query; },
-        eq() { return query; }, neq() { return query; }, gt() { return query; }, lte() { return query; }, like() { return query; }, ilike() { return query; },
+        eq(field, value) { if (field === 'id') pickedIds = [value]; return query; }, neq() { return query; }, gt() { return query; }, lte() { return query; }, like() { return query; }, ilike() { return query; },
         gte(field, value) { if (field === 'id') lower = value; return query; },
         lt(field, value) { if (field === 'id') upper = value; return query; },
         or() { return query; }, contains() { return query; },
-        in(field, values) { if (field === 'branch_id') scoped = values; if (field === 'estilo') styles = values; return query; },
+        in(field, values) { if (field === 'branch_id') scoped = values; if (field === 'estilo') styles = values; if (field === 'id') pickedIds = values; return query; },
         order() { return query; }, limit() { return query; }, range() { return query; }, abortSignal() { return query; },
         // oxlint-disable-next-line unicorn/no-thenable -- Emula la ejecución diferida de las consultas Supabase.
         then(resolve) {
           state.requests.push({ table, selected, scoped });
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
-            branches, products: selected.startsWith('id,estilo,color') ? (styles?.includes('304516') ? [importedGarment] : userId === 'draft-operator'
+            branches, products: selected.startsWith('id,estilo,color') ? (orderedFixture ? orderedProducts.filter(row =>
+              (!pickedIds || pickedIds.includes(row.id)) && (!styles || styles.includes(row.estilo))) : styles?.includes('304516') ? [importedGarment] : userId === 'draft-operator'
               ? styles?.includes('HR1732') && state.shoe ? [importedShoe, state.shoe] :
                 [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', linea:'ROPA CABALLERO DE LA 44 A LA 60', corrida:'44.00-60.00' }]
               : styles?.includes('VI3217') ? [{ id: 'fixture-vi3217', estilo: 'VI3217', color: 'CAMEL', corrida: '25.00-31.00',
@@ -671,11 +691,7 @@ async function run() {
     })()`);
     await until(() => evaluate("document.querySelector('#editor-fixture .product-price strong')?.textContent.includes('629')"));
     await click('#editor-fixture .product-edit-actions button:first-child');
-    await evaluate(`{
-      for (const [id,value] of [['edit-value','679'],['edit-reason','Prueba de confirmación']]) {
-        const input = document.getElementById(id);input.value=value;input.dispatchEvent(new Event('input'));
-      }
-    }`);
+    await evaluate("{const input=document.getElementById('edit-value');input.value='679';input.dispatchEvent(new Event('input'))}");
     await click('.product-editor .overlay-actions button');
     assert.ok(await evaluate("Array.from(document.querySelectorAll('dialog[open]')).at(-1).textContent.includes('2 fichas en el alcance')"));
     assert.ok(await evaluate("Array.from(document.querySelectorAll('dialog[open]')).at(-1).textContent.includes('Valor anterior') && Array.from(document.querySelectorAll('dialog[open]')).at(-1).textContent.includes('cos901-rosa')"));
@@ -783,8 +799,8 @@ async function run() {
     const photoActionProof = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
     await fs.writeFile(path.join(screenshotsDir, 'rastro-revision-tomar-foto.png'), Buffer.from(photoActionProof.data, 'base64'));
     await viewport(390);
-    const takeProductPhoto = async () => {
-      await click('#scan-take-product-photo');
+    const takeProductPhoto = async (selector = '#scan-take-product-photo') => {
+      await click(selector);
       await until(() => evaluate("document.querySelector('.review-photo video')?.videoWidth > 0 && !document.querySelector('#review-photo-capture').disabled"));
       await click('#review-photo-capture');
       await until(() => evaluate("document.querySelector('#review-photo-preview:not([hidden])')?.naturalWidth > 0 && document.querySelector('#review-photo-save:not(:disabled)')?.textContent==='Reemplazar foto existente'"));
@@ -811,6 +827,35 @@ async function run() {
     const scanBenchmark = process.env.RASTRO_SCAN_BENCHMARK === '1'
       ? await evaluate("import('../tests/rastro-scanner-browser.mjs').then(m=>m.scannerBenchmark())") : null;
     if (scanBenchmark) console.log(JSON.stringify({ scanBenchmark }));
+
+    await viewport(1440);
+    await go('/app/?scan-pilot=1&inventory-order=1#/inventario');
+    await ready('Inventario');
+    await until(() => evaluate("document.querySelector('#inventory-branch option[value=n]')"));
+    await evaluate("{const branch=document.querySelector('#inventory-branch');branch.value='n';branch.dispatchEvent(new Event('change'))}");
+    await until(() => evaluate("document.querySelector('#inventory-sort').value==='excel:asc' && document.querySelector('.inventory-open-product strong')?.textContent==='ZZ19'"));
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.inventory-open-product strong')].slice(0,3).map(row=>row.textContent)"), ['ZZ19','000034','ZZ00']);
+    await click('#inventory-next');
+    await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent==='ZZ18'"));
+    await click('#inventory-previous');
+    await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent==='ZZ19'"));
+    await click('[aria-label="Actualizar precio de 000034 NEGRO"]');
+    await until(() => evaluate("document.querySelector('#edit-value')?.value==='659'"));
+    await evaluate("{const price=document.querySelector('#edit-value');price.value='689';price.dispatchEvent(new Event('input'))}");
+    await click('.product-editor .overlay-actions button');
+    await until(() => evaluate("document.querySelector('dialog[open]:last-child')?.textContent.includes('2 fichas en el alcance')"));
+    assert.equal(await evaluate('window.fixture.priceCommand'), undefined);
+    await click('dialog[open]:last-child .overlay-actions button:last-child');
+    await until(() => evaluate("document.querySelector('[aria-label=\"Actualizar precio de 000034 NEGRO\"]')?.textContent.includes('689')"));
+    assert.deepEqual(await evaluate('window.fixture.priceCommand.records.map(row=>row.id)'), ['fixture-product','fixture-price-sibling']);
+    assert.equal(await evaluate('window.fixture.priceCommand.confirmed'), true);
+    await takeProductPhoto('[title="Tomar foto de 000034 NEGRO"]');
+    await click('#review-photo-save');
+    await until(() => evaluate("document.querySelector('.review-photo-dialog')?.textContent.includes('Foto guardada en 2 fichas.')"));
+    assert.deepEqual(await evaluate('window.fixture.photoCommand.records.map(row=>row.id)'), ['fixture-product','fixture-photo-sibling']);
+    assert.equal(await evaluate('window.fixture.receipts.length'), 0);
+    await click('dialog.review-photo-dialog .overlay-heading button');
+    console.log(JSON.stringify({ inventoryQuickActions: 'orden del Excel paginado, precio por corrida y foto por estilo y color desde Inventario' }));
 
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: cameraScript.identifier });
     const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + stubSupabase.toString() + ')()' });

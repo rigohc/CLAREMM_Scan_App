@@ -1,9 +1,10 @@
 import { navigate as navigateRoute } from './navigation.mjs';
-import { BranchSelector, Button, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, h, replaceContents } from './components.mjs';
-import { defaultFilters, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
-import { inventoryUnit, productCategory } from './size-runs.mjs';
+import { BranchSelector, Button, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, Toast, h, replaceContents } from './components.mjs';
+import { defaultFilters, EXCEL_ORDER, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
+import { inventoryUnit, isDynamicType, productCategory } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
-import { ProductDetail, ProductIntegrationStatus, formatPairs, formatPrice } from './product.mjs';
+import { ProductDetail, ProductIntegrationStatus, formatPairs, formatPrice, openInventoryPrice } from './product.mjs';
+import { CaptureProductPhoto } from './product-photo.mjs';
 
 const inventoryFilters = [
   ['marca', 'Marca', 'Ej. MIRLO'], ['color', 'Color', 'Ej. NEGRO'], ['linea', 'Línea', 'Ej. NIÑAS'],
@@ -25,6 +26,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   let productRequest;
   let quickRequest;
   let quickDialog;
+  let catalogRequest;
+  let catalogDialog;
   let network;
   let detailId;
   let detailTab;
@@ -112,7 +115,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
         onClick: () => switchView('cards') }));
     controls.replaceChildren(query,
       Button({ id: 'inventory-open-filters', label: count ? 'Filtros (' + count + ')' : 'Filtros', icon: 'filters', onClick: openFilters }),
-      Select({ id: 'inventory-sort', label: 'Orden', compact: true, current: filters.order, values: ORDER_OPTIONS, onChange: order => updateFilters({ order }) }),
+      Select({ id: 'inventory-sort', label: 'Orden', compact: true, current: filters.order,
+        values: repository.hasExcelOrder(branch) ? [EXCEL_ORDER, ...ORDER_OPTIONS] : ORDER_OPTIONS, onChange: order => updateFilters({ order }) }),
       tools);
     replaceContents(applied,
       BranchSelector({ branches: context.branches, current: branch, id: 'inventory-branch', onChange: onBranch }),
@@ -144,6 +148,38 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     quickRequest?.abort();
     quickDialog?.close();
     quickId = null;
+  }
+
+  function closeCatalogAction() {
+    catalogRequest?.abort();
+    if (catalogDialog?.open) catalogDialog.close();
+  }
+
+  async function editPrice(row) {
+    closeCatalogAction();
+    catalogRequest = new AbortController();
+    const { signal } = catalogRequest;
+    try {
+      catalogDialog = await openInventoryPrice({ productId: row.id, repository, signal,
+        currency: context.organization?.currency, onSaved: load });
+    } catch (error) {
+      if (!signal.aborted) Toast({ tone: 'error', message: error.message });
+    }
+  }
+
+  function priceCell(row) {
+    const price = formatPrice(row.precio, context.organization?.currency);
+    if (!repository.priceEditable || !isOnline() || isDynamicType(productCategory(row))) return price;
+    return h('button', { type: 'button', class: 'inventory-price-action', onclick: () => void editPrice(row),
+      'aria-label': 'Actualizar precio de ' + row.estilo + ' ' + row.color }, price);
+  }
+
+  function photoAction(row) {
+    return Button({ label: 'Tomar foto', icon: 'camera', kind: 'quiet', title: 'Tomar foto de ' + row.estilo + ' ' + row.color,
+      onClick: () => {
+        closeCatalogAction();
+        catalogDialog = CaptureProductPhoto({ productId: row.id, style: row.estilo, color: row.color, repository, onSaved: load });
+      } });
   }
 
   function selectRow(row, value) {
@@ -183,8 +219,9 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
         h('p', { class: 'inventory-card-context' }, [row.color, row.linea, row.corrida].filter(Boolean).join(' · ')),
         h('div', { class: 'inventory-card-footer' },
           stockIndicator(row, true),
-          h('span', {}, formatPrice(row.precio,context.organization?.currency)),
-          ProductIntegrationStatus({ product: row })))));
+          h('span', {}, priceCell(row)),
+          ProductIntegrationStatus({ product: row }),
+          repository.photoEditable && isOnline() && photoAction(row)))));
   }
   function table(rows) {
     const selectAll = h('input', { id: 'inventory-select-all', class: 'inventory-check', type: 'checkbox', 'aria-label': 'Seleccionar fichas de esta página',
@@ -203,15 +240,17 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       { label: 'Estilo', format: row => primaryAction(row) }, { label: 'Color', key: 'color' },
       { label: 'Marca', key: 'marca' }, { label: 'Corrida de ficha', format: row => row.corrida || '—' },
       { label: 'Existencia', numeric: true, format: row => stockIndicator(row, true) },
-      { label: 'Precio', numeric: true, format: row => formatPrice(row.precio,context.organization?.currency) },
+      { label: 'Precio', numeric: true, format: priceCell },
       { label: 'Estado SAZ', format: row => ProductIntegrationStatus({ product: row }) },
+      ...(repository.photoEditable && isOnline() ? [{ label: 'Fotografía', format: photoAction }] : []),
     ] }));
   }
 
   function renderStatus() {
     const count = lastData?.rows.length || 0;
     replaceContents(status,
-      h('p', {}, count ? count + (count === 1 ? ' ficha en esta página' : ' fichas en esta página') : ''),
+      h('p', {}, count ? count + (count === 1 ? ' ficha en esta página' : ' fichas en esta página') : '',
+        lastData?.ordered && ' · Fichas vinculadas al corte del Excel'),
       selected.size > 0 && h('div', { class: 'inventory-selection' },
         StatusBadge({ label: selected.size + ' seleccionadas', tone: 'info', dot: false }),
         selected.size === 1 && Button({ label: 'Abrir ficha', kind: 'quiet', onClick: () => navigate([...selected][0]) }),
@@ -263,6 +302,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     const branchChanged = branch !== view.branch;
     if (branchChanged) {
       branch = view.branch;
+      filters.order = repository.hasExcelOrder(branch) ? EXCEL_ORDER.id : defaultFilters.order;
       resetPage();
       selected.clear();
       initialized = false;
@@ -301,7 +341,9 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   }
 
   panel.append(PageHeader({ title: 'Inventario', description: 'Catálogo, corridas y existencias por sucursal.',
-    actions: [Button({ label: 'Actualizar', icon: 'refresh', id: 'inventory-refresh', onClick: () => { repository.invalidate(); load(); } })] }),
+    actions: [Button({ label: 'Actualizar', icon: 'refresh', id: 'inventory-refresh', onClick: () => {
+      repository.refreshExcelOrder(); repository.invalidate(); resetPage(); load();
+    } })] }),
     connection, h('section', { class: 'inventory-list panel' }, controls, applied, status, results));
   return {
     mount, openFilters,
@@ -313,6 +355,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       if (quickDialog?.open) quickDialog.querySelector('.product-detail')?.refresh();
     },
     leave() {
+      closeCatalogAction();
       closeQuick();
       if (detailId) {
         productRequest?.abort();

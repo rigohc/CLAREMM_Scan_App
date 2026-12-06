@@ -20,6 +20,8 @@
 .inventory-open-product small{color:var(--color-muted);font-size:var(--text-xs);margin-top:var(--space-2xs)}
 .inventory-open-product svg{flex-shrink:0}
 .inventory-open-product:hover strong{text-decoration:underline}
+.inventory-price-action{background:none;border:0;padding:var(--space-xs);color:var(--color-forest);font:inherit;text-decoration:underline;text-underline-offset:.2em;cursor:pointer}
+.inventory-price-action:hover{background:var(--color-forest-soft);border-radius:var(--radius-panel)}
 .inventory-table .data-table{min-width:0}
 .inventory-table .data-table th,.inventory-table .data-table td{white-space:normal;overflow-wrap:anywhere}
 .inventory-table .data-table th:first-child,.inventory-table .data-table td:first-child{width:2.5rem;padding:var(--space-xs)}
