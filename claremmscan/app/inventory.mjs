@@ -27,6 +27,10 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     if (INVENTORY_PAGE_SIZES.includes(preferred)) pageSize = preferred;
   } catch { /* The preference is optional on devices that block storage. */ }
   let total = null;
+  let counting;
+  let latestOptions;
+  let jumpToEnd = false;
+  let countFailed = false;
   let searchMatch;
   let searchStyles;
   let mode = 'catalog';
@@ -88,6 +92,9 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     page = 0;
     cursors = [null];
     total = null;
+    countFailed = jumpToEnd = false;
+    counting?.abort();
+    counting = latestOptions = null;
     searchMatch = searchStyles = undefined;
   }
   function completeSearch() {
@@ -375,6 +382,33 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     load();
   }
 
+  function requestTotal() {
+    if (counting || !latestOptions || !lastData?.rows.length || !isOnline()) return;
+    const controller = new AbortController();
+    counting = controller;
+    countFailed = false;
+    if (!waiting) renderPagination(lastData);
+    const budget = latestOptions.filters.order === EXCEL_ORDER.id ? 15_000 : 6_500;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(budget)]);
+    void repository.total(latestOptions, lastData, signal).then(count => {
+      if (!controller.signal.aborted) {
+        if (count === null) countFailed = true;
+        else total = count;
+      }
+    }).catch(() => { if (!controller.signal.aborted) countFailed = true; }).finally(() => {
+      if (counting !== controller) return;
+      counting = null;
+      const last = total === null ? page : Math.max(0, Math.ceil(total / pageSize) - 1);
+      if (jumpToEnd && last !== page) {
+        jumpToEnd = false;
+        turnPage(last);
+      } else {
+        jumpToEnd = false;
+        if (!waiting && lastData) renderPagination(lastData);
+      }
+    });
+  }
+
   function renderPagination(data) {
     if (!data.rows.length) { replaceContents(pagination); return; }
     const pages = total === null ? null : Math.ceil(total / pageSize);
@@ -397,7 +431,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     replaceContents(pagination, h('div', { class: 'inventory-pages' },
       h('span', {}, `${page * pageSize + 1}–${page * pageSize + data.rows.length} ${total === null ? 'fichas' : 'de ' + total + ' fichas'}`,
         ` · Página ${page + 1}` + (pages ? ` de ${pages}` : ''),
-        data.capped ? ' · Hay más coincidencias en el catálogo' : data.suggestions ? ' · Sugerencias' : total === null ? ' · Total pendiente' : ''),
+        data.capped ? ' · Hay más coincidencias en el catálogo' : data.suggestions ? ' · Sugerencias' :
+          total === null ? jumpToEnd ? ' · Buscando la última página…' : counting ? ' · Calculando total…' : ' · Total pendiente' : ''),
       h('div', { class: 'inventory-navigation' },
         nav('Primera', 'inventory-first', 0, page === 0), nav('Anterior', 'inventory-previous', page - 1, page === 0),
         ...Array.from({ length: shown }, (_, index) => {
@@ -405,7 +440,14 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
           return h('button', { type: 'button', class: 'button button--quiet', 'aria-label': 'Página ' + (target + 1),
             'aria-current': target === page ? 'page' : null, onclick: () => turnPage(target) }, target + 1);
         }),
-        nav('Siguiente', 'inventory-next', page + 1, !data.next), nav('Última', 'inventory-last', (pages || 0) - 1, !pages || page === pages - 1)),
+        nav('Siguiente', 'inventory-next', page + 1, !data.next),
+        Button({ label: 'Última', id: 'inventory-last', disabled: data.suggestions || (pages ? page === pages - 1 : !isOnline() || jumpToEnd),
+          onClick: () => {
+            if (pages) { turnPage(pages - 1); return; }
+            jumpToEnd = true;
+            requestTotal();
+            renderPagination(data);
+          } })),
       !data.suggestions && h('div', { class: 'inventory-page-settings' }, size, direct)),
     data.suggestions && Button({ label: 'Buscar en todo el catálogo', kind: 'quiet', onClick: completeSearch }));
   }
@@ -437,6 +479,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     const accept = data => {
       waiting = false;
       if (data.next) cursors[page + 1] = data.next;
+      latestOptions = options;
       searchMatch = data.searchMatch;
       searchStyles = data.searchStyles;
       setSearchStatus('');
@@ -445,11 +488,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
         if (!data.next && (page === 0 || cursors[page])) {
           total = page * pageSize + data.rows.length;
           renderPagination(data);
-        } else if (total === null) {
-          void repository.total(options, data, AbortSignal.any([signal, AbortSignal.timeout(3500)])).then(count => {
-            if (!signal.aborted && count !== null) { total = count; renderPagination(data); }
-          }).catch(() => { /* Keep the keyset controls when the total is unavailable. */ });
-        }
+        } else if (total === null && !countFailed) requestTotal();
         if (data.next && isOnline() && !navigator.connection?.saveData) {
           const next = { ...options, cursor: data.next, offset: 0, count: (page + 1) * pageSize, searchMatch, searchStyles };
           setTimeout(() => {
@@ -553,6 +592,9 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       if (quickDialog?.open) quickDialog.querySelector('.product-detail')?.refresh();
     },
     leave() {
+      counting?.abort();
+      counting = null;
+      jumpToEnd = false;
       visiblePhotos?.abort();
       initialized = false;
       if (pendingDialog?.open) pendingDialog.close();

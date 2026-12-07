@@ -148,7 +148,11 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     const lean = projection !== 'full';
     const embeds = lean ? [projection === 'ids' ? 'id' : 'id,estilo,color,marca,precio'] : [BASE_COLUMNS, registry, LEVELS];
     if (lean && filters.saz !== 'all') embeds.push(REGISTRY);
-    if (size || hasBranch) embeds.push('matched:product_variants!inner(id' + (hasBranch ? ',present:inventory_levels!inner(branch_id)' : '') + ')');
+    if (size || hasBranch) {
+      const matched = projection === 'ids' ? hasBranch ? 'present:inventory_levels!inner()' : ''
+        : 'id' + (hasBranch ? ',present:inventory_levels!inner(branch_id)' : '');
+      embeds.push('matched:product_variants!inner(' + matched + ')');
+    }
     if (spec.globalSize) {
       embeds.push(hasBranch ? 'global_size:product_variants(present:inventory_levels!inner())' : 'global_size:product_variants()');
     }
