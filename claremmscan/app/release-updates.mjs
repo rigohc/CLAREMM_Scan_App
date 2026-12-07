@@ -15,7 +15,7 @@ export function createReleaseUpdates({ safeToReload }) {
   const state = h('p', { role: 'status', class: 'release-status' });
   const timestamp = h('p', { class: 'release-checked' });
   const button = Button({ label: 'Buscar actualizaciones', onClick: () => void check(true) });
-  const panel = h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Versión de Rastro'),
+  const panel = h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Versión y actualizaciones'),
     h('p', { title: sha || release }, version ? version + (sha ? ' · ' + sha.slice(0, 12) : ' · ' + release.slice(0, 12)) : 'Desarrollo local'),
     state, timestamp, button);
   const notice = h('aside', { class: 'release-notice', role: 'status', hidden: true });
