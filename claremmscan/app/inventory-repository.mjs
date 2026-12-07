@@ -1,5 +1,5 @@
 import {
-  DETAIL_PAGE_SIZE, EDIT_FIELDS, EXCEL_ORDER, LOADED_SAZ, MAX_EDIT_RECORDS, MAX_RESULTS, PAGE_SIZE, PENDING_SAZ, colorKey, defaultFilters, fieldsForQuery,
+  DETAIL_PAGE_SIZE, EDIT_FIELDS, EXCEL_ORDER, INVENTORY_PAGE_SIZES, LOADED_SAZ, MAX_EDIT_RECORDS, MAX_RESULTS, PAGE_SIZE, PENDING_SAZ, colorKey, defaultFilters, fieldsForQuery,
   identitySpellings, listItem, lookup, normalizeFilters, runStyleKey, sizeKey, styleKey, legacyRunKey,
 } from './inventory-domain.mjs';
 
@@ -76,9 +76,11 @@ function applySaz(builder, saz) {
 }
 
 async function request(builder, signal) {
-  const { data, error } = await (signal ? builder.abortSignal(signal) : builder);
-  if (error) throw Object.assign(new Error(error.message || 'La consulta de inventario falló.'), { code: error.code });
-  return data || [];
+  const response = await (signal ? builder.abortSignal(signal) : builder);
+  if (response.error) throw Object.assign(new Error(response.error.message || 'La consulta de inventario falló.'), {
+    code: response.error.code, status: response.status,
+  });
+  return response.data || [];
 }
 
 export function scanPresentationCatalog(client, organization, invalidate) {
@@ -121,7 +123,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
   const organization = context.organization.id;
   const branches = context.branches.map(branch => branch.id);
   const excelOrders = new Map();
-  const products = columns => client.from('products').select(columns).eq('organization_id', organization).eq('activo', true);
+  const products = (columns, selection) => client.from('products').select(columns, selection).eq('organization_id', organization).eq('activo', true);
   const scopedCatalog = (args, signal) => request(client.rpc('rastro_branch_catalog', {
     p_org: organization, p_style: null, p_ids: null, ...args,
   }), signal);
@@ -135,20 +137,24 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       : query.in(alias + '.size', sizeSpellings(size));
   };
 
-  async function listPage({ filters, spec, branch, cursor, limit, ids }, signal, match, styles = []) {
+  function listQuery({ filters, spec, branch, ids }, match, styles, projection) {
     const size = sizeKey(filters.size) || dynamicSizeKey(filters.size);
     const hasBranch = branch !== 'all' && (spec.mode === 'browse' || Boolean(size) || Boolean(spec.globalSize));
     const withSaz = match && match !== 'brand' && !context.managed && !context.scoped &&
       context.branches.some(entry => entry.code === 'JUAREZ' && (branch === 'all' || branch === entry.id));
     const registry = withSaz ? 'registry:saz_product_registry(id,estilo,color,reported:saz_registered_stock(quantity))' : REGISTRY;
-    const embeds = [BASE_COLUMNS, registry, LEVELS];
+    const lean = projection !== 'full';
+    const embeds = lean ? ['id,estilo,color,marca,precio'] : [BASE_COLUMNS, registry, LEVELS];
+    if (lean && filters.saz !== 'all') embeds.push(REGISTRY);
     if (size || hasBranch) embeds.push('matched:product_variants!inner(id' + (hasBranch ? ',present:inventory_levels!inner(branch_id)' : '') + ')');
     if (spec.globalSize) {
       embeds.push(hasBranch ? 'global_size:product_variants(present:inventory_levels!inner())' : 'global_size:product_variants()');
     }
-    let query = scope(products(embeds.join(',')), branch).eq('registry.organization_id', organization);
+    let query = products(embeds.join(','), projection === 'count' ? { count: 'exact', head: true } : undefined);
+    if (!lean) query = scope(query, branch);
+    if (!lean || filters.saz !== 'all') query = query.eq('registry.organization_id', organization);
     if (ids) query = query.in('id', ids);
-    if (withSaz) query = scope(query, branch, 'registry.reported').gt('registry.reported.quantity', 0);
+    if (withSaz && !lean) query = scope(query, branch, 'registry.reported').gt('registry.reported.quantity', 0);
     if (hasBranch) query = query.eq('matched.present.branch_id', branch).gt('matched.present.quantity', 0);
     if (size) query = sizeFilter(query, 'matched', size);
     if (spec.globalSize) {
@@ -172,13 +178,27 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     if (match === 'barcode') query = query.eq('codigo_barras', spec.rawTerms[0]);
     if (match === 'brand') query = query.in('marca', [...new Set([spec.rawTerms[0], spec.terms[0]])]);
     if (match === 'prefix') query = query.in('estilo', styles);
-    if (match === 'full-prefix') query = query.ilike('estilo', like(spec.rawTerms[0]));
+    if (match === 'full-prefix') query = normalizedKeys ? query.like('rastro_inventory_style', like(styleKey(spec.rawTerms[0]))) :
+      query.ilike('estilo', like(spec.rawTerms[0]));
     query = applySaz(applyText(query, spec, normalizedKeys, Boolean(match)), filters.saz);
     if (filters.saz !== 'all') query = query.neq('source_system', 'rastro_dynamic_catalog');
+    return { query, registry, withSaz };
+  }
+
+  async function listPage(options, signal, match, styles = []) {
+    const { filters, spec, branch, cursor, limit, offset } = options;
+    const lean = spec.mode !== 'browse' || offset > 0;
+    const { query: filtered, registry, withSaz } = listQuery(options, match, styles, lean ? 'keys' : 'full');
     const [column, direction] = filters.order.split(':');
     const ascending = direction === 'asc';
-    query = afterCursor(query, column, direction, cursor);
-    return request(query.order(column, { ascending }).order('id', { ascending }).limit(limit), signal);
+    const query = afterCursor(filtered, column, direction, cursor).order(column, { ascending }).order('id', { ascending });
+    const rows = await request(offset > 0 ? query.range(offset, offset + limit - 1) : query.limit(limit), signal);
+    if (!lean || !rows.length) return rows;
+    let detail = scope(products([BASE_COLUMNS, registry, LEVELS].join(',')), branch)
+      .eq('registry.organization_id', organization).in('id', rows.map(row => row.id));
+    if (withSaz) detail = scope(detail, branch, 'registry.reported').gt('registry.reported.quantity', 0);
+    const hydrated = new Map((await request(detail, signal)).map(row => [row.id, row]));
+    return rows.flatMap(row => hydrated.has(row.id) ? [hydrated.get(row.id)] : []);
   }
 
   async function excelOrder(branch, signal) {
@@ -209,27 +229,64 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     return ids;
   }
 
+  async function styleHints(spec, branch, signal) {
+    const target = branch === 'all' ? branches[0] : branch;
+    try {
+      return target ? await request(client.rpc('rastro_scan_style_hints', {
+        p_org: organization, p_branch: target, p_style: styleKey(spec.rawTerms[0]), p_prefix: true,
+      }, { get: true }), signal) : [];
+    } catch (error) {
+      if (!['PGRST202', '42501'].includes(error.code)) throw error;
+      return [];
+    }
+  }
+
   return {
     clearExcelOrder() { excelOrders.clear(); },
+    async count(options, match, styles, signal) {
+      const { query } = listQuery(options, match, styles, 'count');
+      const response = await query.abortSignal(signal);
+      if (response.error) throw Object.assign(Error('No se pudo contar las fichas.'), { code: response.error.code });
+      return Number.isInteger(response.count) ? response.count : null;
+    },
+    async countExcel(options, signal) {
+      const ids = await excelOrder(options.branch, signal);
+      const filters = { ...options.filters, order: defaultFilters.order };
+      if (!ids) return this.count({ ...options, filters }, undefined, [], signal);
+      let total = 0;
+      const pageSize = 100;
+      for (let offset = 0; offset < ids.length; offset += pageSize * 4) {
+        const windows = Array.from({ length: 4 }, (_, index) => ids.slice(offset + index * pageSize, offset + (index + 1) * pageSize)).filter(ids => ids.length);
+        const counts = await Promise.all(windows.map(ids => this.count({ ...options, filters, ids }, undefined, [], signal)));
+        if (counts.some(count => count === null)) return null;
+        total += counts.reduce((sum, count) => sum + count, 0);
+      }
+      return total;
+    },
     async listExcel(options, signal) {
       const { branch, cursor, limit } = options;
       const ids = await excelOrder(branch, signal);
       const alphabetical = { ...options, filters: { ...options.filters, order: defaultFilters.order }, cursor: null };
       if (!ids) return { rows: await listPage({ ...alphabetical, cursor }, signal), ordered: false };
       const rows = [];
+      let skip = cursor ? 0 : options.offset || 0;
       for (let offset = cursor?.position || 0; offset < ids.length && rows.length < limit; offset += MAX_RESULTS) {
         const window = ids.slice(offset, offset + MAX_RESULTS);
-        const page = await listPage({ ...alphabetical, ids: window, limit: window.length }, signal);
+        const page = await listPage({ ...alphabetical, ids: window, limit: window.length, offset: 0 }, signal);
         const byId = new Map(page.map(row => [row.id, row]));
         window.forEach((id, index) => {
-          if (byId.has(id)) rows.push({ ...byId.get(id), excelPosition: offset + index + 1 });
+          if (!byId.has(id)) return;
+          if (skip > 0) skip--;
+          else rows.push({ ...byId.get(id), excelPosition: offset + index + 1 });
         });
       }
       return { rows: rows.slice(0, limit), ordered: true };
     },
     async list(options, signal) {
-      const { spec, cursor, mode, branch } = options;
-      if (spec.globalSize || spec.mode === 'browse' || cursor && !cursor.match) {
+      const { spec, cursor, mode, branch, searchMatch, searchStyles } = options;
+      const tagged = (rows, match, styles) => rows.map(row => ({ ...row, searchMatch: match, ...(styles && { searchStyles: styles }) }));
+      if (searchMatch && searchMatch !== 'text') return tagged(await listPage(options, signal, searchMatch, searchStyles), searchMatch, searchStyles);
+      if (spec.globalSize || spec.mode === 'browse' || searchMatch === 'text' || cursor && !cursor.match) {
         return listPage(options, signal);
       }
       const match = cursor?.match || 'style';
@@ -238,9 +295,15 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         if (rows.length || cursor) return rows.map(row => ({ ...row, searchMatch: match }));
       }
       if (spec.mode === 'text') {
-        if (mode === 'suggestions' && spec.terms.length === 1) {
+        if (/^[A-Z]{3,}$/.test(spec.terms[0])) {
           const brands = await listPage(options, signal, 'brand');
           if (brands.length) return brands.map(row => ({ ...row, searchMatch: 'brand' }));
+          const hints = await styleHints(spec, branch, signal);
+          if (hints.length) {
+            const prefix = hints.length < 12 || mode === 'suggestions' ? 'prefix' : 'full-prefix';
+            const matches = await listPage(options, signal, prefix, hints);
+            if (matches.length) return tagged(matches, prefix, hints);
+          }
         }
         return listPage(options, signal);
       }
@@ -248,13 +311,11 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         const hintBranch = branch === 'all' ? branches[0] : branch;
         if (hintBranch && match !== 'full-prefix') {
           try {
-            const styles = await request(client.rpc('rastro_scan_style_hints', {
-              p_org: organization, p_branch: hintBranch, p_style: styleKey(spec.rawTerms[0]), p_prefix: true,
-            }, { get: true }), signal);
+            const styles = await styleHints(spec, branch, signal);
             if (styles.length && (mode === 'suggestions' || styles.length < 12)) {
-              return (await listPage(options, signal, 'prefix', styles)).map(row => ({ ...row, searchMatch: 'prefix' }));
+              return tagged(await listPage(options, signal, 'prefix', styles), 'prefix', styles);
             }
-            if (!styles.length) return (await listPage(options, signal, 'barcode')).map(row => ({ ...row, searchMatch: 'barcode' }));
+            if (!styles.length && mode === 'suggestions') return tagged(await listPage(options, signal, 'barcode'), 'barcode');
           } catch (error) {
             if (!['PGRST202', '42501'].includes(error.code)) throw error;
           }
@@ -512,6 +573,21 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     else for (const entry of cache.values()) entry.at = 0;
   }
 
+  function invalidateProducts(intent) {
+    if (!['price', 'image'].includes(intent.kind)) { invalidate(true); return; }
+    const affected = new Set(intent.records.map(row => row.id));
+    for (const [key, entry] of cache) {
+      const [type, scope] = JSON.parse(key);
+      const rows = type === 'list' ? entry.value.rows : type === 'detail' ? entry.value?.products : [];
+      if ((type === 'detail' && affected.has(scope)) || rows?.some(row => affected.has(row.id)) ||
+        (intent.kind === 'price' && type === 'list' && scope.order.startsWith('precio:'))) cache.delete(key);
+    }
+    for (const [key, entry] of reads) {
+      const [type] = JSON.parse(key);
+      if (type === 'detail' || type === 'list') { entry.controller.abort(); reads.delete(key); }
+    }
+  }
+
   function get(key, fetch, signal, maxAge = Infinity) {
     revision();
     if (signal?.aborted) return Promise.reject(signal.reason);
@@ -567,6 +643,24 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   const detailPage = (id, signal, cursor = null) =>
     get(JSON.stringify(['detail', id, cursor]), abort => source.detail(id, abort, cursor), signal);
 
+  function listRequest(options) {
+    const { cursor = null, count = 0, mode = 'catalog', offset = 0, searchMatch, searchStyles } = options;
+    const pageSize = INVENTORY_PAGE_SIZES.includes(options.pageSize) ? options.pageSize : PAGE_SIZE;
+    const filters = normalizeFilters(options.filters);
+    const spec = fieldsForQuery(filters.query);
+    const branch = safeBranch(options.branch);
+    const useExcel = filters.order === EXCEL_ORDER.id && spec.mode === 'browse' && hasExcelOrder(branch);
+    if (filters.order === EXCEL_ORDER.id && !useExcel) filters.order = defaultFilters.order;
+    const suggestions = mode === 'suggestions' && spec.mode !== 'browse';
+    const cap = suggestions ? MAX_RESULTS : Infinity;
+    const remaining = Math.min(pageSize, cap - count);
+    const cursorMatch = cursor?.match;
+    const input = { filters, spec, branch, cursor, limit: remaining + 1, mode, offset,
+      searchMatch: searchMatch || cursorMatch, searchStyles: searchStyles || cursor?.styles };
+    return { input, suggestions, cap, remaining, useExcel, count,
+      key: JSON.stringify(['list', filters, branch, cursor, count, mode, pageSize, offset, searchMatch, searchStyles]) };
+  }
+
   return {
     editable, photoEditable, priceEditable, hasExcelOrder,
     refreshExcelOrder() { source.clearExcelOrder?.(); },
@@ -579,35 +673,37 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     },
     invalidate,
     close() { closed = true; invalidate(true); writes.clear(); },
+    peekList(options) {
+      const saved = cache.get(listRequest(options).key);
+      return saved?.expiresAt > now() ? { data: saved.value, fresh: now() - saved.at < retention } : null;
+    },
+    total(options, data, signal) {
+      const { input, useExcel } = listRequest(options);
+      if (data.suggestions || data.wait || !input.branch || !source.count) return Promise.resolve(null);
+      const key = JSON.stringify(['total', input.filters, input.branch, data.searchMatch, data.searchStyles]);
+      return get(key, abort => useExcel && source.countExcel ? source.countExcel(input, abort) :
+        source.count(input, data.searchMatch === 'text' ? undefined : data.searchMatch, data.searchStyles || [], abort), signal);
+    },
     list(options, signal) {
-      const { cursor = null, count = 0, mode = 'catalog' } = options;
-      const filters = normalizeFilters(options.filters);
-      const spec = fieldsForQuery(filters.query);
-      const branch = safeBranch(options.branch);
+      const { input, suggestions, cap, remaining, useExcel, key, count } = listRequest(options);
+      const { filters, spec, branch } = input;
       if (!branch) return deniedBranch();
       if (spec.wait) return Promise.resolve({ rows: [], wait: spec.message });
-      const useExcel = filters.order === EXCEL_ORDER.id && spec.mode === 'browse' && hasExcelOrder(branch);
-      if (filters.order === EXCEL_ORDER.id && !useExcel) filters.order = defaultFilters.order;
-      if (filters.size && !sizeKey(filters.size)) return Promise.resolve({ rows: [], wait: 'Escribe una talla entera o media válida.' });
-      const suggestions = mode === 'suggestions' && spec.mode !== 'browse';
-      const cap = suggestions ? MAX_RESULTS : Infinity;
-      const remaining = Math.min(PAGE_SIZE, cap - count);
+      if (filters.size && !dynamicSizeKey(filters.size)) return Promise.resolve({ rows: [], wait: 'Escribe una talla válida.' });
       if (remaining <= 0) return Promise.resolve({ rows: [], next: null });
-      const limit = remaining + 1;
-      return get(JSON.stringify(['list', filters, branch, cursor, count, mode]), async abort => {
+      return get(key, async abort => {
         const branches = context.branches.filter(entry => branch === 'all' || entry.id === branch);
         if (!branches.length) return { rows: [], next: null, capped: false };
-        const input = { filters, spec, branch, cursor, limit, mode };
         const { rows: data, ordered } = useExcel ? await source.listExcel(input, abort) : { rows: await source.list(input, abort) };
         const page = data.slice(0, remaining);
         const last = page.at(-1);
         const more = data.length > remaining;
         const capped = more && count + remaining >= cap;
         const next = more && !capped ? ordered ? { position: last.excelPosition } : { id: last.id, value: last[(useExcel ? defaultFilters.order : filters.order).split(':')[0]],
-          ...(last.searchMatch && { match: last.searchMatch }) } : null;
+          ...(last.searchMatch && { match: last.searchMatch }), ...(last.searchStyles && { styles: last.searchStyles }) } : null;
         return {
           rows: page.map(row => listItem(row, branches)), next,
-          capped, suggestions, ordered,
+          capped, suggestions, ordered, searchMatch: last?.searchMatch || (spec.mode === 'browse' ? null : 'text'), searchStyles: last?.searchStyles,
         };
       }, signal);
     },
@@ -690,7 +786,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
         if (receipt?.eventId !== intent.eventId || receipt.event !== intent.event || receipt.updated !== intent.records.length) {
           throw inventoryError('receipt', 'El servidor no confirmó el cambio. Vuelve a consultar e intenta con la misma operación.');
         }
-        invalidate(true);
+        invalidateProducts(intent);
         onChange(receipt);
         return receipt;
       }).finally(() => writes.delete(intent.eventId));

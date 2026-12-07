@@ -1,10 +1,11 @@
 import { navigate as navigateRoute } from './navigation.mjs';
 import { BranchSelector, Button, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, Toast, h, replaceContents } from './components.mjs';
-import { defaultFilters, EXCEL_ORDER, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
+import { defaultFilters, EXCEL_ORDER, INVENTORY_PAGE_SIZES, INVENTORY_SEARCH_DELAY, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
 import { inventoryUnit, isDynamicType, productCategory } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { ProductDetail, ProductIntegrationStatus, formatPairs, formatPrice, openInventoryPrice } from './product.mjs';
 import { CaptureProductPhoto } from './product-photo.mjs';
+import { userError } from './errors.mjs';
 
 const inventoryFilters = [
   ['marca', 'Marca', 'Ej. MIRLO'], ['color', 'Color', 'Ej. NEGRO'], ['linea', 'Línea', 'Ej. NIÑAS'],
@@ -18,6 +19,15 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   let display = matchMedia('(width < 48rem)').matches ? 'cards' : 'table';
   let branch = 'all';
   let page = 0;
+  const pagePreference = 'rastro-inventory-page:' + JSON.stringify([context.organization.id, context.user?.id]);
+  let pageSize = PAGE_SIZE;
+  try {
+    const preferred = Number(localStorage.getItem(pagePreference));
+    if (INVENTORY_PAGE_SIZES.includes(preferred)) pageSize = preferred;
+  } catch { /* The preference is optional on devices that block storage. */ }
+  let total = null;
+  let searchMatch;
+  let searchStyles;
   let mode = 'catalog';
   let cursors = [null];
   let selected = new Set();
@@ -36,6 +46,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   let waiting = false;
 
   const results = h('div', { class: 'inventory-results', 'aria-live': 'polite' });
+  const pagination = h('div', { class: 'inventory-pagination' });
+  const searchStatus = h('span', { class: 'inventory-search-status', role: 'status' });
   const controls = h('div', { class: 'inventory-controls' });
   const applied = h('div', { class: 'inventory-applied' });
   const tools = h('div', { class: 'inventory-view-controls' });
@@ -45,13 +57,16 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     placeholder: 'Estilo, marca, color, talla o código de barras',
     onInput: value => {
       filters.query = value;
-      mode = 'suggestions';
+      mode = value.trim() ? 'suggestions' : 'catalog';
       selected.clear();
       resetPage();
       request?.abort();
       clearTimeout(debounce);
-      debounce = setTimeout(load, globalThis.ClaremmInventorySearch.LIMITS.DEBOUNCE_MS);
+      if (!value.trim()) { load(); return; }
+      setSearchStatus('Escribiendo…', true);
+      debounce = setTimeout(load, INVENTORY_SEARCH_DELAY);
     } });
+  query.append(searchStatus);
   const input = query.querySelector('input');
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter') {
@@ -65,6 +80,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   function resetPage() {
     page = 0;
     cursors = [null];
+    total = null;
+    searchMatch = searchStyles = undefined;
   }
   function completeSearch() {
     mode = 'catalog';
@@ -132,6 +149,14 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     document.getElementById(next === 'table' ? 'inventory-table-view' : 'inventory-card-view')?.focus({ preventScroll: true });
   }
 
+  function setSearchStatus(message, stale = false) {
+    searchStatus.textContent = message;
+    results.inert = stale;
+    pagination.inert = stale;
+    results.classList.toggle('inventory-results--pending', stale);
+    results.setAttribute('aria-busy', String(stale));
+  }
+
   function navigate(id) { navigateRoute(productHref(id)); }
   function showQuick(id) {
     if (matchMedia('(width < 48rem)').matches) { navigate(id); return; }
@@ -163,7 +188,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       catalogDialog = await openInventoryPrice({ productId: row.id, repository, signal,
         currency: context.organization?.currency, onSaved: load });
     } catch (error) {
-      if (!signal.aborted) Toast({ tone: 'error', message: error.message });
+      if (!signal.aborted) Toast({ tone: 'error', message: userError(error, 'abrir el editor de precio') });
     }
   }
 
@@ -257,23 +282,58 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
         Button({ label: 'Limpiar selección', kind: 'quiet', onClick: () => { selected.clear(); renderResults(lastData); } })));
   }
 
+  function turnPage(next) {
+    if (next < 0 || next === page || (total !== null && next >= Math.ceil(total / pageSize))) return;
+    page = next;
+    load();
+  }
+
+  function renderPagination(data) {
+    if (!data.rows.length) { replaceContents(pagination); return; }
+    const pages = total === null ? null : Math.ceil(total / pageSize);
+    const first = Math.max(0, Math.min(page - 2, (pages ?? page + 3) - 5));
+    const shown = pages ? Math.min(5, pages - first) : 0;
+    const nav = (label, id, target, disabled) => Button({ label, id, disabled, onClick: () => turnPage(target) });
+    const size = Select({ id: 'inventory-page-size', label: 'Por página', compact: true, current: String(pageSize),
+      values: INVENTORY_PAGE_SIZES.map(size => ({ id: String(size), name: String(size) })), onChange: value => {
+        pageSize = Number(value);
+        try { localStorage.setItem(pagePreference, value); } catch { /* The page size still applies to this view. */ }
+        resetPage();
+        load();
+      } });
+    const direct = pages > 1 && h('form', { class: 'inventory-direct-page', onsubmit: event => {
+      event.preventDefault();
+      const target = Number(event.currentTarget.elements.pagina.value) - 1;
+      if (Number.isInteger(target)) turnPage(target);
+    } }, h('label', {}, 'Ir a página', h('input', { type: 'number', name: 'pagina', value: page + 1, min: 1, max: pages, required: true })),
+    h('button', { type: 'submit', class: 'button button--quiet' }, 'Ir'));
+    replaceContents(pagination, h('div', { class: 'inventory-pages' },
+      h('span', {}, `${page * pageSize + 1}–${page * pageSize + data.rows.length} ${total === null ? 'fichas' : 'de ' + total + ' fichas'}`,
+        ` · Página ${page + 1}` + (pages ? ` de ${pages}` : ''),
+        data.capped ? ' · Hay más coincidencias en el catálogo' : data.suggestions ? ' · Sugerencias' : total === null ? ' · Total pendiente' : ''),
+      h('div', { class: 'inventory-navigation' },
+        nav('Primera', 'inventory-first', 0, page === 0), nav('Anterior', 'inventory-previous', page - 1, page === 0),
+        ...Array.from({ length: shown }, (_, index) => {
+          const target = first + index;
+          return h('button', { type: 'button', class: 'button button--quiet', 'aria-label': 'Página ' + (target + 1),
+            'aria-current': target === page ? 'page' : null, onclick: () => turnPage(target) }, target + 1);
+        }),
+        nav('Siguiente', 'inventory-next', page + 1, !data.next), nav('Última', 'inventory-last', (pages || 0) - 1, !pages || page === pages - 1)),
+      !data.suggestions && h('div', { class: 'inventory-page-settings' }, size, direct)),
+    data.suggestions && Button({ label: 'Buscar en todo el catálogo', kind: 'quiet', onClick: completeSearch }));
+  }
+
   function renderResults(data) {
     lastData = data;
     renderStatus();
     if (!data.rows.length) {
-      results.replaceChildren(EmptyState({ title: data.wait || 'No se encontraron fichas',
+      replaceContents(pagination);
+      replaceContents(results, EmptyState({ title: data.wait || 'No se encontraron fichas',
         description: data.wait ? 'Puedes buscar también por marca, color o código de barras.' : 'Prueba otro término o cambia los filtros.', icon: 'search' }));
       return;
     }
-    results.replaceChildren(display === 'cards' ? cards(data.rows) : table(data.rows),
-      h('div', { class: 'inventory-pages' },
-        h('span', {}, 'Página ' + (page + 1) + (data.capped ? ' · Hay más coincidencias en el catálogo' : data.suggestions ? ' · Sugerencias' : '')),
-        h('div', {},
-          Button({ label: 'Anterior', id: 'inventory-previous', disabled: page === 0, onClick: () => { page--; load(); } }),
-          Button({ label: 'Siguiente', id: 'inventory-next', disabled: !data.next, trailing: 'right', onClick: () => {
-            cursors[page + 1] = data.next; page++; load();
-          } }))),
-      data.suggestions ? Button({ label: 'Buscar en todo el catálogo', kind: 'quiet', onClick: completeSearch }) : null);
+    replaceContents(results, display === 'cards' ? cards(data.rows) : table(data.rows));
+    renderPagination(data);
   }
 
   function load() {
@@ -281,18 +341,59 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     request?.abort();
     request = new AbortController();
     const signal = request.signal;
-    waiting = true;
-    status.replaceChildren();
-    results.replaceChildren(h('div', { class: 'inventory-loading', role: 'status' }, Skeleton(), 'Consultando inventario…'));
-    void repository.list({ filters, branch, cursor: cursors[page], count: page * PAGE_SIZE, mode }, signal).then(data => {
-      if (signal.aborted) return;
+    const cursor = cursors[page];
+    const options = { filters: { ...filters }, branch, cursor, count: page * pageSize, mode, pageSize,
+      offset: cursor ? 0 : page * pageSize, searchMatch, searchStyles };
+    const accept = data => {
       waiting = false;
+      if (data.next) cursors[page + 1] = data.next;
+      searchMatch = data.searchMatch;
+      searchStyles = data.searchStyles;
+      setSearchStatus('');
       renderResults(data);
+      if (!data.wait && !data.suggestions && data.rows.length) {
+        if (!data.next && (page === 0 || cursors[page])) {
+          total = page * pageSize + data.rows.length;
+          renderPagination(data);
+        } else if (total === null) {
+          void repository.total(options, data, AbortSignal.any([signal, AbortSignal.timeout(3500)])).then(count => {
+            if (!signal.aborted && count !== null) { total = count; renderPagination(data); }
+          }).catch(() => { /* Keep the keyset controls when the total is unavailable. */ });
+        }
+        if (data.next && isOnline() && !navigator.connection?.saveData) {
+          const next = { ...options, cursor: data.next, offset: 0, count: (page + 1) * pageSize, searchMatch, searchStyles };
+          setTimeout(() => {
+            if (!signal.aborted && !repository.peekList(next)) {
+              void repository.list(next, AbortSignal.any([signal, AbortSignal.timeout(2500)])).catch(() => {});
+            }
+          }, 150);
+        }
+      }
+    };
+    const saved = repository.peekList(options);
+    if (saved) {
+      accept(saved.data);
+      if (saved.fresh || !isOnline()) return;
+    }
+    waiting = true;
+    setSearchStatus(saved ? 'Actualizando…' : 'Consultando…', !saved && Boolean(lastData?.rows.length));
+    if (!lastData?.rows.length) replaceContents(results, h('div', { class: 'inventory-loading', role: 'status' }, Skeleton(), 'Consultando inventario…'));
+    const sourceSignal = mode === 'suggestions' ? AbortSignal.any([signal, AbortSignal.timeout(1800)]) : signal;
+    void repository.list(options, sourceSignal).then(data => {
+      if (signal.aborted) return;
+      accept(data);
     }).catch(error => {
       if (signal.aborted) return;
       waiting = false;
-      results.replaceChildren(ErrorState({
-        description: error.code === '57014' ? 'La consulta superó el tiempo de espera. Puedes reintentar o escribir el estilo completo.' : error.message,
+      const message = userError(error, 'consultar el inventario');
+      if (saved) { setSearchStatus(message); return; }
+      if (mode === 'suggestions' && lastData?.rows.length) {
+        setSearchStatus('Sugerencias no disponibles. Pulsa Intro para buscar.', true);
+        return;
+      }
+      setSearchStatus('');
+      replaceContents(pagination);
+      replaceContents(results, ErrorState({ description: message,
         retry: load,
       }));
     });
@@ -304,6 +405,9 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       branch = view.branch;
       filters.order = repository.hasExcelOrder(branch) ? EXCEL_ORDER.id : defaultFilters.order;
       resetPage();
+      lastData = null;
+      replaceContents(results);
+      replaceContents(pagination);
       selected.clear();
       initialized = false;
     }
@@ -344,7 +448,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     actions: [Button({ label: 'Actualizar', icon: 'refresh', id: 'inventory-refresh', onClick: () => {
       repository.refreshExcelOrder(); repository.invalidate(); resetPage(); load();
     } })] }),
-    connection, h('section', { class: 'inventory-list panel' }, controls, applied, status, results));
+    connection, h('section', { class: 'inventory-list panel' }, controls, applied, status, results, pagination));
   return {
     mount, openFilters,
     refresh() {

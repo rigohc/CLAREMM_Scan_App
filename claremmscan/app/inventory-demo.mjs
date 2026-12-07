@@ -1,4 +1,5 @@
-import { DETAIL_PAGE_SIZE, colorKey, integrationStatus, runStyleKey, sizeKey, styleKey } from './inventory-domain.mjs';
+import { DETAIL_PAGE_SIZE, colorKey, integrationStatus, runStyleKey, styleKey } from './inventory-domain.mjs';
+import { dynamicSizeKey } from './size-runs.mjs';
 
 const branchIds = ['demo-jrz', 'demo-nl'];
 const brands = ['FLEXI', 'PIRMA', 'COQUETA', 'COSHI-COSHI', 'MIRLO', 'RIK-LAND'];
@@ -79,7 +80,7 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
   }
   const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   return {
-    async list({ filters, spec, branch, cursor, limit }, signal) {
+    async list({ filters, spec, branch, cursor, limit, offset = 0 }, signal) {
       const rows = index();
       const [column, order] = filters.order.split(':');
       const direction = order === 'asc' ? 1 : -1;
@@ -102,12 +103,12 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
         if (cursor && (compare(row[column], cursor.value) || compare(row.id, cursor.id)) * direction <= 0) return false;
         const variants = row.variants;
         const matchesBranch = variant => branch === 'all' || variant.levels.some(level => level.branch_id === branch && level.quantity > 0);
-        const matchesSize = value => variants.some(variant => sizeKey(variant.size) === value && matchesBranch(variant));
+        const matchesSize = value => variants.some(variant => dynamicSizeKey(variant.size) === value && matchesBranch(variant));
         if (spec.mode !== 'browse') {
           const code = row.codigo_barras === spec.rawTerms[0];
           const text = spec.mode === 'text' && (spec.globalSize ? matchesSize(spec.globalSize) : match(row, first, true));
           const style = text ? '' : styleKey(row.estilo);
-          const styleMatch = keys.has(style) || (spec.allowPrefix && style.startsWith(first));
+          const styleMatch = keys.has(style) || ((spec.allowPrefix || /^[A-Z]{3,}$/.test(first)) && style.startsWith(first));
           if (!(code || styleMatch || text) || !tail.every(term => match(row, term, false))) return false;
         }
         if (filters.color && colorKey(row.color) !== filters.color) return false;
@@ -115,17 +116,23 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
         if (['marca', 'linea', 'sublinea'].some(field => filters[field] && !normalized(row[field]).startsWith(normalized(filters[field])))) return false;
         if (filters.saz !== 'all' && integrationStatus(row).key !== filters.saz) return false;
         if ((filters.size || branch !== 'all') && !variants.some(variant =>
-          (!filters.size || sizeKey(variant.size) === sizeKey(filters.size)) &&
+          (!filters.size || dynamicSizeKey(variant.size) === dynamicSizeKey(filters.size)) &&
           matchesBranch(variant))) return false;
         return true;
       };
       const filtered = [];
       for (const row of indexed) {
-        if (accepts(row)) filtered.push(row);
+        if (accepts(row)) {
+          if (offset > 0) offset--;
+          else filtered.push(row);
+        }
         if (filtered.length === limit) break;
       }
       signal?.throwIfAborted();
       return filtered;
+    },
+    async count(options, _match, _styles, signal) {
+      return (await this.list({ ...options, cursor: null, offset: 0, limit: Infinity }, signal)).length;
     },
     async captureLookup(style, _keys, signal) {
       index();

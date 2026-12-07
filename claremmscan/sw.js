@@ -1,10 +1,10 @@
-const CACHE = 'rastro-shell-21';
+const CACHE = 'rastro-shell-22';
 const entry = '/app/index.html';
 const assetPaths = [
   '/', entry, '/saz-catalog/product-option-values.json', '/manifest.webmanifest', '/rastro/commercial.css', '/rastro/media/inicio.webp',
   '/rastro/media/inicio-movil.webp', '/rastro/media/escaner.webp',
   ...[
-    'tokens.css', 'app.css', 'components.mjs', 'data.mjs', 'demo.mjs', 'dashboard.mjs', 'app.mjs',
+    'tokens.css', 'app.css', 'components.mjs', 'data.mjs', 'demo.mjs', 'dashboard.mjs', 'app.mjs', 'errors.mjs',
     'navigation.mjs', 'legacy-entry.mjs', 'legacy-recovery.mjs', 'login.mjs',
     'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/inter.woff2', 'fonts/manrope.woff2',
     'inventory.css', 'inventory.mjs', 'inventory-domain.mjs', 'inventory-repository.mjs', 'inventory-demo.mjs', 'product.mjs', 'product-photo.mjs',

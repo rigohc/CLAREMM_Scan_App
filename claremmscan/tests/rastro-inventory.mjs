@@ -181,13 +181,15 @@ assert.ok(request.args.some(arg => arg[0] === 'limit' && arg[1] === 21));
 exactRows = [{ id: 'saz-vi3217', estilo: 'VI3217', color: 'CAMEL', registry: [{ reported: [{ quantity: 2 }] }], variants: [] }];
 const previousCalls = calls.length;
 const found = await cloud.list(listOptions('vi3217', 'demo-jrz'));
-assert.equal(calls.length, previousCalls + 1);
+assert.equal(calls.length, previousCalls + 2);
 assert.equal(found.rows[0].pairs, 0);
 assert.equal(found.rows[0].sazPairs, 2);
 assert.ok(!calls.at(-1).args.some(arg => arg[0] === 'or' || arg[1] === 'matched.present.branch_id'));
+assert.ok(!calls[previousCalls].args.some(arg => arg[0] === 'select' && arg[1].includes('inventory_levels')));
+assert.ok(calls.at(-1).args.some(arg => arg[0] === 'in' && arg[1] === 'id'));
 const byPrefix = await cloud.list(listOptions('VI32', 'demo-jrz'));
 assert.equal(byPrefix.rows[0].id, 'saz-vi3217');
-assert.ok(calls.at(-1).args.some(arg => arg[0] === 'in' && arg[1] === 'estilo' && arg[2].includes('VI3217')));
+assert.ok(calls.at(-2).args.some(arg => arg[0] === 'in' && arg[1] === 'estilo' && arg[2].includes('VI3217')));
 
 const metrics = [];
 for (const records of [2500, 10_000, 50_000]) {

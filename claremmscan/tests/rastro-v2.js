@@ -274,7 +274,7 @@ function stubSupabase(userId = 'test-user') {
               (!pickedIds || pickedIds.includes(row.id)) && (!styles || styles.includes(row.estilo))) : styles?.includes('304516') ? [importedGarment] : userId === 'draft-operator'
               ? styles?.includes('HR1732') && state.shoe ? [importedShoe, state.shoe] :
                 [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', linea:'ROPA CABALLERO DE LA 44 A LA 60', corrida:'44.00-60.00' }]
-              : styles?.includes('VI3217') ? [{ id: 'fixture-vi3217', estilo: 'VI3217', color: 'CAMEL', corrida: '25.00-31.00',
+              : styles?.includes('VI3217') || pickedIds?.includes('fixture-vi3217') ? [{ id: 'fixture-vi3217', estilo: 'VI3217', color: 'CAMEL', corrida: '25.00-31.00',
                 variants: [], registry: [{ reported: [{ quantity: 2 }] }] }] : inventory.map(row => ({ ...row, estilo: state.style })))
               : review.filter(row => (!lower || row.id >= lower) && (!upper || row.id < upper)),
             saz_registration_batches: state.sazCut ? [{ source_file: 'Stock.xlsx', registered_on: '2026-12-02' }] : [],
@@ -289,7 +289,7 @@ function stubSupabase(userId = 'test-user') {
               : { id: 'fixture-run', linea: 'NIÑAS', talla_inicial: 18, talla_final: 21.5, incremento: 0.5 } }],
             inventory_levels: levels, inventory_movements_relational: movements,
           }[table];
-          return Promise.resolve(resolve(head ? { data: null, count: 2 }
+          return Promise.resolve(resolve(head ? { data: null, count: orderedFixture && table === 'products' ? data.length : 2 }
             : { data: scoped ? data.filter(row => scoped.includes(row.branch_id)) : data }));
         },
       };
@@ -838,9 +838,15 @@ async function run() {
     await evaluate("{const branch=document.querySelector('#inventory-branch');branch.value='n';branch.dispatchEvent(new Event('change'))}");
     await until(() => evaluate("document.querySelector('#inventory-sort').value==='excel:asc' && document.querySelector('.inventory-open-product strong')?.textContent==='ZZ19'"));
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.inventory-open-product strong')].slice(0,3).map(row=>row.textContent)"), ['ZZ19','000034','ZZ00']);
+    assert.ok(await evaluate("![...document.querySelector('.inventory-results').childNodes].some(node=>node.nodeType===3&&node.textContent.trim()==='null')"));
+    await until(() => evaluate("document.querySelector('.inventory-pages')?.textContent.includes('de 21 fichas')"));
     await click('#inventory-next');
     await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent==='ZZ18'"));
     await click('#inventory-previous');
+    await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent==='ZZ19'"));
+    await click('#inventory-last');
+    await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent==='ZZ18'"));
+    await click('#inventory-first');
     await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent==='ZZ19'"));
     await click('[aria-label="Actualizar precio de 000034 NEGRO"]');
     await until(() => evaluate("document.querySelector('#edit-value')?.value==='659'"));

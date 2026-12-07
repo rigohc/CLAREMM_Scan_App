@@ -30,6 +30,8 @@ export const identitySpellings = value => search().estiloKeys(value).filter(key 
 export const legacyRunKey = product => runKey(product.corrida);
 export const MAX_RESULTS = 40;
 export const PAGE_SIZE = 20;
+export const INVENTORY_PAGE_SIZES = [20, 50, 100];
+export const INVENTORY_SEARCH_DELAY = 220;
 export const DETAIL_PAGE_SIZE = 40;
 export const MAX_EDIT_RECORDS = 120;
 export const PENDING_SAZ = ['PENDIENTE EN SAZ', 'PENDIENTE DE SAZ', 'PRECARGADO SIN STOCK'];

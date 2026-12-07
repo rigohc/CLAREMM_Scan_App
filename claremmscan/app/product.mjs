@@ -5,17 +5,18 @@ import { buildSizeMatrix, colorKey, EDIT_FIELDS, integrationStatus, productColor
 import { isDynamicType, productCategory, productTypes } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { CaptureProductPhoto } from './product-photo.mjs';
+import { userError } from './errors.mjs';
 
 const money = new Map();
 const integer = new Intl.NumberFormat('es-MX');
 const time = new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Mexico_City' });
 const operation = { add: 'Entrada', set: 'Conteo', adjustment: 'Ajuste', sale: 'Venta', transfer_in: 'Entrada por traslado', transfer_out: 'Salida por traslado', initial_import: 'Carga inicial' };
 export function formatPrice(value,currency='MXN') {
-  if (value==null || value==='') return '—';
+  if (value==null || value==='' || !Number.isFinite(Number(value))) return '—';
   if (!money.has(currency)) money.set(currency,new Intl.NumberFormat('es-MX',{style:'currency',currency}));
   return money.get(currency).format(value);
 }
-export const formatPairs = value => integer.format(value);
+export const formatPairs = value => value == null || !Number.isFinite(Number(value)) ? '—' : integer.format(value);
 export const runLabel = run => run?.nombre || (run ? run.inicial.toFixed(1) + '–' + run.final.toFixed(1) : 'Sin corrida');
 const tabs = [
   ['stock', 'Existencias'], ['general', 'Información general'], ['variants', 'Variantes y corridas'],
@@ -171,7 +172,7 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved,
       onSaved();
     } catch (error) {
       if (error.code === 'conflict' || error.code === 'duplicate') pending = null;
-      message.textContent = error.message;
+      message.textContent = userError(error, 'guardar el cambio');
     } finally { saving = false; review.disabled = false; }
   }
   const review = Button({ label: changingPrice ? 'Guardar precio' : 'Revisar alcance', kind: 'primary', onClick: () => {
@@ -186,7 +187,7 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved,
           (intent.records.length === 1 ? ' ficha en el alcance.' : ' fichas en el alcance.') +
           (intent.overwrite ? ' Se reemplazará el valor existente.' : ''),
         content: changePreview(intent,currency), confirmLabel: changingPrice ? 'Aplicar precio' : 'Guardar cambio', onConfirm: () => save(intent) });
-    } catch (error) { message.textContent = error.message; }
+    } catch (error) { message.textContent = userError(error, 'revisar el cambio'); }
   } });
   const labels = { fields: 'Editar información', price: 'Actualizar precio', style: 'Corregir código de estilo' };
   const dialog = Drawer({ title: labels[kind],
@@ -239,7 +240,7 @@ export function ProductHistory({ repository, presentation, branches, selectedBra
     content.replaceWith(rows.length ? DataTable({ label: 'Historial de inventario', columns, rows }) :
       EmptyState({ title: 'Sin movimientos en esta selección', description: 'El historial incluye movimientos confirmados.', icon: 'moves' }));
   }).catch(error => {
-    if (!signal.aborted) content.replaceChildren(ErrorState({ title: 'No se pudo consultar el historial', description: error.message, retry: load }));
+    if (!signal.aborted) content.replaceChildren(ErrorState({ title: 'No se pudo consultar el historial', description: userError(error, 'consultar el historial'), retry: load }));
   });
   load();
   return panel;
@@ -260,7 +261,7 @@ function ProductTrace({ repository, presentation, branch, signal }) {
       { label: 'Detalle', format: row => Button({ label: 'Ver evidencia', href: '#/revision/' + encodeURIComponent(row.id), kind: 'quiet' }) },
     ] }) : h('p', { class: 'product-help' }, 'Sin evidencia registrada para esta selección.'));
   }).catch(error => {
-    if (!signal.aborted) content.replaceChildren(ErrorState({ title: 'No se pudo consultar la evidencia', description: error.message, retry: load }));
+    if (!signal.aborted) content.replaceChildren(ErrorState({ title: 'No se pudo consultar la evidencia', description: userError(error, 'consultar la evidencia'), retry: load }));
   });
   load();
   return panel;
@@ -319,7 +320,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
           read();
         } });
       } catch (error) {
-        if (!paintSignal.aborted) Toast({ tone: 'error', message: error.message });
+        if (!paintSignal.aborted) Toast({ tone: 'error', message: userError(error, 'abrir el editor') });
       }
     };
     const takePhoto = () => CaptureProductPhoto({ productId: product.id, style: product.estilo, color: product.color,
@@ -403,7 +404,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
       }
       paint();
     }).catch(error => {
-      if (!current.aborted) root.replaceChildren(ErrorState({ title: 'No se pudo abrir la ficha', description: error.message, retry: read }));
+      if (!current.aborted) root.replaceChildren(ErrorState({ title: 'No se pudo abrir la ficha', description: userError(error, 'abrir la ficha'), retry: read }));
     });
   }
   root.refresh = read;
