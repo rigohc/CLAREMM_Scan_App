@@ -12,14 +12,16 @@ export function createReleaseUpdates({ safeToReload }) {
   const sha = metadata('sha');
   const workers = navigator.serviceWorker;
   const known = new WeakMap();
+  const observed = new WeakSet();
   const state = h('p', { role: 'status', class: 'release-status' });
   const timestamp = h('p', { class: 'release-checked' });
   const button = Button({ label: 'Buscar actualizaciones', onClick: () => void check(true) });
-  const panel = h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Versión y actualizaciones'),
+  const panel = h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Versión y actualización automática'),
     h('p', { title: sha || release }, version ? version + (sha ? ' · ' + sha.slice(0, 12) : ' · ' + release.slice(0, 12)) : 'Desarrollo local'),
     state, timestamp, button);
   const notice = h('aside', { class: 'release-notice', role: 'status', hidden: true });
   let registration;
+  let registering;
   let published;
   let checked = 0;
   let checking = false;
@@ -130,7 +132,7 @@ export function createReleaseUpdates({ safeToReload }) {
   }
 
   async function check(manual = false, reconnect = false) {
-    if (!registration || checking || reloadIssued) return;
+    if (checking || reloadIssued) return;
     if (!navigator.onLine) { status('Sin conexión. La versión instalada está disponible.'); return; }
     if (!manual && !reconnect && (document.visibilityState !== 'visible' || Date.now() - checked < focusInterval)) {
       void advance();
@@ -144,6 +146,8 @@ export function createReleaseUpdates({ safeToReload }) {
     checked = Date.now();
     status('Buscando actualizaciones…');
     try {
+      await connectRegistration();
+      if (!registration) throw Error('Service worker unavailable');
       if (release) {
         const response = await fetch('/version.json', { cache: 'no-store', signal: AbortSignal.timeout(8_000) });
         if (!response.ok) throw Error('Release manifest unavailable');
@@ -151,7 +155,7 @@ export function createReleaseUpdates({ safeToReload }) {
         if (!releaseId(body.release)) throw Error('Invalid release manifest');
         published = body.release;
       }
-      if (!release || published !== release || manual) await registration.update();
+      if (!release || published !== release || manual || !await workerRelease(workers.controller)) await registration.update();
     } catch {
       status('La comprobación se interrumpió. Rastro volverá a intentarlo.');
       return;
@@ -160,6 +164,33 @@ export function createReleaseUpdates({ safeToReload }) {
       button.disabled = !registration || !navigator.onLine;
     }
     await advance();
+  }
+
+  function observeInstallation() {
+    const next = registration?.installing;
+    if (!next || observed.has(next)) return;
+    observed.add(next);
+    status('Descargando la nueva versión…');
+    next.addEventListener('statechange', () => {
+      if (next.state === 'redundant') status('La descarga se interrumpió. La versión instalada sigue disponible.');
+      if (next.state === 'installed' || next.state === 'activated') void advance();
+    });
+  }
+
+  function connectRegistration() {
+    if (registration) return Promise.resolve();
+    if (registering) return registering;
+    registering = (async () => {
+      if (navigator.onLine) {
+        // Awaiting the update check can fail mid-flight even when an active worker exists.
+        registration = await workers.register('/sw.js', { updateViaCache: 'none' }).catch(() => null);
+      }
+      registration ||= await workers.getRegistration('/').catch(() => null);
+      if (!registration) return;
+      registration.addEventListener('updatefound', observeInstallation);
+      observeInstallation();
+    })().finally(() => { registering = null; });
+    return registering;
   }
 
   async function start() {
@@ -175,24 +206,16 @@ export function createReleaseUpdates({ safeToReload }) {
     workers.addEventListener('message', event => {
       if (event.data?.type === 'RASTRO_RUNNING_RELEASE') event.ports[0]?.postMessage({ release });
     });
+    window.addEventListener('online', () => void check(false, true));
+    window.addEventListener('offline', () => status('Sin conexión. La versión instalada está disponible.'));
+    window.addEventListener('focus', focus);
+    window.addEventListener('pageshow', focus);
+    document.addEventListener('visibilitychange', focus);
+    setInterval(focus, checkInterval);
     try {
-      registration = await workers.register('/sw.js', { updateViaCache: 'none' });
-      registration.addEventListener('updatefound', () => {
-        const next = registration.installing;
-        status('Descargando la nueva versión…');
-        next?.addEventListener('statechange', () => {
-          if (next.state === 'redundant') status('La descarga se interrumpió. La versión instalada sigue disponible.');
-          if (next.state === 'installed' || next.state === 'activated') retryWhenSafe();
-        });
-      });
-      window.addEventListener('online', () => void check(false, true));
-      window.addEventListener('offline', () => status('Sin conexión. La versión instalada está disponible.'));
-      window.addEventListener('focus', focus);
-      window.addEventListener('pageshow', focus);
-      document.addEventListener('visibilitychange', focus);
-      setInterval(focus, checkInterval);
+      await connectRegistration();
       changed();
-      void check();
+      void check(false, true);
       const legacy = await workers.getRegistration('/v2/');
       const old = legacy?.active || legacy?.waiting || legacy?.installing;
       if (legacy?.scope === new URL('/v2/', location.origin).href && old && new URL(old.scriptURL).pathname === '/v2/sw.js') {
