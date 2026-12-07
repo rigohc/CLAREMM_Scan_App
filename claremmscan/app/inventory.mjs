@@ -478,6 +478,11 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       offset: cursor ? 0 : page * pageSize, searchMatch, searchStyles };
     const accept = data => {
       waiting = false;
+      if (page > 0 && !data.rows.length && !data.wait) {
+        resetPage();
+        load();
+        return;
+      }
       if (data.next) cursors[page + 1] = data.next;
       latestOptions = options;
       searchMatch = data.searchMatch;
@@ -585,6 +590,10 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   return {
     mount, openFilters,
     refresh() {
+      counting?.abort();
+      counting = null;
+      countFailed = false;
+      total = null;
       repository.invalidate(true);
       initialized = panel.isConnected;
       if (initialized) load();

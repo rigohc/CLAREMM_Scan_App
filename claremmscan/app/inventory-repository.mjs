@@ -279,6 +279,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
 
   return {
     clearExcelOrder() { excelOrders.clear(); excelMatches.clear(); },
+    clearExcelMatches() { excelMatches.clear(); },
     async count(options, match, styles, signal) {
       const { query } = listQuery(options, match, styles, 'count');
       const response = await query.abortSignal(signal);
@@ -627,6 +628,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   function invalidate(clear = false) {
     for (const { controller } of reads.values()) controller.abort();
     reads.clear();
+    source.clearExcelMatches?.();
     if (clear) { cache.clear(); photos.clear(); }
     else for (const entry of cache.values()) entry.at = 0;
   }

@@ -598,6 +598,45 @@ async function run() {
     assert.deepEqual(resilience.sizes.map(size => Math.max(size[1], size[2])), [1600, 1600, 1600]);
     assert.ok(resilience.sizes.every(size => size[4] <= 102_400 && size[5] === 'image/png'));
     console.log(JSON.stringify({ catalogOutbox: resilience }));
+    const recoveredPage = await evaluate(`(async () => {
+      const { createInventoryView } = await import('/app/inventory.mjs');
+      const { createInventoryRepository } = await import('/app/inventory-repository.mjs');
+      const { demoProducts, memoryInventorySource } = await import('/app/inventory-demo.mjs');
+      const { demoContext } = await import('/app/demo.mjs');
+      const context = { ...demoContext, organization: { ...demoContext.organization, id: 'count-refresh-fixture' } };
+      const rows = demoProducts(82);
+      const base = memoryInventorySource({ catalog: () => rows });
+      let counts = 0;
+      const source = { ...base, count(options, match, styles, signal) {
+        if (++counts > 1) return base.count(options, match, styles, signal);
+        return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      } };
+      const isOnline = () => true;
+      const repository = createInventoryRepository({ source, context, isOnline });
+      const view = createInventoryView({ repository, context, isOnline });
+      const host = document.createElement('div');
+      document.body.append(host);
+      host.append(view.mount({ context, branch: 'all', online: true, route: { key: 'inventario' } }));
+      async function waitFor(check) {
+        for (let attempt = 0; attempt < 160; attempt++) {
+          if (check()) return true;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        return false;
+      }
+      try {
+        if (!await waitFor(() => counts === 1)) return { counts, page: null };
+        host.querySelector('#inventory-last').click();
+        view.refresh();
+        await waitFor(() => host.querySelector('.inventory-pages')?.textContent.includes('Página 5 de 5'));
+        return { counts, page: host.querySelector('.inventory-pages>span')?.textContent };
+      } finally {
+        view.close();
+        host.remove();
+      }
+    })()`);
+    assert.equal(recoveredPage.counts, 2);
+    assert.equal(recoveredPage.page, '81–82 de 82 fichas · Página 5 de 5');
     await viewport(1440);
     await evaluate("location.hash='#/inventario'");
     await ready('Inventario');
