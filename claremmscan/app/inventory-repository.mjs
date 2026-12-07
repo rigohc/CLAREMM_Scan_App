@@ -180,7 +180,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     if (match === 'barcode') query = query.eq('codigo_barras', spec.rawTerms[0]);
     if (match === 'brand' || match === 'brand-color') query = query.in('marca', [...new Set([spec.rawTerms[0], spec.terms[0]])]);
     if (match === 'brand-color') {
-      query = query.or(colorSpellings(spec.rawTerms[1]).map(color => 'color.ilike.' + q(like(color).slice(0, -1))).join(','));
+      query = query.or(colorSpellings(spec.rawTerms[1]).map(color => 'color.ilike.' + q(like(color))).join(','));
     }
     if (match === 'prefix') query = query.in('estilo', styles);
     if (match === 'full-prefix') query = normalizedKeys ? query.like('rastro_inventory_style', like(styleKey(spec.rawTerms[0]))) :
@@ -194,7 +194,8 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
   async function listPage(options, signal, match, styles = []) {
     const { filters, spec, branch, cursor, limit, offset } = options;
     const indexedExact = (match === 'style' && spec.terms.length === 1 && /^[A-Z0-9-]*[0-9]/.test(spec.terms[0])) || match === 'barcode';
-    const lean = (spec.mode !== 'browse' && !indexedExact) || offset > 0;
+    const smallSuggestion = options.mode === 'suggestions' && match === 'prefix' && styles.length <= 12;
+    const lean = (spec.mode !== 'browse' && !indexedExact && !smallSuggestion) || offset > 0;
     const { query: filtered, registry, withSaz } = listQuery(options, match, styles, lean ? 'keys' : 'full');
     const [column, direction] = filters.order.split(':');
     const ascending = direction === 'asc';
@@ -238,13 +239,15 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
 
   async function styleHints(spec, branch, signal) {
     const target = branch === 'all' ? branches[0] : branch;
+    const value = styleKey(spec.rawTerms[0]);
+    if (!target || !/^[A-Z][A-Z0-9-]{2,79}$/.test(value)) return null;
     try {
-      return target ? await request(client.rpc('rastro_scan_style_hints', {
-        p_org: organization, p_branch: target, p_style: styleKey(spec.rawTerms[0]), p_prefix: true,
-      }, { get: true }), signal) : [];
+      return await request(client.rpc('rastro_scan_style_hints', {
+        p_org: organization, p_branch: target, p_style: value, p_prefix: true,
+      }, { get: true }), signal);
     } catch (error) {
       if (!['PGRST202', '42501'].includes(error.code)) throw error;
-      return [];
+      return null;
     }
   }
 
@@ -316,21 +319,32 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       if (spec.globalSize || spec.mode === 'browse' || searchMatch === 'text' || cursor && !cursor.match) {
         return listPage(options, signal);
       }
+      const alpha = /^[A-Z]{3,}$/.test(spec.terms[0]);
+      let hints;
+      if (mode === 'suggestions' && alpha && !cursor && spec.mode === 'text') {
+        if (spec.terms.length === 1) {
+          hints = await styleHints(spec, branch, signal);
+          if (hints?.length) {
+            const matches = await listPage(options, signal, 'prefix', hints);
+            if (matches.length) return tagged(matches, 'prefix', hints);
+          }
+        }
+        if (spec.terms.length === 2 && commonColors.has(colorKey(spec.rawTerms[1]))) {
+          const colors = await listPage(options, signal, 'brand-color');
+          if (colors.length) return tagged(colors, 'brand-color');
+        }
+      }
       const match = cursor?.match || 'style';
       if (match !== 'prefix' && match !== 'full-prefix') {
         const rows = await listPage(options, signal, match);
         if (rows.length || cursor) return rows.map(row => ({ ...row, searchMatch: match }));
       }
       if (spec.mode === 'text') {
-        if (/^[A-Z]{3,}$/.test(spec.terms[0])) {
-          if (mode === 'suggestions' && spec.terms.length === 2 && commonColors.has(colorKey(spec.rawTerms[1]))) {
-            const colors = await listPage(options, signal, 'brand-color');
-            if (colors.length) return tagged(colors, 'brand-color');
-          }
+        if (alpha) {
           const brands = await listPage(options, signal, 'brand');
           if (brands.length) return brands.map(row => ({ ...row, searchMatch: 'brand' }));
-          const hints = await styleHints(spec, branch, signal);
-          if (hints.length) {
+          if (hints === undefined) hints = await styleHints(spec, branch, signal);
+          if (hints?.length) {
             const prefix = hints.length < 12 || mode === 'suggestions' ? 'prefix' : 'full-prefix';
             const matches = await listPage(options, signal, prefix, hints);
             if (matches.length) return tagged(matches, prefix, hints);
@@ -339,17 +353,12 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         return listPage(options, signal);
       }
       if (spec.mode === 'prefix-estilo') {
-        const hintBranch = branch === 'all' ? branches[0] : branch;
-        if (hintBranch && match !== 'full-prefix') {
-          try {
-            const styles = await styleHints(spec, branch, signal);
-            if (styles.length && (mode === 'suggestions' || styles.length < 12)) {
-              return tagged(await listPage(options, signal, 'prefix', styles), 'prefix', styles);
-            }
-            if (!styles.length && mode === 'suggestions') return tagged(await listPage(options, signal, 'barcode'), 'barcode');
-          } catch (error) {
-            if (!['PGRST202', '42501'].includes(error.code)) throw error;
+        if (match !== 'full-prefix') {
+          const styles = await styleHints(spec, branch, signal);
+          if (styles?.length && (mode === 'suggestions' || styles.length < 12)) {
+            return tagged(await listPage(options, signal, 'prefix', styles), 'prefix', styles);
           }
+          if (styles && !styles.length) return tagged(await listPage(options, signal, 'barcode'), 'barcode');
         }
         return (await listPage(options, signal, 'full-prefix')).map(row => ({ ...row, searchMatch: 'full-prefix' }));
       }

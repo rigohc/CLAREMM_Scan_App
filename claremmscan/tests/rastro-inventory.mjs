@@ -152,8 +152,9 @@ let exactRows = [];
 const client = { rpc(name, args) {
   assert.equal(name, 'rastro_scan_style_hints');
   assert.equal(args.p_branch, 'demo-jrz');
-  assert.equal(args.p_style, 'VI32');
-  return { abortSignal: async () => ({ data: ['VI3217'] }) };
+  const styles = { VI32: ['VI3217'], VIT: ['VIT811'], XY99XYZ: [] };
+  assert.ok(Object.hasOwn(styles, args.p_style));
+  return { abortSignal: async () => ({ data: styles[args.p_style] }) };
 }, from: table => {
   const args = [];
   const builder = {};
@@ -164,7 +165,7 @@ const client = { rpc(name, args) {
   builder.then = resolve => {
     calls.push({ table, args });
     const style = args.find(arg => arg[0] === 'in' && arg[1] === 'estilo');
-    resolve({ data: style?.[2].includes('VI32') ? [] : exactRows });
+    resolve({ data: style?.[2].some(value => ['VI32', 'XY99XYZ'].includes(value)) ? [] : exactRows });
   };
   return builder;
 } };
@@ -191,6 +192,17 @@ assert.equal(byPrefix.rows[0].id, 'saz-vi3217');
 assert.ok(calls.at(-2).args.some(arg => arg[0] === 'in' && arg[1] === 'estilo' && arg[2].includes('VI3217')));
 assert.ok(!calls.at(-2).args.some(arg => arg[0] === 'select' && arg[1].includes('inventory_levels')));
 assert.ok(calls.at(-1).args.some(arg => arg[0] === 'in' && arg[1] === 'id'));
+const beforeVit = calls.length;
+exactRows = [{ id: 'vit811', estilo: 'VIT811', color: 'NEGRO', variants: [] }];
+const vit = await cloud.list({ ...listOptions('VIT', 'demo-jrz'), mode: 'suggestions' });
+assert.equal(vit.rows[0].id, 'vit811');
+assert.equal(calls.length - beforeVit, 1);
+assert.ok(calls.at(-1).args.some(arg => arg[0] === 'in' && arg[1] === 'estilo' && arg[2].includes('VIT811')));
+const beforeNoMatch = calls.length;
+exactRows = [];
+assert.deepEqual((await cloud.list(listOptions('XY99XYZ', 'demo-jrz'))).rows, []);
+assert.equal(calls.length - beforeNoMatch, 2);
+assert.ok(!calls.at(-1).args.some(arg => arg[0] === 'ilike' && arg[1] === 'estilo'));
 
 const metrics = [];
 for (const records of [2500, 10_000, 50_000]) {
