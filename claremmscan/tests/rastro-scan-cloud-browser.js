@@ -9,11 +9,16 @@ module.exports = async function cloudBrowser({ send, evaluate, go, click, until,
   const auth = session => send('Page.addScriptToEvaluateOnNewDocument', { source: sdk +
     '\nif (location.search.includes("scan-cloud=1")) localStorage.setItem(' + JSON.stringify(storageKey) + ',' +
     JSON.stringify(JSON.stringify(session)) + ');' });
+  const openTab = label => until(() => evaluate(`(() => {
+    const tab = [...document.querySelectorAll('[role=tab]')].find(element => element.textContent === ${JSON.stringify(label)});
+    if (!tab) return false;
+    tab.click();
+    return true;
+  })()`));
   let injection = await auth(sessionAuthor);
 
   await go(entry + '#/inventario/' + product);
-  await until(() => evaluate("[...document.querySelectorAll('[role=tab]')].some(el=>el.textContent==='Trazabilidad')"));
-  await evaluate("[...document.querySelectorAll('[role=tab]')].find(el=>el.textContent==='Trazabilidad').click()");
+  await openTab('Trazabilidad');
   const evidenceSelector = '.product-tab-content a[href^="/app/revision/' + capture + '?"]';
   await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(evidenceSelector) + '))'));
   assert.ok(await evaluate("document.querySelector('.product-tab-content').textContent.includes('Sin fotografía registrada')"));
@@ -22,8 +27,7 @@ module.exports = async function cloudBrowser({ send, evaluate, go, click, until,
   await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Historial de correcciones')"));
   assert.ok(await evaluate("document.querySelector('.trace-metadata').textContent.includes('Recibida por Supabase')"));
   await evaluate("location.hash='#/inventario/" + product + "'");
-  await until(() => evaluate("[...document.querySelectorAll('[role=tab]')].some(el=>el.textContent==='Historial')"));
-  await evaluate("[...document.querySelectorAll('[role=tab]')].find(el=>el.textContent==='Historial').click()");
+  await openTab('Historial');
   const movementSelector = '.product-tab-content a[href^="/app/revision/movimiento/' + movement + '?"]';
   await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(movementSelector) + '))'));
   await click(movementSelector);
