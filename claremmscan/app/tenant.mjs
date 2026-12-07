@@ -46,7 +46,7 @@ export function createTenantView({client,demoSource,context,onSelect,refresh}) {
   }
   function form(prefix,fields,onSubmit,label='Guardar') {
     const draft=Object.fromEntries(fields.map(item=>[item.name,item.value]));
-    return h('form',{class:'tenant-form',onsubmit:event=>{
+    return h('form',{class:'tenant-form','data-release-form':true,onsubmit:event=>{
       event.preventDefault();
       if (!busy) void onSubmit(draft);
     }},h('div',{class:'tenant-fields'},fields.map(item=>item.options ? Select({id:prefix+'-'+item.name,label:item.label,
@@ -248,6 +248,7 @@ export function createTenantView({client,demoSource,context,onSelect,refresh}) {
           : [identity(),!ref&&context.platform&&Button({label:'Plataforma',href:'#/plataforma'}),!context.demo&&onboarding(),ref&&company()]);
   }
   return {
+    releaseBlocked: () => busy,
     mount(next,mode) {
       view=next;current=mode;
       const key=mode+':'+next.branch+':'+next.online;

@@ -60,6 +60,7 @@ export function createLabelsView({ source, context }) {
   let templatesSaved = [];
   let templateRef;
   let draft = structuredClone(templates[0]);
+  let templateDirty = false;
   let logoPermission = false;
   let selected = new Set();
   let selectedBatchUnits = new Set();
@@ -431,7 +432,7 @@ export function createLabelsView({ source, context }) {
         h('aside', { class: 'panel label-panel label-preview-side' }, h('h2', {}, 'Vista previa'), unitInfo(item), itemPreview(item)))];
   }
 
-  function updateTemplate(mutator) { mutator(draft); render(); }
+  function updateTemplate(mutator) { mutator(draft); templateDirty = true; render(); }
   function templateScreen() {
     const example = rows.find(item => item.id === focusUnit) || rows[0];
     const picker = [...templates.map((entry, index) => ({ id: 'standard-' + index, name: entry.name })),
@@ -439,6 +440,7 @@ export function createLabelsView({ source, context }) {
     const setPreset = id => {
       templateRef = templatesSaved.find(item => item.id === id);
       draft = structuredClone(templateRef ? templateRef.template : templates[Number(id.split('-').at(-1))] || templates[0]);
+      templateDirty = false;
       render();
     };
     const control = (field, label, type = 'text') => Input({ id: 'label-template-' + field, label, type, value: draft[field],
@@ -451,6 +453,7 @@ export function createLabelsView({ source, context }) {
       await source.command(branch, { action: 'template', templateId: id, version: duplicate ? 0 : templateRef?.version || 0, template }, operationSignal());
       templatesSaved = await source.templates(branch, operationSignal());
       templateRef = templatesSaved.find(entry => entry.id === id);
+      templateDirty = false;
     }, 'Plantilla guardada.');
     return h('div', { class: 'label-workspace' },
       h('section', { class: 'panel label-panel' }, h('h2', {}, 'Diseño de etiqueta'),
@@ -474,7 +477,7 @@ export function createLabelsView({ source, context }) {
           h('input', { type: 'checkbox', checked: logoPermission, onchange: event => { logoPermission = event.target.checked; render(); } }),
           'Tengo autorización para usar la imagen'),
         h('input', { type: 'file', accept: 'image/*', 'aria-label': 'Logotipo autorizado', disabled: !logoPermission || busy,
-          onchange: event => { const file = event.target.files[0]; if (file) void run(async () => { draft.logo = await logoFile(file); }); } }),
+          onchange: event => { const file = event.target.files[0]; if (file) void run(async () => { draft.logo = await logoFile(file); templateDirty = true; }); } }),
         draft.logo && Button({ label: 'Quitar logotipo', onClick: () => updateTemplate(template => { delete template.logo; }) })),
         h('div', { class: 'label-actions' },
           Button({ label: 'Guardar plantilla', kind: 'primary', disabled: !writable(), onClick: () => saveTemplate(false) }),
@@ -654,6 +657,7 @@ export function createLabelsView({ source, context }) {
   }
 
   return {
+    releaseBlocked: () => busy || templateDirty,
     mount(view) {
       const wasOnline = nextView?.online;
       nextView = view;

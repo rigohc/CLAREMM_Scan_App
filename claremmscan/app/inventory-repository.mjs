@@ -723,6 +723,13 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
 
   return {
     editable, photoEditable, priceEditable, hasExcelOrder,
+    releaseBlocked: () => writes.size > 0,
+    invalidateCatalogChange({ kind, ids }) {
+      if (!['price', 'image'].includes(kind) || !Array.isArray(ids) || !ids.length || ids.length > MAX_EDIT_RECORDS ||
+        !ids.every(id => typeof id === 'string')) return false;
+      invalidateProducts({ kind, records: ids.map(id => ({ id })) });
+      return true;
+    },
     refreshExcelOrder() { source.clearExcelOrder?.(); },
     hasTrace: Boolean(traceSource),
     trace(ids, branch, signal) {
@@ -888,7 +895,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
           if (entry) await outbox.remove(id).catch(error => console.warn('Rastro: limpiar cambio confirmado', error));
           if (!closed) {
             invalidateProducts(intent);
-            onChange(receipt);
+            onChange(receipt, { kind: intent.kind, ids: intent.records.map(row => row.id) });
           }
           return receipt;
         } catch (error) {

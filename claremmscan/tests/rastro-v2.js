@@ -13,6 +13,8 @@ const screenshotsDir = process.argv[2] || path.resolve(scanner, '..', 'entregabl
 const chromeBinary = process.env.RASTRO_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 let cloudFixture;
 let saasFixture;
+let developmentWorker;
+let releaseFixture;
 const sizes = [320, 360, 375, 390, 414, 768, 1024, 1280, 1440, 1920];
 const screenshots = new Set([360, 390, 768, 1024, 1280, 1440, 1920]);
 function isolatedConfig() {
@@ -42,6 +44,17 @@ const server = http.createServer(async (req, res) => {
       (pathname === '/sw.js' || pathname === '/v2/sw.js')) {
     res.setHeader('Content-Type', 'text/javascript');
     return res.end("self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));");
+  }
+  if (pathname === releaseFixture?.blockedAsset) {
+    releaseFixture.failed++;
+    res.writeHead(503);
+    return res.end();
+  }
+  if (pathname === '/sw.js' && !releaseFixture) {
+    developmentWorker ||= import('../build-rastro.mjs').then(({ rastroBuild }) => rastroBuild({ development: true }));
+    res.setHeader('Content-Type', 'text/javascript');
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.end((await developmentWorker).serviceWorker);
   }
   const drafts = !serve && req.headers.referer?.includes('scan-drafts=1');
   if (pathname === '/api/ocr' && drafts && req.method === 'POST') {
@@ -79,7 +92,7 @@ const server = http.createServer(async (req, res) => {
   const shell = /^\/(login|platform)\/?$|^\/demo(?:\/|$)|^\/app\/?$/.test(pathname) ||
     pathname.startsWith('/app/') && sections.test(pathname.slice(5));
   const formerShell = /^\/v2\/?$/.test(pathname) || pathname.startsWith('/v2/') && sections.test(pathname.slice(4));
-  const filename = path.join(scanner, shell ? '/app/index.html' : formerShell ? '/v2/index.html' :
+  const filename = path.join(releaseFixture?.output ?? scanner, shell ? '/app/index.html' : formerShell ? '/v2/index.html' :
     pathname.endsWith('/') ? pathname + 'index.html' : pathname);
   const mime = {
     '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css',
@@ -97,7 +110,7 @@ const server = http.createServer(async (req, res) => {
       body = body.toString().replace("'use strict';", "'use strict';\nimportScripts('/operations-test-xlsx.js');");
     }
     res.setHeader('Content-Type', contentType);
-    if (pathname === '/sw.js' || pathname === '/v2/sw.js') res.setHeader('Cache-Control', 'no-cache');
+    if (pathname === '/sw.js' || pathname === '/v2/sw.js' || pathname === '/version.json') res.setHeader('Cache-Control', 'no-store');
     return res.end(body);
   } catch {
     res.writeHead(404);
@@ -375,7 +388,7 @@ async function run() {
       }
       pending.clear();
     };
-    function send(method, params) {
+    function send(method, params, sessionId) {
       const id = ++count;
       return new Promise((resolve, reject) => {
         if (socket.readyState !== WebSocket.OPEN) return reject(Error(`DevTools no está conectado para ${method}`));
@@ -384,7 +397,7 @@ async function run() {
           reject(Error(`DevTools no respondió a ${method} en 30 segundos`));
         }, 30_000);
         pending.set(id, { method, resolve, reject, deadline });
-        try { socket.send(JSON.stringify({ id, method, params })); }
+        try { socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) })); }
         catch (error) {
           clearTimeout(deadline);
           pending.delete(id);
@@ -407,6 +420,14 @@ async function run() {
     await send('Runtime.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['https://*'] });
+    if (process.env.RASTRO_RELEASE_ACCEPTANCE === '1') {
+      await require('./rastro-release-browser.js')({
+        send, evaluate, go, click, until, site, root: scanner, profile, stubSupabase, initialTarget: target.id,
+        serve: fixture => { releaseFixture = fixture; },
+      });
+      assert.deepEqual(exceptions, []);
+      return;
+    }
     if (process.env.RASTRO_CUTOVER_ACCEPTANCE === '1') {
       const sdk = cloudFixture && await fs.readFile(process.env.RASTRO_CLOUD_BROWSER_SDK, 'utf8');
       await require('./rastro-cutover-browser.js')({ send,evaluate,go,until,viewport,screenshotsDir,traffic,sdk,fixture:cloudFixture });

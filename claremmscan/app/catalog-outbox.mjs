@@ -1,3 +1,5 @@
+import { protectReleaseWork } from './release-work.mjs';
+
 const STORE = 'changes';
 const DATABASE = 'rastro-catalog-outbox';
 
@@ -36,14 +38,14 @@ export function catalogOutbox(context) {
 
   const key = id => [...owner, id];
   function modify(id, transform) {
-    return run('readwrite', (store, result) => {
+    return protectReleaseWork(() => run('readwrite', (store, result) => {
       const read = store.get(key(id));
       read.onsuccess = () => {
         const next = transform(read.result);
         if (next) store.put(next);
         result(next);
       };
-    });
+    }));
   }
 
   return {
@@ -58,6 +60,6 @@ export function catalogOutbox(context) {
     }),
     attempt: id => modify(id, row => row && { ...row, attempts: row.attempts + 1, state: 'pending' }),
     mark: (id, state) => modify(id, row => row && { ...row, state }),
-    remove: id => run('readwrite', store => store.delete(key(id))),
+    remove: id => protectReleaseWork(() => run('readwrite', store => store.delete(key(id)))),
   };
 }

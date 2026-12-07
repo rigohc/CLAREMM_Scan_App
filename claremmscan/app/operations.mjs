@@ -526,6 +526,7 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
   }
 
   return {
+    releaseBlocked: () => busy || Boolean(selection || reason || routeKey && screen() === 'create' && cutoff),
     mount(next) {
       const wasOnline = view?.online;
       const previousBranch = view?.branch;

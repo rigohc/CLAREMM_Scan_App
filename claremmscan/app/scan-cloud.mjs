@@ -1,5 +1,6 @@
 import { readingKey, stockIntent, labelQueue } from './scan-domain.mjs';
 import { sha256, jpegEvidence } from './recognition.mjs';
+import { protectReleaseWork } from './release-work.mjs';
 
 export const EVIDENCE_BUCKET = 'rastro-scan-evidence';
 export const SIGNED_SECONDS = 90;
@@ -262,7 +263,7 @@ export function createScanCloud({ store, source, context, isOnline, onReceipt = 
 
   const sync = () => {
     if (!online()) return Promise.resolve();
-    if (!inFlight) inFlight = flush().finally(() => { inFlight = null; });
+    if (!inFlight) inFlight = protectReleaseWork(flush).finally(() => { inFlight = null; });
     return inFlight;
   };
   return {

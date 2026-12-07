@@ -7,6 +7,8 @@ import { createInventoryRepository, rpcCatalogWriter, scanPresentationCatalog, s
 import { createInventoryView } from './inventory.mjs';
 import { openScanStore } from './scan-store.mjs';
 import { catalogOutbox } from './catalog-outbox.mjs';
+import { createReleaseUpdates } from './release-updates.mjs';
+import { protectReleaseWork, releaseWorkPending } from './release-work.mjs';
 import { userError } from './errors.mjs';
 import { recognitionService } from './recognition.mjs';
 import { rpcScanWriter, scanWorkflow } from './scan-workflow.mjs';
@@ -115,6 +117,16 @@ let lastScopeCheck = 0;
 let authEventVersion = 0;
 let initializing = false;
 const catalogChannel = !demo && typeof BroadcastChannel === 'function' ? new BroadcastChannel('rastro-catalog-v1') : null;
+const updates = createReleaseUpdates({ safeToReload: () => {
+  if (!sampleReady || state.get().loading || releaseWorkPending() || document.querySelector('dialog[open]')) return false;
+  if ([scanView, labelsView, operationsView, tenantView, inventoryRepository].some(view => view?.releaseBlocked?.())) return false;
+  return ![...document.querySelectorAll('[data-release-form] input, [data-release-form] textarea, [data-release-form] select')].some(field => {
+    if (field.tagName === 'SELECT') return [...field.options].some(option => option.selected !== option.defaultSelected);
+    if (['checkbox', 'radio'].includes(field.type)) return field.checked !== field.defaultChecked;
+    return field.value !== field.defaultValue;
+  });
+} });
+document.body.append(updates.notice);
 
 function invalidateDashboard() {
   dashboardRequest?.abort();
@@ -125,9 +137,10 @@ function invalidateDashboard() {
 
 catalogChannel?.addEventListener('message', event => {
   const { context } = state.get();
-  if (!context.organization || event.data?.organization !== context.organization.id) return;
-  inventoryRepository?.invalidate();
-  inventoryView?.refresh();
+  if (!context.organization || event.data?.organization !== context.organization.id ||
+    event.data.actor && event.data.actor !== context.user?.id) return;
+  const precise = inventoryRepository?.invalidateCatalogChange(event.data);
+  inventoryView?.refresh({ invalidate: !precise });
   invalidateDashboard();
 });
 
@@ -156,8 +169,8 @@ function repositoryFor(view) {
       writer: !view.demo && !view.context.offline && !view.context.scoped &&
         (catalogWrites || scanWrites && !view.context.managed) && ['admin','editor'].includes(view.context.role)
         ? rpcCatalogWriter(client, { photoOnly: !catalogWrites, priceAllowed: true }) : null,
-      onChange: () => {
-        catalogChannel?.postMessage({ organization: view.context.organization.id });
+      onChange: (_receipt, change) => {
+        catalogChannel?.postMessage({ organization: view.context.organization.id, actor: view.context.user.id, ...change });
         invalidateDashboard();
       } });
   }
@@ -381,7 +394,7 @@ async function signOut() {
     return;
   }
   try {
-    const { error } = await client.auth.signOut({ scope:'local' });
+    const { error } = await protectReleaseWork(() => client.auth.signOut({ scope:'local' }));
     if (error) throw error;
     await useSession(null);
     location.assign('/login');
@@ -419,7 +432,8 @@ function configuration(view) {
       SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo }),
       view.dashboard?.readAt && h('p', {}, 'Última consulta · ' + formatReadAt(view.dashboard.readAt)),
       Button({ label: 'Fuentes de indicadores', icon: 'help', onClick: () => Dialog({ title: 'Fuentes de indicadores', content: summaryAbout(view.demo) }) }),
-      view.demo ? Button({ label: 'Salir de demo', onClick: handlers.exitDemo }) : Button({ label: 'Ver demostración', onClick: handlers.enterDemo })));
+      view.demo ? Button({ label: 'Salir de demo', onClick: handlers.exitDemo }) : Button({ label: 'Ver demostración', onClick: handlers.enterDemo })),
+    updates.panel);
 }
 
 function screen(view) {
@@ -699,22 +713,4 @@ async function initialize() {
 }
 
 void initialize();
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').then(async registration => {
-    const next = registration.installing || registration.waiting || registration.active;
-    if (next?.scriptURL !== new URL('/sw.js', location.origin).href) return;
-    if (!['activated','redundant'].includes(next.state)) {
-      await new Promise(resolve => next.addEventListener('statechange', function activated() {
-        if (!['activated','redundant'].includes(next.state)) return;
-        next.removeEventListener('statechange',activated);
-        resolve();
-      }));
-    }
-    if (next.state !== 'activated') return;
-    const old = await navigator.serviceWorker.getRegistration('/v2/');
-    const worker = old?.active || old?.waiting || old?.installing;
-    if (old?.scope === new URL('/v2/', location.origin).href && worker && new URL(worker.scriptURL).pathname === '/v2/sw.js') {
-      await old.unregister();
-    }
-  }).catch(() => {});
-}
+void updates.start();

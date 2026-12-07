@@ -61,6 +61,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
   let refreshTimer;
   let draftLocation;
   let draftSessionBranch;
+  let branchEdited = false;
   let selectedPhoto;
   let selectedSession;
   let selectedCapture;
@@ -224,12 +225,12 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
         event.preventDefault();
         void action(async () => {
           const session = await workflow.createSession(draftSessionBranch, Object.fromEntries(locations.map(([key]) => [key, draftLocation[key]])));
-          selectedSession = session.id; manualPhoto = '';
+          selectedSession = session.id; manualPhoto = ''; branchEdited = false;
           void navigator.storage?.persist?.().catch(() => {});
         }, 'Sesión iniciada.');
       } },
       h('p', { class: 'scan-context' }, context.organization.name),
-      Select({ id: 'scan-branch', label: 'Sucursal', values: context.branches, current: draftSessionBranch, onChange: value => { draftSessionBranch = value; } }),
+      Select({ id: 'scan-branch', label: 'Sucursal', values: context.branches, current: draftSessionBranch, onChange: value => { draftSessionBranch = value; branchEdited = true; } }),
       h('div', { class: 'scan-fields' }, locationFields('scan-new', draftLocation)),
       h('button', { class: 'button button--primary', type: 'submit', disabled: busy || !draftSessionBranch || !workflow.canCapture }, 'Iniciar sesión')));
   }
@@ -1241,6 +1242,14 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
   workflow.changes.addEventListener('change', changed);
   void loadScanReferences().then(() => { if (view && !closed) render(); }).catch(() => {});
   return {
+    releaseBlocked() {
+      if (busy || processing || stream || runDraft || Object.values(manualReading).some(Boolean)) return true;
+      const row = model.captures.find(item => item.id === selectedCapture);
+      if (row && edited && !savedReview(row)) return true;
+      const session = model.sessions.find(item => item.id === draftLocation?.id);
+      return Boolean(draftLocation && locations.some(([key]) =>
+        (draftLocation[key] || '') !== (session?.location?.[key] || '')) || (branchEdited && selectedSession === 'new'));
+    },
     mount(next) {
       const enteringReview = next.route.key === 'revision' && view?.route.key !== 'revision';
       if (next.route.sessionId && next.route.sessionId !== view?.route.sessionId) {

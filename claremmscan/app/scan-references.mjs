@@ -7,7 +7,7 @@ let loading;
 
 export function loadScanReferences(fetcher = fetch) {
   if (catalog) return Promise.resolve(catalog);
-  loading ||= fetcher('/saz-catalog/product-option-values.json').then(response => {
+  loading ||= fetcher(new URL('../saz-catalog/product-option-values.json', import.meta.url).pathname).then(response => {
     if (!response.ok) throw Error('Catálogo de referencia no disponible.');
     return response.json();
   }).then(options => {

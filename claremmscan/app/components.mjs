@@ -240,7 +240,7 @@ export function Sidebar({ routes, current, context, collapsed, onToggle }) {
   const groups = ['Operación', 'Gestión', 'Sistema'];
   return h('aside', { class: 'sidebar', 'aria-label': 'Barra lateral' },
     h('div', { class: 'sidebar-brand' },
-      h('a', { href: '#/inicio', class: 'brand' }, h('img', { src: '/app/icon.svg', width: 38, height: 38, alt: '' }), h('span', {}, 'Rastro')),
+      h('a', { href: '#/inicio', class: 'brand' }, h('img', { src: new URL('./icon.svg', import.meta.url).pathname, width: 38, height: 38, alt: '' }), h('span', {}, 'Rastro')),
       Button({ id: 'sidebar-toggle', label: collapsed ? 'Expandir menú' : 'Contraer menú', icon: 'collapse', iconOnly: true,
         kind: 'quiet', pressed: collapsed, onClick: onToggle })),
     h('div', { class: 'workspace' }, h('span', { class: 'workspace-mark' }, Icon('store', 16)),
@@ -252,7 +252,7 @@ export function Sidebar({ routes, current, context, collapsed, onToggle }) {
 
 export function Topbar({ title, context, state, onBranch, onFilters, onAccount }) {
   return h('header', { class: 'topbar' },
-    h('a', { class: 'brand topbar-brand', href: '#/inicio' }, h('img', { src: '/app/icon.svg', width: 34, height: 34, alt: '' }), h('span', {}, 'Rastro')),
+    h('a', { class: 'brand topbar-brand', href: '#/inicio' }, h('img', { src: new URL('./icon.svg', import.meta.url).pathname, width: 34, height: 34, alt: '' }), h('span', {}, 'Rastro')),
     h('p', { class: 'topbar-title' }, title),
     h('div', { class: 'topbar-actions' },
       h('div', { class: 'topbar-branch' }, BranchSelector({ branches: context.branches, current: state.branch, onChange: onBranch, allowAll: !context.scoped })),

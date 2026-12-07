@@ -34,8 +34,8 @@ export function createDemo(role = 'admin') {
     item.proveedor = 'Proveedor de muestra';
     item.temporada = 'Catálogo de demostración';
     if (item.estilo === sampleReading.style && item.color === sampleReading.color) {
-      item.imagen = '/rastro/media/demo-bota-small.webp';
-      item.image_detail = '/rastro/media/demo-bota-detail.webp';
+      item.imagen = new URL('../rastro/media/demo-bota-small.webp', import.meta.url).pathname;
+      item.image_detail = new URL('../rastro/media/demo-bota-detail.webp', import.meta.url).pathname;
     }
   }
   const template = catalog.find(item => item.id === 'cos901-negro');

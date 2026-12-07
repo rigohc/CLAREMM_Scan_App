@@ -57,3 +57,13 @@ La comprobación de RLS y aislamiento se ejecuta en dos empresas de prueba y ver
 El segundo despliegue abrió el precio por corrida, mostró la vista previa de cámara, cargó una foto de catálogo con URL firmada y conservó las primeras fichas de Nuevo León en el orden del Excel. El visor público se probó con la imagen sintética. El recorrido de producción se hizo en modo de solo lectura.
 
 En el despliegue `1809e87` se comprobó el contenido de ocho archivos de Vercel. El navegador autenticado abrió la primera página de Nuevo León, saltó a la página 46 y regresó a la primera con el mismo orden. Se volvieron a verificar el alcance de precio y la cámara. La demo pública se comprobó con la foto sintética y Escape. La migración para una galería con originales persistentes permanece en diseño.
+
+## Actualizaciones automáticas
+
+Vercel construye el shell con una huella de contenido y publica el identificador y el SHA en `version.json`. Las hojas de estilo, los módulos, los workers y sus dependencias quedan en el mismo directorio inmutable por versión. El worker nuevo termina de descargar su shell antes de quedar disponible. Durante la transición, cada pestaña sigue resolviendo los archivos de la versión que abrió.
+
+Rastro comprueba al abrir, reconectar, volver a una pestaña visible y cada cuatro minutos con la ventana activa. En Configuración aparecen la versión, el SHA, el resultado y la hora de la última comprobación. El botón **Buscar actualizaciones** permite repetirla. Una pestaña con un formulario abierto u operación en curso conserva su versión hasta que pueda recargarse de forma segura.
+
+La actualización conserva la sesión, IndexedDB, los identificadores de las operaciones, los recibos y las preferencias. El worker descarta versiones antiguas de su propio shell cuando las pestañas indican las versiones en uso. Conserva una versión anterior completa para las transiciones. Los cambios de precio y foto notifican a las pestañas de la misma cuenta e invalidan las fichas correspondientes. La ruta firmada de una foto incluye el hash de sus bytes.
+
+La regresión A/B con dos pestañas interrumpe la instalación, abre la versión anterior sin conexión y verifica una recarga con borrador, foto local, corrida, precio, recibo y sucursal conservados. Una pestaña abierta con el cliente histórico sigue ejecutando su sesión. El ciclo automático comienza al abrir por primera vez un shell que lo incorpora.

@@ -589,12 +589,14 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     connection, h('section', { class: 'inventory-list panel' }, controls, applied, status, results, pagination));
   return {
     mount, openFilters,
-    refresh() {
-      counting?.abort();
-      counting = null;
-      countFailed = false;
-      total = null;
-      repository.invalidate(true);
+    refresh({ invalidate = true } = {}) {
+      if (invalidate) {
+        counting?.abort();
+        counting = null;
+        countFailed = false;
+        total = null;
+        repository.invalidate(true);
+      }
       initialized = panel.isConnected;
       if (initialized) load();
       detailView?.refresh();

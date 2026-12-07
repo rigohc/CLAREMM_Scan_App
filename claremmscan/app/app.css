@@ -271,3 +271,17 @@ label{font-size:var(--text-sm);font-weight:650}
 .login-panel > p { margin-block: var(--space-xs) var(--space-md); color: var(--color-muted); }
 .login-form { display: grid; gap: var(--space-md); }
 .login-actions { display: flex; gap: var(--space-xs); flex-wrap: wrap; }
+.release-notice {
+  position: fixed;
+  z-index: 8;
+  inset-inline-end: var(--space-md);
+  inset-block-end: max(4.75rem, env(safe-area-inset-bottom));
+  max-inline-size: min(22rem, calc(100% - 2 * var(--space-md)));
+  padding: var(--space-sm);
+  border: var(--border) solid var(--color-edge);
+  border-radius: var(--radius-panel);
+  color: var(--color-forest);
+  background: var(--color-surface);
+  font-size: var(--text-sm);
+  box-shadow: var(--shadow-overlay);
+}

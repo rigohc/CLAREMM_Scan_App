@@ -1,4 +1,5 @@
 import { h, Button } from './components.mjs';
+import { protectReleaseWork } from './release-work.mjs';
 
 export function Login(view, { client, signOut, destination }) {
   const status = h('p', { id: 'login-status', role: 'status' }, view.loading ? 'Validando sesión…' : view.error || '');
@@ -11,8 +12,8 @@ export function Login(view, { client, signOut, destination }) {
       const address = email.value.trim();
       submit.disabled = resend.disabled = true;
       try {
-        const { error } = await client.auth.resend({ type: 'signup', email: address,
-          options: { emailRedirectTo: new URL('/login', location.origin).href } });
+        const { error } = await protectReleaseWork(() => client.auth.resend({ type: 'signup', email: address,
+          options: { emailRedirectTo: new URL('/login', location.origin).href } }));
         status.textContent = error ? 'No se pudo reenviar la confirmación. Intenta más tarde.'
           : 'Si el correo está pendiente de confirmación, recibirás un enlace.';
       } catch {
@@ -20,7 +21,7 @@ export function Login(view, { client, signOut, destination }) {
       } finally { submit.disabled = resend.disabled = false; }
     },
   });
-  const form = h('form', { class: 'login-form', onsubmit: async event => {
+  const form = h('form', { class: 'login-form', 'data-release-form': true, onsubmit: async event => {
     event.preventDefault();
     if (submit.disabled) return;
     const credentials = { email: email.value.trim(), password: password.value };
@@ -28,7 +29,7 @@ export function Login(view, { client, signOut, destination }) {
     submit.disabled = resend.disabled = true;
     status.textContent = 'Validando credenciales…';
     try {
-      const { data, error } = await client.auth.signInWithPassword(credentials);
+      const { data, error } = await protectReleaseWork(() => client.auth.signInWithPassword(credentials));
       if (data?.session && !error) { location.replace(destination); return; }
       status.textContent = 'No se pudo iniciar sesión. Revisa tus credenciales o la confirmación de tu correo.';
     } catch {
@@ -41,7 +42,7 @@ export function Login(view, { client, signOut, destination }) {
 
   return h('main', { id: 'rastro-main', tabindex: '-1', class: 'login-main' },
     h('section', { class: 'panel login-panel' },
-      h('a', { href: '/', class: 'brand' }, h('img', { src: '/app/icon.svg', width: 40, height: 40, alt: '' }), 'Rastro'),
+      h('a', { href: '/', class: 'brand' }, h('img', { src: new URL('./icon.svg', import.meta.url).pathname, width: 40, height: 40, alt: '' }), 'Rastro'),
       h('h1', {}, 'Iniciar sesión'),
       h('p', {}, 'Usa la cuenta autorizada de tu empresa.'),
       view.context.user ? h('div', { class: 'login-actions' },

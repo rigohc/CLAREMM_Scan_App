@@ -1,4 +1,5 @@
 import { readingKey } from './scan-domain.mjs';
+import { protectReleaseWork } from './release-work.mjs';
 
 const STORES = ['sessions', 'photos', 'evidence', 'captures'];
 export const PHOTO_LIMIT = 128 * 1024 * 1024;
@@ -74,7 +75,7 @@ export async function openScanStore(organization, actor) {
   return {
     changes,
     read: (names, action) => transaction(names, 'readonly', action),
-    write: (names, action) => transaction(names, 'readwrite', action),
+    write: (names, action) => protectReleaseWork(() => transaction(names, 'readwrite', action)),
     close() { channel?.close(); db.close(); },
   };
 }

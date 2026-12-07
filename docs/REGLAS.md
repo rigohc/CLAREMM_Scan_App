@@ -77,7 +77,7 @@ Cualquier agente, ingeniero o módulo POS debe cumplirlas. El código que las im
 | R-OP-02 | No ejecutar `CLAREMM_Importar_Supabase.sql`. |
 | R-OP-03 | Secretos solo en `.env.local` / Vercel. Nunca en `deploy.js` ni commits. |
 | R-OP-04 | Commit y push solo con petición explícita. |
-| R-OP-05 | Caché PWA versionada (`sw.js`). Tras cambiar JS de cliente, subir versión. |
+| R-OP-05 | El despliegue genera la huella del shell PWA con el contenido publicado y el SHA de Git. Cada página conserva sus archivos hasta que pueda recargarse de forma segura. |
 
 ## POS (obligatorias cuando exista caja)
 

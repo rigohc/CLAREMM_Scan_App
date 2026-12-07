@@ -10,10 +10,10 @@ module.exports = async ({ send, evaluate, go, until, viewport, screenshotsDir, t
   const original = 'claremmscan-relational-captures-v1:' + owner + ':antes-del-corte';
   const unrelated = 'claremmscan-relational-captures-v1:otra-cuenta:objeto';
   const sample = JSON.stringify([{id:'captura-evento-sintetico',row:{estilo:'000034',color:'CAFE',talla:'21.5',cantidad:1}}]);
-  const serviceWorker = await fs.readFile(path.join(__dirname, '..', 'sw.js'), 'utf8');
-  const cache = serviceWorker.match(/const CACHE = '(rastro-shell-(\d+))'/);
-  assert.ok(cache, 'El service worker debe declarar la versión de caché.');
-  const previousCache = 'rastro-shell-' + (Number(cache[2]) - 1);
+  const { rastroBuild } = await import('../build-rastro.mjs');
+  const { version } = await rastroBuild({ development: true });
+  const cache = 'rastro-shell-release-' + version.release;
+  const previousCache = 'rastro-shell-26';
   const registrations = () => evaluate("navigator.serviceWorker.getRegistrations().then(items=>items.map(item=>new URL(item.scope).pathname))");
   await viewport(390);
   await go('/');
@@ -46,7 +46,7 @@ module.exports = async ({ send, evaluate, go, until, viewport, screenshotsDir, t
   assert.ok(await evaluate("new URLSearchParams(location.search).get('rol')==='operator'"));
   await until(async()=>JSON.stringify(await registrations()) === JSON.stringify(['/']));
   await until(()=>evaluate("navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js')"));
-  assert.deepEqual((await evaluate('caches.keys()')).sort(), ['claremmscan-v58-release','independiente',previousCache,cache[1],'rastro-v2-shell-10'].sort());
+  assert.deepEqual((await evaluate('caches.keys()')).sort(), ['claremmscan-v58-release','independiente',previousCache,cache,'rastro-v2-shell-10'].sort());
   assert.equal(await evaluate('localStorage.getItem('+JSON.stringify(original)+')'),sample);
   assert.equal(await evaluate('localStorage.getItem('+JSON.stringify(unrelated)+')'),'[]');
   assert.equal(await evaluate(`new Promise((resolve,reject)=>{

@@ -121,6 +121,7 @@ jobs:
           printf '%s\n' "$decoded" | grep -Fx 'QR-Code:R000000001'
           RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" RASTRO_TEST_LABELS=1 RASTRO_TEST_OPERATIONS=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci
           RASTRO_CUTOVER_ACCEPTANCE=1 RASTRO_CLOUD_BROWSER_FIXTURE="$RUNNER_TEMP/rastro-browser.json" node claremmscan/tests/rastro-v2.js entregables/rastro-ci/cutover
+          RASTRO_RELEASE_ACCEPTANCE=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci/release
       - name: Optional capacity benchmark
         if: inputs.capacity == true
         run: RASTRO_SAAS_SCALE=1 RASTRO_SAAS_METRICS=entregables/rastro-ci/mediciones.json node claremmscan/tests/rastro-saas-http.mjs

@@ -1,6 +1,6 @@
 /* global ClaremmWorkbookReader */
 'use strict';
-importScripts('../lib/workbook-reader.js', '../inventory-search.js?v=54', '../saz-reconcile.js?v=50-estados-saz', '../saz-prep-excel.js?v=56');
+importScripts('../lib/workbook-reader.js', '../inventory-search.js', '../saz-reconcile.js', '../saz-prep-excel.js');
 
 const ready = Promise.all([import('./operations-domain.mjs'), import('./integration-service.mjs'), import('./sheet-export.mjs')]);
 const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
