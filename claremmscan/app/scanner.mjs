@@ -3,6 +3,7 @@ import { Button, ConfirmDialog, EmptyState, Icon, Input, PageHeader, Select, Sta
 import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { CaptureProductPhoto } from './product-photo.mjs';
+import { workflowError } from './errors.mjs';
 import { dayKey } from './data.mjs';
 import { captureStates, catalogProductType, coversSize, incidents, matchingValidationBatch, shoeCandidateFits, text, timestamp,
   validationBatchKey, validationBatchTotals } from './scan-domain.mjs';
@@ -129,11 +130,11 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       render();
       if (advance) focusReviewDetail();
     } catch (failure) {
-      if (!closed) { error = failure.message; render(); }
+      if (!closed) { error = workflowError(failure, 'consultar las lecturas'); render(); }
     }
   }
 
-  async function action(task, success = '', onFailure = failure => { error = failure.message; }) {
+  async function action(task, success = '', onFailure = failure => { error = workflowError(failure, 'procesar la lectura'); }) {
     if (busy || closed) return;
     busy = true;
     message = '';
@@ -302,6 +303,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
           catch (failure) { error = failure.message; render(); }
         } }) : Button({ id: 'scan-open-camera', label: 'Abrir cámara', kind: 'primary', disabled: busy || !available,
           onClick: () => action(startCamera) }),
+        context.demo && Button({ id: 'scan-demo-apparel', label: 'Probar etiqueta de ropa', disabled: busy || !available,
+          onClick: async () => importPhotos(session,[await demoEvidence('ropa')]) }),
         torch && Button({ label: 'Flash', pressed: light, disabled: busy, onClick: () => action(async () => {
           await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: !light }] });
           light = !light;
@@ -458,7 +461,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       render();
     }).catch(failure => {
       if (closed || version !== auditVersion) return;
-      auditError = failure.message;
+      auditError = workflowError(failure, 'consultar el historial');
       render();
     });
   }
@@ -734,7 +737,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       return;
     }
     validationIssue = '';
-    productPhoto = CaptureProductPhoto({ productId, style, color, repository });
+    productPhoto = CaptureProductPhoto({ productId, style, color, repository, branch: row.branch });
   }
 
   function saveReading(row) {
@@ -762,8 +765,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
         message = updated.state === 'ready' ? 'Ficha creada. Lectura disponible en Por confirmar.' :
           'Ficha guardada. La lectura sigue por revisar · ' + incidents[updated.incident] + '.';
       }, '', failure => {
-        if (runDraft?.shoe) runIssue = { message: failure.message };
-        else validationIssue = failure.message;
+        if (runDraft?.shoe) runIssue = { message: workflowError(failure, 'validar la corrida') };
+        else validationIssue = workflowError(failure, 'validar la lectura');
       }) });
   }
 
@@ -899,7 +902,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       choose(updated);
       validationNotice = run.id.startsWith('draft:') ? 'Propuesta guardada en este dispositivo.' :
         'Corrida guardada y seleccionada.';
-    }, '', failure => { runIssue = { message: failure.message }; });
+    }, '', failure => { runIssue = { message: workflowError(failure, 'guardar la corrida') }; });
   }
 
   function dynamicRuns(row, available) {
@@ -1102,7 +1105,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
           choose(updated, false);
           if (updated.state === 'ready') message = 'Lectura validada. Disponible en Por confirmar.';
           else validationNotice = 'Lectura guardada. Sigue por revisar · ' + incidents[updated.incident] + '.';
-        }, '', failure => { validationIssue = failure.message; });
+        }, '', failure => { validationIssue = workflowError(failure, 'guardar la lectura'); });
       } },
       h('div', { class: 'scan-fields' },
         Select({ id: 'scan-review-type', label: 'Tipo de producto', values: [all('Por identificar'), ...entries(productTypes)],
@@ -1228,7 +1231,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       }
       else { traceMessage = 'Sin evidencia registrada para esta consulta.'; render(); }
     } catch (failure) {
-      if (!closed && traceKey === key) { traceMessage = failure.message; render(); }
+      if (!closed && traceKey === key) { traceMessage = workflowError(failure, 'consultar la trazabilidad'); render(); }
     }
   }
   const changed = () => {

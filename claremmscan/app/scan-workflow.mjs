@@ -369,7 +369,7 @@ export function scanWorkflow({ store, context, lookup, shoeLookup, dynamicCatalo
           try {
             read = item.photo.recognition;
             if (!read) {
-              read = await recognition.read(item.blob, signal, { organization, branch: item.photo.branch });
+              read = await recognition.read(item.blob, signal, { organization, branch: item.photo.branch, name: item.photo.name });
               signal.throwIfAborted();
               const saved = await store.write(['photos'], async tx => {
                 const current = await tx.get('photos', id);
@@ -707,7 +707,7 @@ export function rpcScanWriter(client) {
   return async (intent, signal) => {
     const { data, error } = await client.rpc('rastro_confirm_scan', { p_intent: intent })
       .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
-    if (error) throw Object.assign(Error(error.message), { code: error.code });
+    if (error) throw Object.assign(Error(error.message), { code: error.code, remote: true });
     if (!data?.movement_id) throw Error('Supabase aún no devolvió el recibo del movimiento.');
     return data;
   };

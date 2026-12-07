@@ -6,6 +6,8 @@ import { Dashboard, Movements, summaryAbout, formatReadAt } from './dashboard.mj
 import { createInventoryRepository, rpcCatalogWriter, scanPresentationCatalog, supabaseInventorySource } from './inventory-repository.mjs';
 import { createInventoryView } from './inventory.mjs';
 import { openScanStore } from './scan-store.mjs';
+import { catalogOutbox } from './catalog-outbox.mjs';
+import { userError } from './errors.mjs';
 import { recognitionService } from './recognition.mjs';
 import { rpcScanWriter, scanWorkflow } from './scan-workflow.mjs';
 import { createScanCloud, scanCloudSource } from './scan-cloud.mjs';
@@ -150,6 +152,7 @@ function repositoryFor(view) {
     const traceSource = scanCloud && client && view.context.canOperate && !view.context.offline && !view.demo
       ? scanCloudSource(client, view.context) : null;
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
+      outbox: !view.demo && view.context.user ? catalogOutbox(view.context) : null,
       writer: !view.demo && !view.context.offline && !view.context.scoped &&
         (catalogWrites || scanWrites && !view.context.managed) && ['admin','editor'].includes(view.context.role)
         ? rpcCatalogWriter(client, { photoOnly: !catalogWrites, priceAllowed: true }) : null,
@@ -181,7 +184,7 @@ function startScanner(view) {
       }) : null;
       const draftOnly = (scanDrafts || context.offlineScanDrafts) && !scanWrites && !context.offlineScanCloud;
       const workflow = scanWorkflow({ store, context, isOnline, cloud, draftOnly, lookup: repository.captureLookup, shoeLookup: repository.shoeRuns,
-        dynamicCatalog: enabled || (draftOnly && !context.offline && !view.demo)
+        dynamicCatalog: view.demo ? sample.dynamicCatalog : enabled || (draftOnly && !context.offline)
           ? scanPresentationCatalog(client, context.organization.id, invalidateStock) : null,
         recognition: view.demo ? sample.recognition : recognitionService({ remote: !context.offline && (!onlyOrganization || scanCloud || scanDrafts), isOnline,
           authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token }),
@@ -194,7 +197,7 @@ function startScanner(view) {
       scanView = createScannerView({ workflow, context, isOnline, demoEvidence: sample?.demoEvidence, repository });
       void scanView.refresh();
       void scanView.reconnect();
-    }).catch(error => { if (context === state.get().context) scanError = error.message; }).finally(() => {
+    }).catch(error => { if (context === state.get().context) scanError = userError(error, 'abrir el escáner'); }).finally(() => {
       if (context !== state.get().context) return;
       scanLoading = null;
       render(state.get());
@@ -479,11 +482,14 @@ function render(view) {
   const id = active?.id;
   const activeHref = active?.closest('.nav-link,.mobile-link')?.getAttribute('href');
   const banner=view.demo && h('div',{class:'demo-note'},h('div',{},h('strong',{},'Modo demostración'),
-    h('span',{},'Datos de ejemplo. Los cambios se reinician al recargar.')),
+    h('span',{},'Datos de ejemplo para el catálogo y las operaciones.')),
     Select({id:'demo-role',label:'Rol de demostración',current:demoRole,values:demoRoles,onChange:role=>{
       const url=new URL(location.href);url.searchParams.set('rol',role);location.assign(routeHref(role==='platform'?'#/plataforma':'#/inicio',url,true));
-    }}),commercialDemo ? h('a',{class:'text-link',href:commercialReturn},'Volver al sitio') :
-      h('button',{type:'button',class:'text-link',onclick:handlers.exitDemo},'Salir de demo'));
+    }}), Button({ id: 'demo-reset', label: 'Restablecer demo', kind: 'quiet', onClick: () => ConfirmDialog({
+      title: 'Restablecer demostración', description: 'Se volverán a cargar las existencias, lecturas y operaciones de ejemplo.',
+      confirmLabel: 'Restablecer', onConfirm: () => location.reload(),
+    }) }), commercialDemo ? h('a',{class:'text-link',href:commercialReturn},'Volver al sitio') :
+      h('button',{id:'demo-exit',type:'button',class:'text-link',onclick:handlers.exitDemo},'Salir de demo'));
   root.replaceChildren(AppShell({ routes:navigation(view), route: view.route, context: view.context, state: view, handlers, content:[banner,screen(view)] }));
   if (id) document.getElementById(id)?.focus({ preventScroll: true });
   else if (activeHref) [...root.querySelectorAll('a[href]')].find(item => item.getAttribute('href') === activeHref && item.offsetParent)?.focus({ preventScroll: true });
@@ -492,7 +498,7 @@ function render(view) {
 state.subscribe(render);
 render(state.get());
 if (sample) void sample.seed().then(()=>{sampleReady=true;render(state.get());return refreshDashboard();})
-  .catch(error=>{sampleError=error.message;render(state.get());});
+  .catch(error=>{sampleError=userError(error, 'preparar los datos de ejemplo');render(state.get());});
 
 function changeRoute() {
   normalizeRoute();
@@ -686,7 +692,7 @@ async function initialize() {
     if (error) throw error;
     await useSession(data.session);
   } catch (error) {
-    state.set({ loading: false, error: error.message || 'No se pudo verificar la sesión.' });
+    state.set({ loading: false, error: userError(error, 'verificar la sesión') });
   } finally {
     initializing = false;
   }

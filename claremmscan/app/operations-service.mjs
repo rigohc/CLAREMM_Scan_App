@@ -33,7 +33,7 @@ export function operationsService(client, context, { storage = globalThis.localS
       const timedOut = status === 504 || ['57014', '55P03'].includes(error.code);
       const message = timedOut ? 'El servidor tardó en responder. Si quedó una confirmación pendiente, recupérala con el mismo lote.'
         : error.message || 'No se pudo consultar Operaciones.';
-      throw Object.assign(Error(message), { code: error.code });
+      throw Object.assign(Error(message), { code: error.code, status, remote: true });
     }
     return data;
   };
@@ -79,7 +79,7 @@ export function operationsService(client, context, { storage = globalThis.localS
     const records = [];
     for (let offset = 0; ; offset += 400) {
       const { data, error } = await build().range(offset, offset + 399).abortSignal(signal);
-      if (error) throw Error(error.message);
+      if (error) throw Object.assign(Error(error.message), { code: error.code, remote: true });
       records.push(...data);
       if (data.length < 400) return records;
     }
@@ -158,7 +158,7 @@ export function operationsService(client, context, { storage = globalThis.localS
             .select('id,estilo,color,precio,marca,proveedor,temporada,sublinea,departamento,clasificacion,linea,corrida,acabado,suela,plantilla,tacon,forro,catalogo,status,observaciones,costo')
             .eq('organization_id', org).in('id', keys.slice(offset, offset + 80));
           const { data, error } = await (includeInactive ? query : query.eq('activo', true)).abortSignal(signal);
-          if (error) throw Error(error.message);
+          if (error) throw Object.assign(Error(error.message), { code: error.code, remote: true });
           pages.push(...data);
         }
         if (pages.length !== keys.length) throw Error('El catálogo cambió mientras se consultaba el reporte. Vuelve a descargarlo.');

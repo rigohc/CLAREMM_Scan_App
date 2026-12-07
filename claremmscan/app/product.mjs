@@ -1,10 +1,11 @@
 import {
-  BranchSelector, Button, ConfirmDialog, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, Select, Skeleton, StatusBadge, Tabs, Toast, h, replaceContents,
+  BranchSelector, Button, ConfirmDialog, DataTable, Drawer, EmptyState, ErrorState, Input, Select, Skeleton, StatusBadge, Tabs, Toast, h, replaceContents,
 } from './components.mjs';
 import { buildSizeMatrix, colorKey, EDIT_FIELDS, integrationStatus, productColors, productPresentation } from './inventory-domain.mjs';
 import { isDynamicType, productCategory, productTypes } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { CaptureProductPhoto } from './product-photo.mjs';
+import { ProductPhoto } from './product-media.mjs';
 import { userError } from './errors.mjs';
 
 const money = new Map();
@@ -36,40 +37,11 @@ function imagePath(presentation) {
   return { path: presentation.product?.imagen || paths[0] || '', conflict: paths.length > 1 };
 }
 
-function ProductPhoto({ product, path, repository, signal, className = '' }) {
-  const element = h('div', { class: 'product-photo ' + className, role: 'img', 'aria-label': path ? 'Cargando fotografía' : 'Sin fotografía' },
-    Icon('box', 24));
-  let expiration;
-  const unavailable = () => {
-    element.setAttribute('aria-label', 'Fotografía no disponible');
-    element.setAttribute('role', 'img');
-    element.replaceChildren(Icon('box', 24));
-  };
-  signal.addEventListener('abort', () => { clearTimeout(expiration); unavailable(); }, { once: true });
-  const load = () => void repository.photo(path, signal).then(({ url, expiresAt }) => {
-    if (!signal.aborted && expiresAt > Date.now()) {
-      const img = h('img', { src: url, alt: product.estilo + ' ' + product.color });
-      img.addEventListener('error', unavailable, { once: true });
-      element.removeAttribute('aria-label');
-      element.removeAttribute('role');
-      element.replaceChildren(img);
-      expiration = setTimeout(() => {
-        unavailable();
-        if (!signal.aborted && element.isConnected && document.visibilityState === 'visible') load();
-      }, expiresAt - Date.now());
-    } else unavailable();
-  }).catch(() => {
-    if (!signal.aborted) unavailable();
-  });
-  if (path) load();
-  return element;
-}
-
 export function ProductSummary({ presentation, repository, signal, quick, currency, editPrice }) {
   const { product, price, priceConflict, run } = presentation;
   const desc = description(product);
   return h('section', { class: 'product-summary' },
-    ProductPhoto({ product, path: imagePath(presentation).path, repository, signal }),
+    ProductPhoto({ product, path: imagePath(presentation).path, detailPath: product.image_detail, repository, signal }),
     h('div', { class: 'product-title' },
       h('p', { class: 'product-brand' }, product.marca || 'Sin marca'),
       h(quick ? 'h3' : 'h1', {}, product.estilo),
@@ -147,7 +119,7 @@ function changePreview(intent,currency) {
     })) }))));
 }
 
-export function ProductEditor({ kind, presentation, repository, detail, onSaved, currency }) {
+export function ProductEditor({ kind, presentation, repository, detail, onSaved, currency, branch }) {
   const product = presentation.product;
   const changingPrice = kind === 'price';
   const blank = Object.fromEntries(Object.keys(EDIT_FIELDS).map(key => [key, product[key] || '']));
@@ -166,11 +138,17 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved,
     review.disabled = true;
     message.textContent = 'Guardando y esperando confirmación…';
     try {
-      await repository.commit(intent, true);
+      await repository.commit(intent, true, branch);
       dialog.close();
       Toast({ message: 'Cambio confirmado.' });
       onSaved();
     } catch (error) {
+      if (error.code === 'catalog_pending') {
+        Toast({ message: userError(error) });
+        dialog.close();
+        onSaved();
+        return;
+      }
       if (error.code === 'conflict' || error.code === 'duplicate') pending = null;
       message.textContent = userError(error, 'guardar el cambio');
     } finally { saving = false; review.disabled = false; }
@@ -199,12 +177,12 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved,
   return dialog;
 }
 
-export async function openInventoryPrice({ productId, repository, signal, currency, onSaved }) {
+export async function openInventoryPrice({ productId, repository, signal, currency, onSaved, branch }) {
   const detail = await repository.editScope({ id: productId, complete: false }, signal, 'price');
   signal.throwIfAborted();
   const product = detail.products.find(item => item.id === productId);
   if (!product) throw Error('La ficha dejó de estar disponible.');
-  return ProductEditor({ kind: 'price', presentation: { product, price: product.precio }, repository, detail, currency, onSaved });
+  return ProductEditor({ kind: 'price', presentation: { product, price: product.precio }, repository, detail, currency, onSaved, branch });
 }
 
 export function ProductImageManager({ presentation, repository, signal, edit }) {
@@ -213,7 +191,7 @@ export function ProductImageManager({ presentation, repository, signal, edit }) 
     h('div', { class: 'inventory-section-heading' }, h('div', {}, h('h2', {}, 'Fotografía de producto'),
       h('p', {}, presentation.product.estilo + ' · ' + presentation.product.color)),
     edit && Button({ label: 'Tomar foto', icon: 'camera', onClick: edit })),
-    ProductPhoto({ product: presentation.product, path: image.path, repository, signal, className: 'product-photo--large' }),
+    ProductPhoto({ product: presentation.product, path: image.path, detailPath: presentation.product.image_detail, repository, signal, className: 'product-photo--large' }),
     image.conflict && StatusBadge({ label: 'El color tiene más de una imagen en el catálogo', tone: 'warning' }),
     !image.path && h('p', { class: 'product-help' }, 'Este color aún no tiene fotografía.'),
     h('p', { class: 'product-help' }, 'La misma foto aplica a las fichas del estilo y color seleccionados.'));
@@ -309,13 +287,13 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     const branches = context.branches.filter(item => selectedBranch === 'all' || item.id === selectedBranch);
     const dynamic = isDynamicType(productCategory(product));
     const canEdit = repository.editable && isOnline() && !dynamic;
-    const canPrice = repository.priceEditable && isOnline() && !dynamic && sources.length > 0;
-    const canPhoto = repository.photoEditable && isOnline();
+    const canPrice = repository.priceEditable && !dynamic && sources.length > 0;
+    const canPhoto = repository.photoEditable;
     const edit = kind => async () => {
       try {
         const editableDetail = kind === 'fields' ? detail : await repository.editScope(detail, paintSignal, kind);
         if (paintSignal.aborted) return;
-        ProductEditor({ kind, presentation, repository, detail: editableDetail, currency:context.organization?.currency, onSaved: () => {
+        ProductEditor({ kind, presentation, repository, detail: editableDetail, currency:context.organization?.currency, branch: selectedBranch, onSaved: () => {
           notifyChange?.();
           read();
         } });
@@ -324,7 +302,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
       }
     };
     const takePhoto = () => CaptureProductPhoto({ productId: product.id, style: product.estilo, color: product.color,
-      repository, onSaved: () => { notifyChange?.(); read(); } });
+      repository, branch: selectedBranch, onSaved: () => { notifyChange?.(); read(); } });
     const panels = {
       stock: () => ProductSizeMatrix({ presentation, branches }),
       general: () => h('section', { class: 'product-tab-content' },

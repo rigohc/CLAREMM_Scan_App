@@ -44,6 +44,7 @@
 .inventory-loading{display:grid;justify-items:start;gap:var(--space-sm);min-height:8rem;padding:var(--space-md);color:var(--color-muted)}
 .inventory-loading .skeleton{width:min(18rem,100%)}
 .inventory-filter-form,.product-form{display:grid;gap:var(--space-sm)}
+.inventory-pending-item{display:grid;gap:var(--space-xs);justify-items:start;padding-block:var(--space-xs);border-bottom:var(--border) solid var(--color-edge)}
 .inventory-filter-check{display:flex;gap:var(--space-xs);align-items:center;font-size:var(--text-sm)}
 .inventory-quick{width:min(100%,47rem)}
 .inventory-quick .overlay-heading{position:sticky;top:0;background:var(--color-surface);z-index:2}
@@ -57,6 +58,18 @@
 .product-description{color:var(--color-muted);font-size:var(--text-sm);margin-bottom:var(--space-xs)}
 .product-photo{align-self:start;display:grid;place-items:center;aspect-ratio:1;border-radius:var(--radius-control);background:var(--color-raised);color:var(--color-control-border);overflow:clip;border:var(--border) solid var(--color-edge)}
 .product-photo img{width:100%;height:100%;object-fit:contain}
+.product-photo>*{grid-area:1/1}
+button.product-photo{padding:0;cursor:zoom-in}
+.product-photo-stack{display:grid;justify-items:start;gap:var(--space-2xs)}
+.product-photo-stack small{color:var(--color-warning);font-size:var(--text-xs)}
+.inventory-thumbnail{width:2.75rem;flex:none}
+.inventory-card-heading>.product-photo-stack{flex:none}
+.photo-viewer{width:min(96vw,59rem)}
+.photo-viewer-stage{display:grid;place-items:center;max-height:65dvh;min-height:7rem;overflow:auto;background:var(--color-raised);border-radius:var(--radius-control)}
+.photo-viewer-stage img{display:block;max-width:100%;max-height:65dvh;object-fit:contain}
+.photo-viewer-stage img[hidden]{display:none}
+.photo-viewer-stage--zoomed{place-items:start}
+.photo-viewer-stage--zoomed img{max-width:none;max-height:none}
 .product-photo--large{width:min(100%,14rem)}
 .product-price{display:grid;grid-column:1 / -1;gap:var(--space-2xs);padding-top:var(--space-xs);border-top:var(--border) solid var(--color-edge)}
 .product-price span,.product-price small,.product-help,.inventory-section-heading p{color:var(--color-muted);font-size:var(--text-sm)}

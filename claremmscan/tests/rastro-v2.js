@@ -270,7 +270,7 @@ function stubSupabase(userId = 'test-user') {
           state.requests.push({ table, selected, scoped });
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
-            branches, products: selected.startsWith('id,estilo,color') ? (orderedFixture ? orderedProducts.filter(row =>
+            branches, products: (selected.startsWith('id,estilo,color') || orderedFixture && pickedIds) ? (orderedFixture ? orderedProducts.filter(row =>
               (!pickedIds || pickedIds.includes(row.id)) && (!styles || styles.includes(row.estilo))) : styles?.includes('304516') ? [importedGarment] : userId === 'draft-operator'
               ? styles?.includes('HR1732') && state.shoe ? [importedShoe, state.shoe] :
                 [{ id:'fixture-libety', estilo:'LIBETY', color:'GRIS', marca:'OCMI', acabado:'TEXTIL', linea:'ROPA CABALLERO DE LA 44 A LA 60', corrida:'44.00-60.00' }]
@@ -525,7 +525,7 @@ async function run() {
     await click('#mobile-filters');
     assert.ok(await evaluate("document.querySelector('dialog #drawer-branch')"));
     await click('dialog .overlay-heading button');
-    await click('.demo-note button');
+    await click('#demo-exit');
     assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Salir de la demostración')"));
     await click('dialog .overlay-actions button');
 
@@ -541,6 +541,63 @@ async function run() {
       const shot = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
       await fs.writeFile(path.join(screenshotsDir, name + '.png'), Buffer.from(shot.data, 'base64'));
     };
+    const resilience = await evaluate(`(async () => {
+      const { catalogOutbox } = await import('/app/catalog-outbox.mjs');
+      const { createInventoryRepository } = await import('/app/inventory-repository.mjs');
+      const { prepareProductMedia } = await import('/app/product-photo.mjs');
+      const context = { organization: { id: 'fixture-org' }, user: { id: 'fixture-actor' }, canOperate: true, branches: [{ id: 'fixture-branch' }] };
+      const otherUser = { ...context, user: { id: 'other' } };
+      const otherOrg = { ...context, organization: { id: 'other' } };
+      const intent = { eventId: crypto.randomUUID(), event: 'PriceConfirmed', style: 'VIT811', kind: 'price', value: 399,
+        productId: 'fixture-product', records: [{ id: 'fixture-product', revision: 'test', previous: { precio: 390 } }] };
+      let online = false, writes = 0, reads = 0, receipt;
+      const writer = {
+        authorize: async () => {},
+        receipt: async () => { reads++; return receipt; },
+        async commit(value) {
+          writes++;
+          receipt = { eventId: value.eventId, event: value.event, updated: 1 };
+          throw Error('response lost in fixture');
+        },
+      };
+      const make = (overrides = {}) => createInventoryRepository({ source: {}, context, writer,
+        outbox: catalogOutbox(context), isOnline: () => online, ...overrides });
+      const first = make();
+      const offline = await first.commit(intent, true, 'fixture-branch').catch(error => error.code);
+      first.close();
+      const second = make();
+      const stored = (await second.pendingChanges())[0];
+      online = true;
+      const disconnected = await second.retryChange(intent.eventId).catch(error => error.code);
+      const recovered = await make().retryChange(intent.eventId);
+      const isolated = !(await catalogOutbox(otherUser).list()).length && !(await catalogOutbox(otherOrg).list()).length;
+      const conflict = { ...intent, eventId: crypto.randomUUID() };
+      const refused = make({ writer: { commit: async () => { throw Object.assign(Error('fixture conflict'), { code: 'conflict' }); } } });
+      await refused.commit(conflict, true, 'fixture-branch').catch(() => {});
+      const pending = await refused.pendingChanges();
+      await refused.discardChange(conflict.eventId);
+      const sizes = [];
+      for (const [type, bytes, vertical] of [['image/jpeg', 5000000, true], ['image/png', 10000000, false], ['image/webp', 0, true]]) {
+        const canvas = Object.assign(document.createElement('canvas'), { width: vertical ? 1100 : 1900, height: vertical ? 1900 : 1100 });
+        const ctx = canvas.getContext('2d');
+        const color = ctx.createLinearGradient(0,0,canvas.width,canvas.height);
+        color.addColorStop(0,'#29483b'); color.addColorStop(1,'#abdc53');
+        ctx.fillStyle = color; ctx.fillRect(0,0,canvas.width,canvas.height);
+        const file = await new Promise(resolve => canvas.toBlob(resolve, type));
+        const input = bytes > file.size ? new Blob([file, new Uint8Array(bytes - file.size)], {type}) : file;
+        const media = await prepareProductMedia(input);
+        sizes.push([media.original.size, media.detail.width, media.detail.height, media.thumbnail.width, media.export.blob.size, media.export.blob.type]);
+      }
+      return { offline, branch: stored.branch, attempts: stored.attempts, disconnected, writes, reads, recovered: recovered.eventId === intent.eventId,
+        isolated, conflict: pending[0].state, cleaned: !(await refused.pendingChanges()).length, sizes };
+    })()`);
+    assert.deepEqual({ ...resilience, sizes: undefined }, { offline: 'catalog_pending', branch: 'fixture-branch', attempts: 0,
+      disconnected: 'catalog_pending', writes: 1, reads: 1, recovered: true, isolated: true, conflict: 'review', cleaned: true, sizes: undefined });
+    assert.equal(resilience.sizes[0][0], 5_000_000);
+    assert.equal(resilience.sizes[1][0], 10_000_000);
+    assert.deepEqual(resilience.sizes.map(size => Math.max(size[1], size[2])), [1600, 1600, 1600]);
+    assert.ok(resilience.sizes.every(size => size[4] <= 102_400 && size[5] === 'image/png'));
+    console.log(JSON.stringify({ catalogOutbox: resilience }));
     await viewport(1440);
     await evaluate("location.hash='#/inventario'");
     await ready('Inventario');
@@ -550,6 +607,14 @@ async function run() {
     await until(() => evaluate("document.querySelector('.inventory-pages')?.textContent.includes('Página 2')"));
     await click('#inventory-previous');
     await until(() => evaluate("document.querySelector('.inventory-pages')?.textContent.includes('Página 1')"));
+    await choose('#inventory-page-size', '50');
+    await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 50"));
+    await click('#inventory-last');
+    await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 33"));
+    await choose('#inventory-page-size', '100');
+    await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 83"));
+    await choose('#inventory-page-size', '20');
+    await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 20"));
     if (!(await evaluate("document.querySelector('.inventory-table') !== null"))) await click('#inventory-table-view');
     await saveScreen('inventario-1440');
     await inventoryQuery('00');
@@ -562,6 +627,16 @@ async function run() {
     await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 1 && document.querySelector('.inventory-open-product strong')?.textContent === 'COS901'"));
     await inventoryQuery('COS901');
     await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 5"));
+    await until(() => evaluate("document.querySelector('.inventory-thumbnail img')?.naturalWidth === 256"));
+    await click('button.inventory-thumbnail');
+    await until(() => evaluate("document.querySelector('.photo-viewer img')?.naturalWidth === 1600"));
+    await evaluate("[...document.querySelectorAll('.photo-viewer button')].find(button=>button.textContent==='Ampliar zoom').click()");
+    assert.ok(await evaluate("document.querySelector('.photo-viewer [role=status]').textContent.includes('150 %')"));
+    await evaluate("document.querySelector('.photo-viewer img').decode().then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))");
+    await saveScreen('inventario-zoom-1440');
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await until(() => evaluate("!document.querySelector('.photo-viewer') && document.activeElement.matches('button.inventory-thumbnail')"));
     await click('#inventory-select-all');
     assert.ok(await evaluate("document.querySelector('.inventory-selection').textContent.includes('5 seleccionadas')"));
     await click('#inventory-card-view');
@@ -712,6 +787,22 @@ async function run() {
     assert.ok(await evaluate("!navigator.onLine && new URLSearchParams(location.search).has('offline')"));
     assert.ok(await evaluate("document.querySelector('.demo-note') && document.querySelector('.metric-value').textContent !== '—'"));
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await evaluate("location.hash='#/escaner'");
+    await ready('Escáner');
+    await until(() => evaluate("document.querySelector('#scan-demo-apparel')?.disabled === false"));
+    await click('#scan-demo-apparel');
+    await until(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent === 'Procesar fotos' && !button.disabled)"));
+    await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent === 'Procesar fotos').click()");
+    await until(() => evaluate("document.body.textContent.includes('Terminó el procesamiento')"));
+    await evaluate("location.hash='#/revision'");
+    await ready('Centro de revisión');
+    await until(() => evaluate("document.body.textContent.includes('RS310')"));
+    await saveScreen('demo-ropa');
+    await click('#demo-reset');
+    await until(() => evaluate("document.querySelector('dialog[open]')?.textContent.includes('Restablecer demostración')"));
+    await click('dialog .overlay-actions button:last-child');
+    await until(() => evaluate("document.body.textContent.includes('COS901') && !document.body.textContent.includes('RS310')"));
+    assert.ok(await evaluate("performance.getEntriesByType('resource').every(entry => !/supabase[.]co|[/]rest[/]v1[/]|[/]api[/]supabase-config/.test(entry.name))"));
 
     const cameraScript = await send('Page.addScriptToEvaluateOnNewDocument', {
       source: '(' + stubSupabase.toString() + ')("camera-test-user"); window.fixture.role="admin";',

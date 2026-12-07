@@ -38,7 +38,7 @@ const serverShape = (kind, row) => ({
 });
 
 function unpack({ data, error }) {
-  if (error) throw Object.assign(Error(error.message || 'No se pudo sincronizar con Supabase.'), { code: error.code, status: error.statusCode || error.status });
+  if (error) throw Object.assign(Error(error.message || 'No se pudo sincronizar la captura.'), { code: error.code, status: error.statusCode || error.status, remote: true });
   return data;
 }
 

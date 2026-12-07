@@ -3,6 +3,7 @@ import { demoProducts, demoRuns, memoryInventorySource } from './inventory-demo.
 import { classify, createCapture, labelQueue, timestamp } from './scan-domain.mjs';
 import { flattenLabels, templates } from './labels-domain.mjs';
 import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
+import { dynamicSizeKey, isDynamicType, productCategory } from './size-runs.mjs';
 
 const branches = [
   { id: 'demo-jrz', code: 'JUAREZ', name: 'Juárez de muestra' },
@@ -18,6 +19,8 @@ export const demoContext = {
 };
 const demoOrg = {...demoContext.organization,active:true};
 export const sampleReading = {style:'COS901',color:'NEGRO',size:'17.5'};
+const apparelRun = { id: 'demo-apparel-run', nombre: 'CH–XG', linea: 'ROPA', product_type: 'ropa', size_system: 'MX', size_values: ['CH', 'M', 'G', 'XG'] };
+const sampleApparel = { style: 'RS310', color: 'MARINO', size: 'M', brand: 'SENDERO', material: 'TEXTIL', productType: 'ropa', run: apparelRun.id, price: '799.00' };
 
 export function createDemo(role = 'admin') {
   const context = {...demoContext, role:role==='branch'?'operator':role, organizations:[demoOrg], selection:'demo',
@@ -30,7 +33,20 @@ export function createDemo(role = 'admin') {
     item.marca = item.id === 'mir808-rojo' ? 'MIRLO MUESTRA' : 'SENDERO';
     item.proveedor = 'Proveedor de muestra';
     item.temporada = 'Catálogo de demostración';
+    if (item.estilo === sampleReading.style && item.color === sampleReading.color) {
+      item.imagen = '/rastro/media/demo-bota-small.webp';
+      item.image_detail = '/rastro/media/demo-bota-detail.webp';
+    }
   }
+  const template = catalog.find(item => item.id === 'cos901-negro');
+  catalog.push({ ...template, id: 'demo-ropa-marino', estilo: sampleApparel.style, color: sampleApparel.color, imagen: '', image_detail: '',
+    marca: sampleApparel.brand, acabado: sampleApparel.material, linea: 'ROPA', sublinea: 'CHAQUETA', descripcion: 'Chaqueta de muestra.',
+    corrida: apparelRun.nombre, precio: 799, codigo_barras: '', product_type: 'ropa', source_system: 'rastro_dynamic_catalog',
+    size_run_id: apparelRun.id, size_run: apparelRun,
+    variants: apparelRun.size_values.map((size, index) => ({
+      id: 'demo-ropa-' + size, size, levels: branches.map(branch => ({ branch_id: branch.id, quantity: 1 + index })),
+    })),
+  });
   const history = [], moves = [], batches = new Map(), batchLines = new Map(), jobs = new Map(), reports = new Map();
   const labelBatches = new Map(), labelTemplates = new Map(), tracked = new Map();
   const stores = Object.fromEntries(['sessions','photos','captures','evidence','usage'].map(name=>[name,new Map()]));
@@ -66,12 +82,19 @@ export function createDemo(role = 'admin') {
   };
   const store={changes,read:storeTransaction,write:(names,action)=>storeTransaction(names,action,true),close(){}};
   const productFor = id => catalog.find(item=>item.id===id);
+  const normalizeSize = (item, size) => isDynamicType(productCategory(item)) ? dynamicSizeKey(size) : sizeKey(size);
+  const dynamicCatalog = { async lookup(reading, branch, signal) {
+    signal?.throwIfAborted();
+    if (!allowedBranch(branch) || reading.productType !== 'ropa') return { products: [], runs: [], complete: true };
+    const products = catalog.filter(item => item.product_type === 'ropa' && styleKey(item.estilo) === styleKey(reading.style));
+    return { products, historical: products, runs: [apparelRun], complete: true };
+  } };
   function stock(branch) {
     if (!allowedBranch(branch)) return [];
     return catalog.flatMap(item=>{
       const sizes=new Map();
       for(const variant of item.variants) {
-        const size=sizeKey(variant.size);
+        const size=normalizeSize(item,variant.size);
         const level=variant.levels.find(row=>row.branch_id===branch);
         if(!level?.quantity) continue;
         const previous=sizes.get(size);
@@ -93,7 +116,7 @@ export function createDemo(role = 'admin') {
   }
   function increment(product,branch,size,units,origin,details){
     const item=productFor(product);
-    const variant=item?.variants.find(row=>sizeKey(row.size)===size);
+    const variant=item?.variants.find(row=>normalizeSize(item,row.size)===size);
     if(!variant) throw Error('La talla de muestra no está disponible para esta corrida.');
     const level=variant.levels.find(row=>row.branch_id===branch);
     const previous=stock(branch).find(row=>row.product===product&&row.size===size)?.pairs||0;
@@ -125,7 +148,10 @@ export function createDemo(role = 'admin') {
     }
     return new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg'));
   }
-  const demoEvidence=async()=>new File([await makeEvidence(sampleReading,++demoPhoto)],'etiqueta-demo.jpg',{type:'image/jpeg'});
+  const demoEvidence=async(type)=>{
+    const reading=type==='ropa'?sampleApparel:sampleReading;
+    return new File([await makeEvidence(reading,++demoPhoto)], type==='ropa'?'etiqueta-demo-ropa.jpg':'etiqueta-demo.jpg',{type:'image/jpeg'});
+  };
   async function seedScanner(){
     if(evidence) return evidence;
     evidence=(async()=>{
@@ -301,8 +327,9 @@ export function createDemo(role = 'admin') {
         jobs.set(id,{id,kind,branch_id:branch,state:'completed',attempts:1,input_rows:rows.length,created_at:timestamp(),result:{rows:rows.length,snapshotAt:timestamp()}});
       },async cancel(id){const job=jobs.get(id);if(job?.state==='queued')job.state='canceled';},report:async(id,after)=>(reports.get(id)||[]).slice(after,after+400)},
   };
-  const recognition={async read(){
-    return {labels:[sampleReading],provider:'Simulado',raw:'COS901 · NEGRO · 17.5',attempts:[],requests:{}};
+  const recognition={async read(_blob,_signal,{name}={}){
+    const reading=name==='etiqueta-demo-ropa.jpg'?sampleApparel:sampleReading;
+    return {labels:[reading],provider:'Simulado',raw:[reading.style,reading.color,reading.size].join(' · '),attempts:[],requests:{}};
   }};
   function dashboard(branch,days) {
     const allowed=context.branches.filter(row=>branch===ALL_BRANCHES||row.id===branch);
@@ -329,5 +356,5 @@ export function createDemo(role = 'admin') {
         kind:'initial',order:'physical',template:templates[0],units:routes.map(row=>row.id)});
     }
   }
-  return {context,source:lookup,store,seed,seedScanner,writeScan,operations,labels,demoEvidence,demoTenant,recognition,dashboard};
+  return {context,source:lookup,store,seed,seedScanner,writeScan,operations,labels,demoEvidence,demoTenant,recognition,dynamicCatalog,dashboard};
 }

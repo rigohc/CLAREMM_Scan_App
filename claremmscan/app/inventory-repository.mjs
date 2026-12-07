@@ -20,6 +20,7 @@ const colorSpellings = value => {
   const display = canonical.split(' ').map(word => accented[word] || word).join(' ');
   return [...new Set([String(value).trim(), canonical, display, ...(spacing[canonical] || [])])];
 };
+const commonColors = new Set(['BEIGE', 'BLANCO', 'CAFE', 'GRIS', 'MARINO', 'NEGRO', 'ROJO', 'ROSA', 'TAN', 'VERDE', 'VINO']);
 const sizeSpellings = size => {
   const number = Number(size);
   return [...new Set([String(number), size, size + '0', size.replace('.', ','), (size + '0').replace('.', ',')])];
@@ -92,7 +93,7 @@ export function scanPresentationCatalog(client, organization, invalidate) {
     const query = client.rpc(name, { p_org: organization, ...args });
     const { data, error } = await (signal ? query.abortSignal(signal) : query);
     if (error) throw Object.assign(Error(error.code === 'PGRST202' ?
-      'El catálogo de tallas por tipo aún no está disponible en este entorno.' : error.message), { code: error.code });
+      'El catálogo de tallas por tipo aún no está disponible en este entorno.' : error.message), { code: error.code, remote: true });
     return data;
   }
   return {
@@ -123,6 +124,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
   const organization = context.organization.id;
   const branches = context.branches.map(branch => branch.id);
   const excelOrders = new Map();
+  const excelMatches = new Map();
   const products = (columns, selection) => client.from('products').select(columns, selection).eq('organization_id', organization).eq('activo', true);
   const scopedCatalog = (args, signal) => request(client.rpc('rastro_branch_catalog', {
     p_org: organization, p_style: null, p_ids: null, ...args,
@@ -140,11 +142,11 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
   function listQuery({ filters, spec, branch, ids }, match, styles, projection) {
     const size = sizeKey(filters.size) || dynamicSizeKey(filters.size);
     const hasBranch = branch !== 'all' && (spec.mode === 'browse' || Boolean(size) || Boolean(spec.globalSize));
-    const withSaz = match && match !== 'brand' && !context.managed && !context.scoped &&
+    const withSaz = match && !['brand', 'brand-color'].includes(match) && !context.managed && !context.scoped &&
       context.branches.some(entry => entry.code === 'JUAREZ' && (branch === 'all' || branch === entry.id));
     const registry = withSaz ? 'registry:saz_product_registry(id,estilo,color,reported:saz_registered_stock(quantity))' : REGISTRY;
     const lean = projection !== 'full';
-    const embeds = lean ? ['id,estilo,color,marca,precio'] : [BASE_COLUMNS, registry, LEVELS];
+    const embeds = lean ? [projection === 'ids' ? 'id' : 'id,estilo,color,marca,precio'] : [BASE_COLUMNS, registry, LEVELS];
     if (lean && filters.saz !== 'all') embeds.push(REGISTRY);
     if (size || hasBranch) embeds.push('matched:product_variants!inner(id' + (hasBranch ? ',present:inventory_levels!inner(branch_id)' : '') + ')');
     if (spec.globalSize) {
@@ -176,18 +178,23 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     if (match === 'style') query = normalizedKeys ? query.eq('rastro_inventory_style', styleKey(spec.rawTerms[0])) :
       query.in('estilo', [...new Set([...spec.keys, spec.rawTerms[0]])]);
     if (match === 'barcode') query = query.eq('codigo_barras', spec.rawTerms[0]);
-    if (match === 'brand') query = query.in('marca', [...new Set([spec.rawTerms[0], spec.terms[0]])]);
+    if (match === 'brand' || match === 'brand-color') query = query.in('marca', [...new Set([spec.rawTerms[0], spec.terms[0]])]);
+    if (match === 'brand-color') {
+      query = query.or(colorSpellings(spec.rawTerms[1]).map(color => 'color.ilike.' + q(like(color).slice(0, -1))).join(','));
+    }
     if (match === 'prefix') query = query.in('estilo', styles);
     if (match === 'full-prefix') query = normalizedKeys ? query.like('rastro_inventory_style', like(styleKey(spec.rawTerms[0]))) :
       query.ilike('estilo', like(spec.rawTerms[0]));
-    query = applySaz(applyText(query, spec, normalizedKeys, Boolean(match)), filters.saz);
+    if (match !== 'brand-color') query = applyText(query, spec, normalizedKeys, Boolean(match));
+    query = applySaz(query, filters.saz);
     if (filters.saz !== 'all') query = query.neq('source_system', 'rastro_dynamic_catalog');
     return { query, registry, withSaz };
   }
 
   async function listPage(options, signal, match, styles = []) {
     const { filters, spec, branch, cursor, limit, offset } = options;
-    const lean = spec.mode !== 'browse' || offset > 0;
+    const indexedExact = (match === 'style' && spec.terms.length === 1 && /^[A-Z0-9-]*[0-9]/.test(spec.terms[0])) || match === 'barcode';
+    const lean = (spec.mode !== 'browse' && !indexedExact) || offset > 0;
     const { query: filtered, registry, withSaz } = listQuery(options, match, styles, lean ? 'keys' : 'full');
     const [column, direction] = filters.order.split(':');
     const ascending = direction === 'asc';
@@ -241,8 +248,30 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     }
   }
 
+  async function orderedMatches(ids, options, signal) {
+    const key = JSON.stringify([options.branch, options.filters]);
+    const cached = excelMatches.get(key);
+    if (cached?.source === ids && cached.expiresAt > Date.now()) return cached.rows;
+    const present = new Set();
+    const blockSize = 100;
+    for (let offset = 0; offset < ids.length; offset += blockSize * 4) {
+      const groups = Array.from({ length: 4 }, (_, index) =>
+        ids.slice(offset + index * blockSize, offset + (index + 1) * blockSize)).filter(group => group.length);
+      const results = await Promise.all(groups.map(async group => {
+        const { query } = listQuery({ ...options, ids: group }, undefined, [], 'ids');
+        return request(query.limit(group.length), signal);
+      }));
+      for (const rows of results) for (const row of rows) present.add(row.id);
+    }
+    signal?.throwIfAborted();
+    const matches = ids.flatMap((id, index) => present.has(id) ? [{ id, position: index + 1 }] : []);
+    excelMatches.set(key, { source: ids, rows: matches, expiresAt: Date.now() + 30_000 });
+    if (excelMatches.size > 8) excelMatches.delete(excelMatches.keys().next().value);
+    return matches;
+  }
+
   return {
-    clearExcelOrder() { excelOrders.clear(); },
+    clearExcelOrder() { excelOrders.clear(); excelMatches.clear(); },
     async count(options, match, styles, signal) {
       const { query } = listQuery(options, match, styles, 'count');
       const response = await query.abortSignal(signal);
@@ -253,31 +282,29 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       const ids = await excelOrder(options.branch, signal);
       const filters = { ...options.filters, order: defaultFilters.order };
       if (!ids) return this.count({ ...options, filters }, undefined, [], signal);
-      let total = 0;
-      const pageSize = 100;
-      for (let offset = 0; offset < ids.length; offset += pageSize * 4) {
-        const windows = Array.from({ length: 4 }, (_, index) => ids.slice(offset + index * pageSize, offset + (index + 1) * pageSize)).filter(ids => ids.length);
-        const counts = await Promise.all(windows.map(ids => this.count({ ...options, filters, ids }, undefined, [], signal)));
-        if (counts.some(count => count === null)) return null;
-        total += counts.reduce((sum, count) => sum + count, 0);
-      }
-      return total;
+      return (await orderedMatches(ids, { ...options, filters }, signal)).length;
     },
     async listExcel(options, signal) {
       const { branch, cursor, limit } = options;
       const ids = await excelOrder(branch, signal);
       const alphabetical = { ...options, filters: { ...options.filters, order: defaultFilters.order }, cursor: null };
       if (!ids) return { rows: await listPage({ ...alphabetical, cursor }, signal), ordered: false };
+      if (!cursor && options.offset > 0) {
+        const found = await orderedMatches(ids, alphabetical, signal);
+        const window = found.slice(options.offset, options.offset + limit);
+        if (!window.length) return { rows: [], ordered: true };
+        const page = await listPage({ ...alphabetical, ids: window.map(row => row.id), limit: window.length, offset: 0 }, signal);
+        const byId = new Map(page.map(row => [row.id, row]));
+        return { rows: window.flatMap(({ id, position }) => byId.has(id) ? [{ ...byId.get(id), excelPosition: position }] : []), ordered: true };
+      }
       const rows = [];
-      let skip = cursor ? 0 : options.offset || 0;
       for (let offset = cursor?.position || 0; offset < ids.length && rows.length < limit; offset += MAX_RESULTS) {
         const window = ids.slice(offset, offset + MAX_RESULTS);
         const page = await listPage({ ...alphabetical, ids: window, limit: window.length, offset: 0 }, signal);
         const byId = new Map(page.map(row => [row.id, row]));
         window.forEach((id, index) => {
           if (!byId.has(id)) return;
-          if (skip > 0) skip--;
-          else rows.push({ ...byId.get(id), excelPosition: offset + index + 1 });
+          rows.push({ ...byId.get(id), excelPosition: offset + index + 1 });
         });
       }
       return { rows: rows.slice(0, limit), ordered: true };
@@ -296,6 +323,10 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       }
       if (spec.mode === 'text') {
         if (/^[A-Z]{3,}$/.test(spec.terms[0])) {
+          if (mode === 'suggestions' && spec.terms.length === 2 && commonColors.has(colorKey(spec.rawTerms[1]))) {
+            const colors = await listPage(options, signal, 'brand-color');
+            if (colors.length) return tagged(colors, 'brand-color');
+          }
           const brands = await listPage(options, signal, 'brand');
           if (brands.length) return brands.map(row => ({ ...row, searchMatch: 'brand' }));
           const hints = await styleHints(spec, branch, signal);
@@ -444,6 +475,19 @@ function inventoryError(code, message) {
 export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !photoOnly } = {}) {
   return {
     photoOnly, priceAllowed,
+    async authorize(context) {
+      const { data, error } = await client.auth.getUser();
+      if (error || data?.user?.id !== context.user.id) {
+        throw inventoryError(error && !error.status ? 'offline' : 'session', 'Verifica tu sesión para sincronizar.');
+      }
+    },
+    async receipt(intent, context) {
+      const { data, error } = await client.from('rastro_catalog_events').select('receipt')
+        .eq('organization_id', context.organization.id).eq('actor_id', context.user.id)
+        .eq('event_id', intent.eventId).maybeSingle();
+      if (error) throw inventoryError(error.code === '42501' ? 'permission' : 'save', 'No se pudo comprobar el recibo.');
+      return data?.receipt;
+    },
     async commit(intent, context, guard = () => {}) {
       if ((photoOnly && intent.kind !== 'image' && intent.kind !== 'price') || (intent.kind === 'price' && !priceAllowed)) {
         throw inventoryError('permission', 'Esta sesión no tiene permiso para ese cambio de catálogo.');
@@ -475,8 +519,8 @@ export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !ph
         p_organization: organization, p_intent: { ...command, confirmed: true, records: records.map(({ id, revision }) => ({ id, revision })) },
       });
       if (error) {
-        const code = ({ '23505': 'duplicate', '40001': 'conflict', '42501': 'permission', '22023': 'validation' })[error.code] || 'save';
-        throw inventoryError(code, error.message || 'No se recibió confirmación del cambio.');
+        const code = ({ '23505': 'duplicate', '40001': 'conflict', '42501': 'permission', '22023': 'validation' })[error.code] || error.code || 'save';
+        throw Object.assign(inventoryError(code, error.message || 'No se recibió confirmación del cambio.'), { status: error.status, remote: true });
       }
       return data;
     },
@@ -551,8 +595,9 @@ export function catalogIntent(command, detail) {
   };
 }
 
-export function createInventoryRepository({ source, traceSource, context, isOnline, writer, onChange = () => {}, now = Date.now }) {
+export function createInventoryRepository({ source, traceSource, context, isOnline, writer, outbox, onChange = () => {}, now = Date.now }) {
   const cache = new Map();
+  const photos = new Map();
   const reads = new Map();
   const writes = new Map();
   const retention = 30_000;
@@ -569,7 +614,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   function invalidate(clear = false) {
     for (const { controller } of reads.values()) controller.abort();
     reads.clear();
-    if (clear) cache.clear();
+    if (clear) { cache.clear(); photos.clear(); }
     else for (const entry of cache.values()) entry.at = 0;
   }
 
@@ -579,7 +624,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     for (const [key, entry] of cache) {
       const [type, scope] = JSON.parse(key);
       const rows = type === 'list' ? entry.value.rows : type === 'detail' ? entry.value?.products : [];
-      if ((type === 'detail' && affected.has(scope)) || rows?.some(row => affected.has(row.id)) ||
+      if ((['detail', 'photo-scope'].includes(type) && affected.has(scope)) || rows?.some(row => affected.has(row.id)) ||
         (intent.kind === 'price' && type === 'list' && scope.order.startsWith('precio:'))) cache.delete(key);
     }
     for (const [key, entry] of reads) {
@@ -588,12 +633,12 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     }
   }
 
-  function get(key, fetch, signal, maxAge = Infinity) {
+  function get(key, fetch, signal, maxAge = Infinity, bank = cache) {
     revision();
     if (signal?.aborted) return Promise.reject(signal.reason);
-    let saved = cache.get(key);
+    let saved = bank.get(key);
     if (saved && now() >= saved.expiresAt) {
-      cache.delete(key);
+      bank.delete(key);
       saved = undefined;
     }
     if (!online()) return saved ? Promise.resolve(saved.value) : Promise.reject(inventoryError('offline', 'Sin conexión. Esta consulta aún no se ha abierto en la sesión.'));
@@ -608,8 +653,8 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
         return fetch(controller.signal);
       }).then(value => {
         controller.signal.throwIfAborted();
-        cache.set(key, { value, at: now(), expiresAt });
-        if (cache.size > 32) cache.delete(cache.keys().next().value);
+        bank.set(key, { value, at: now(), expiresAt });
+        if (bank.size > (bank === photos ? 100 : 32)) bank.delete(bank.keys().next().value);
         return value;
       }).finally(() => { if (reads.get(key) === pending) reads.delete(key); });
       reads.set(key, pending);
@@ -725,10 +770,12 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
       return get(JSON.stringify(['shoeRuns', keys, size]), abort => source.shoeRuns(keys, abort, size), signal);
     },
     detail: detailPage,
-    async reviewPhotoScope(id, signal) {
+    async reviewPhotoScope(id, signal, refresh = false) {
       revision();
-      if (!photoEditable || !online()) throw inventoryError('permission', 'Se requieren permisos de catálogo y conexión para guardar fotos.');
-      const products = await source.reviewPhotoScope(id, signal);
+      if (!photoEditable) throw inventoryError('permission', 'Se requieren permisos de catálogo para guardar fotos.');
+      const key = JSON.stringify(['photo-scope', id]);
+      if (refresh) cache.delete(key);
+      const products = await get(key, abort => source.reviewPhotoScope(id, abort), signal);
       const anchor = products.find(product => product.id === id);
       if (products.length > MAX_EDIT_RECORDS) throw inventoryError('scope', 'El estilo y color superan 120 fichas. Solicita una revisión de catálogo.');
       if (!anchor) throw inventoryError('not_found', 'La ficha dejó de estar disponible.');
@@ -762,35 +809,85 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
       if (!ids.length) return Promise.resolve([]);
       return get(JSON.stringify(['history', ids, selected]), abort => source.history(ids, selected, abort), signal);
     },
-    photo(path, signal) {
-      return get(JSON.stringify(['photo', path]), async abort => {
+    photo(path, signal, refresh = false) {
+      const key = JSON.stringify(['photo', path]);
+      if (refresh) photos.delete(key);
+      return get(key, async abort => {
         const expiresAt = now() + PHOTO_CACHE_MS;
         return { url: await source.photo(path, abort), expiresAt };
-      }, signal, PHOTO_CACHE_MS);
+      }, signal, PHOTO_CACHE_MS, photos);
     },
     preview(command, detail) {
       revision();
       if (!mayEdit(command.kind)) throw inventoryError('permission', 'La sesión solo puede consultar el catálogo.');
       return { ...catalogIntent(command, detail), eventId: crypto.randomUUID() };
     },
-    commit(intent, confirmed) {
+    pendingChanges() {
       revision();
-      if (!mayEdit(intent.kind) || !online()) return Promise.reject(inventoryError('permission', 'La edición requiere permisos y conexión.'));
+      return outbox ? outbox.list() : Promise.resolve([]);
+    },
+    discardChange(id) {
+      revision();
+      if (writes.has(id)) throw inventoryError('confirmation', 'Espera a que termine el envío.');
+      return outbox?.remove(id);
+    },
+    async retryChange(id) {
+      revision();
+      const entry = (await outbox?.list())?.find(row => row.intent.eventId === id);
+      if (!entry || entry.state === 'review') throw inventoryError('conflict', 'Revisa y vuelve a confirmar el cambio en la ficha.');
+      if (!mayEdit(entry.intent.kind) || !safeBranch(entry.branch)) {
+        await outbox.mark(id, 'review');
+        throw inventoryError('permission', 'Tu cuenta ya no tiene acceso al cambio.');
+      }
+      return this.commit(entry.intent, true, entry.branch);
+    },
+    commit(intent, confirmed, branch = 'all', media) {
+      revision();
+      if (!mayEdit(intent.kind) || !safeBranch(branch)) return Promise.reject(inventoryError('permission', 'La edición requiere permisos.'));
       if (!confirmed) return Promise.reject(inventoryError('confirmation', 'Confirma el alcance antes de guardar.'));
       if (writes.has(intent.eventId)) return writes.get(intent.eventId);
-      const promise = Promise.resolve().then(() => {
-        revision();
-        return writer.commit(intent, context, revision);
-      }).then(receipt => {
-        revision();
-        if (receipt?.eventId !== intent.eventId || receipt.event !== intent.event || receipt.updated !== intent.records.length) {
-          throw inventoryError('receipt', 'El servidor no confirmó el cambio. Vuelve a consultar e intenta con la misma operación.');
+      const persist = outbox && ['image', 'price', 'fields', 'style'].includes(intent.kind);
+      const id = intent.eventId;
+      const promise = (async () => {
+        let entry;
+        if (persist) {
+          try { entry = await outbox.keep(intent, branch, media); }
+          catch { throw inventoryError('local_storage', 'No se pudo guardar el cambio en este dispositivo. Libera espacio y vuelve a intentarlo.'); }
         }
-        invalidateProducts(intent);
-        onChange(receipt);
-        return receipt;
-      }).finally(() => writes.delete(intent.eventId));
-      writes.set(intent.eventId, promise);
+        try {
+          revision();
+          if (entry?.state === 'review') throw inventoryError('conflict', 'Revisa la ficha antes de guardar.');
+          if (!online()) throw inventoryError('offline', 'Sin conexión.');
+          let receipt;
+          if (entry) {
+            await writer.authorize?.(context);
+            revision();
+            await outbox.attempt(id);
+            if (entry.attempts) receipt = await writer.receipt?.(intent, context);
+          }
+          revision();
+          receipt ||= await writer.commit(intent, context, revision);
+          if (receipt?.eventId !== id || receipt.event !== intent.event || receipt.updated !== intent.records.length) {
+            throw inventoryError('receipt', 'El servidor no confirmó el cambio.');
+          }
+          if (entry) await outbox.remove(id).catch(error => console.warn('Rastro: limpiar cambio confirmado', error));
+          if (!closed) {
+            invalidateProducts(intent);
+            onChange(receipt);
+          }
+          return receipt;
+        } catch (error) {
+          if (!entry) throw error;
+          if (['conflict', 'permission', 'validation', 'duplicate'].includes(error.code)) {
+            await outbox.mark(id, 'review');
+            throw error;
+          }
+          throw inventoryError('catalog_pending', intent.kind === 'image'
+            ? 'La foto quedó guardada en este dispositivo. Puedes enviarla desde Cambios pendientes.'
+            : 'El cambio quedó guardado en este dispositivo. Puedes enviarlo desde Cambios pendientes.');
+        }
+      })().finally(() => writes.delete(id));
+      writes.set(id, promise);
       return promise;
     },
   };

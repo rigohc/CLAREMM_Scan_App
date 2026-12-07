@@ -1,4 +1,5 @@
 import { navigate } from './navigation.mjs';
+import { workflowError } from './errors.mjs';
 import { Button, ConfirmDialog, Dialog, EmptyState, Input, PageHeader, Select, StatusBadge, h, replaceContents } from './components.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { batchRows, columnNames, movementFilters, movementRows, operationNames, origins, PAGE_SIZE,
@@ -98,7 +99,7 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
       await task(use);
       if (!use.aborted) notice = feedback || notice;
     } catch (error) {
-      if (!controller.signal.aborted && !life.signal.aborted) issue = error.message || 'No se pudo completar la operación.';
+      if (!controller.signal.aborted && !life.signal.aborted) issue = workflowError(error, 'completar la operación');
     } finally {
       if (request === controller) {
         busy = false; request = null; render();
@@ -199,7 +200,7 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
           event.preventDefault();
           if (busy) return;
           try { operationFilters = movementFilters(filterDraft); clearEntries(); void run(load); }
-          catch (error) { issue = error.message; render(); }
+          catch (error) { issue = workflowError(error, 'leer el archivo'); render(); }
         } },
         h('div', { class: 'operations-fields operations-history-fields' }, branchField(), textField('query', 'Estilo exacto'),
           select('operation', 'Operación', operationNames), select('origin', 'Origen', origins),

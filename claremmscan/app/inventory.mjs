@@ -1,10 +1,11 @@
 import { navigate as navigateRoute } from './navigation.mjs';
-import { BranchSelector, Button, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, Toast, h, replaceContents } from './components.mjs';
+import { BranchSelector, Button, ConfirmDialog, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, Toast, h, replaceContents } from './components.mjs';
 import { defaultFilters, EXCEL_ORDER, INVENTORY_PAGE_SIZES, INVENTORY_SEARCH_DELAY, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
 import { inventoryUnit, isDynamicType, productCategory } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { ProductDetail, ProductIntegrationStatus, formatPairs, formatPrice, openInventoryPrice } from './product.mjs';
 import { CaptureProductPhoto } from './product-photo.mjs';
+import { photoLoader, ProductPhoto } from './product-media.mjs';
 import { userError } from './errors.mjs';
 
 const inventoryFilters = [
@@ -38,6 +39,10 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   let quickDialog;
   let catalogRequest;
   let catalogDialog;
+  let pendingDialog;
+  let visiblePhotos;
+  let loadPhoto;
+  let pendingPhotos = new Set();
   let network;
   let detailId;
   let detailTab;
@@ -53,6 +58,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   const tools = h('div', { class: 'inventory-view-controls' });
   const status = h('div', { class: 'inventory-result-meta' });
   const connection = h('p', { class: 'offline-note', hidden: true }, 'Sin conexión. Se muestran las consultas abiertas en esta sesión.');
+  const pendingButton = Button({ label: 'Cambios pendientes', icon: 'refresh', onClick: openPending });
+  let pendingRows = [];
   const query = SearchInput({ id: 'inventory-query', label: 'Buscar inventario', hideLabel: true,
     placeholder: 'Estilo, marca, color, talla o código de barras',
     onInput: value => {
@@ -62,7 +69,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       resetPage();
       request?.abort();
       clearTimeout(debounce);
-      if (!value.trim()) { load(); return; }
+      if (!value.trim() || repository.peekList({ filters, branch, mode, pageSize })) { load(); return; }
       setSearchStatus('Escribiendo…', true);
       debounce = setTimeout(load, INVENTORY_SEARCH_DELAY);
     } });
@@ -180,13 +187,87 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     if (catalogDialog?.open) catalogDialog.close();
   }
 
+  async function refreshPending() {
+    if (context.demo) return;
+    try {
+      pendingRows = await repository.pendingChanges();
+      pendingButton.textContent = 'Cambios pendientes' + (pendingRows.length ? ` (${pendingRows.length})` : '');
+      const next = new Set(pendingRows.filter(row => row.intent.kind === 'image').flatMap(row => row.intent.records.map(record => record.id)));
+      if (next.size !== pendingPhotos.size || [...next].some(id => !pendingPhotos.has(id))) {
+        pendingPhotos = next;
+        if (lastData && !waiting && !results.inert && panel.isConnected) renderResults(lastData);
+      }
+    } catch (error) {
+      if (error.code !== 'session') console.warn('Rastro: leer cambios locales', error);
+    }
+  }
+
+  function openPending() {
+    const content = h('div', { class: 'product-form', 'aria-live': 'polite' }, h('p', {}, 'Consultando este dispositivo…'));
+    pendingDialog = Drawer({ title: 'Cambios pendientes', content });
+    const dialog = pendingDialog;
+    const previews = new Set();
+    const clearPreviews = () => { for (const url of previews) URL.revokeObjectURL(url); previews.clear(); };
+    dialog.addEventListener('close', clearPreviews, { once: true });
+    const labels = { price: 'Precio', image: 'Foto', fields: 'Información', style: 'Estilo' };
+    async function render() {
+      try { pendingRows = await repository.pendingChanges(); }
+      catch (error) { if (dialog.open) replaceContents(content, ErrorState({ description: userError(error, 'consultar cambios pendientes'), retry: render })); return; }
+      if (!dialog.open) return;
+      clearPreviews();
+      replaceContents(content, pendingRows.length ? pendingRows.map(({ intent, state, branch: origin, media }) => {
+        const id = intent.eventId;
+        const record = intent.records.find(item => item.id === intent.productId);
+        const message = h('p', { class: 'product-help', role: 'status' });
+        const branchName = context.branches.find(item => item.id === origin)?.name;
+        const picture = media?.thumbnail?.blob instanceof Blob ? URL.createObjectURL(media.thumbnail.blob) : null;
+        if (picture) previews.add(picture);
+        const retry = Button({ label: 'Enviar', disabled: !isOnline(), onClick: async () => {
+          retry.disabled = true;
+          message.textContent = 'Comprobando alcance y recibo…';
+          try {
+            await repository.retryChange(id);
+            Toast({ message: 'Cambio confirmado.' });
+            load();
+            await refreshPending();
+            await render();
+          } catch (error) {
+            const next = await repository.pendingChanges().catch(() => []);
+            if (next.some(item => item.intent.eventId === id && item.state === 'review')) {
+              await render();
+            } else if (dialog.open) {
+              message.textContent = userError(error, 'enviar el cambio');
+              retry.disabled = !isOnline();
+            }
+          }
+        } });
+        return h('section', { class: 'inventory-pending-item' },
+          picture && h('span', { class: 'product-photo inventory-thumbnail' },
+            h('img', { src: picture, alt: 'Vista previa de la foto pendiente', loading: 'lazy', decoding: 'async' })),
+          h('strong', {}, [labels[intent.kind], intent.style, record?.color].filter(Boolean).join(' · ')),
+          h('p', { class: 'product-help' }, [record?.corrida, branchName, `${intent.records.length} fichas`].filter(Boolean).join(' · ')),
+          StatusBadge({ label: state === 'review' ? 'Requiere revisión' : 'Guardado en este dispositivo', tone: 'warning' }),
+          h('div', { class: 'scan-actions' },
+            state === 'review' ? Button({ label: 'Revisar ficha', onClick: () => { dialog.close(); navigate(intent.productId); } }) : retry,
+            Button({ label: 'Quitar pendiente', kind: 'quiet', onClick: () => ConfirmDialog({
+              title: 'Quitar cambio pendiente', description: 'Se quitará la copia local de este cambio.',
+              confirmLabel: 'Quitar pendiente', onConfirm: async () => {
+                try { await repository.discardChange(id); await refreshPending(); await render(); }
+                catch (error) { message.textContent = userError(error, 'quitar el cambio'); }
+              },
+            }) })), message);
+      }) : h('p', {}, 'No hay cambios pendientes en este dispositivo.'));
+    }
+    void render();
+  }
+
   async function editPrice(row) {
     closeCatalogAction();
     catalogRequest = new AbortController();
     const { signal } = catalogRequest;
     try {
       catalogDialog = await openInventoryPrice({ productId: row.id, repository, signal,
-        currency: context.organization?.currency, onSaved: load });
+        currency: context.organization?.currency, branch, onSaved: () => { void refreshPending(); load(); } });
     } catch (error) {
       if (!signal.aborted) Toast({ tone: 'error', message: userError(error, 'abrir el editor de precio') });
     }
@@ -194,7 +275,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
 
   function priceCell(row) {
     const price = formatPrice(row.precio, context.organization?.currency);
-    if (!repository.priceEditable || !isOnline() || isDynamicType(productCategory(row))) return price;
+    if (!repository.priceEditable || isDynamicType(productCategory(row))) return price;
     return h('button', { type: 'button', class: 'inventory-price-action', onclick: () => void editPrice(row),
       'aria-label': 'Actualizar precio de ' + row.estilo + ' ' + row.color }, price);
   }
@@ -203,8 +284,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     return Button({ label: 'Tomar foto', icon: 'camera', kind: 'quiet', title: 'Tomar foto de ' + row.estilo + ' ' + row.color,
       onClick: () => {
         closeCatalogAction();
-        catalogDialog = CaptureProductPhoto({ productId: row.id, style: row.estilo, color: row.color, repository, onSaved: load });
+        catalogDialog = CaptureProductPhoto({ productId: row.id, style: row.estilo, color: row.color, repository, branch,
+          onSaved: () => { void refreshPending(); load(); } });
       } });
+  }
+  function thumbnail(row) {
+    return ProductPhoto({ product: row, path: row.imagen, detailPath: row.image_detail, repository, signal: visiblePhotos.signal,
+      load: loadPhoto, pending: pendingPhotos.has(row.id), className: 'inventory-thumbnail' });
   }
 
   function selectRow(row, value) {
@@ -240,13 +326,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   function cards(rows) {
     return h('div', { class: 'inventory-cards' }, rows.map(row =>
       h('article', { class: 'inventory-card' },
-        h('div', { class: 'inventory-card-heading' }, primaryAction(row, true), checkbox(row)),
+        h('div', { class: 'inventory-card-heading' }, thumbnail(row), primaryAction(row, true), checkbox(row)),
         h('p', { class: 'inventory-card-context' }, [row.color, row.linea, row.corrida].filter(Boolean).join(' · ')),
         h('div', { class: 'inventory-card-footer' },
           stockIndicator(row, true),
           h('span', {}, priceCell(row)),
           ProductIntegrationStatus({ product: row }),
-          repository.photoEditable && isOnline() && photoAction(row)))));
+          repository.photoEditable && photoAction(row)))));
   }
   function table(rows) {
     const selectAll = h('input', { id: 'inventory-select-all', class: 'inventory-check', type: 'checkbox', 'aria-label': 'Seleccionar fichas de esta página',
@@ -262,12 +348,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     selectAll.indeterminate = !selectAll.checked && rows.some(row => selected.has(row.id));
     return h('div', { class: 'inventory-table' }, DataTable({ label: 'Fichas del inventario', rows, columns: [
       { label: selectAll, dataLabel: 'Seleccionar', format: checkbox },
+      { label: 'Imagen', format: thumbnail },
       { label: 'Estilo', format: row => primaryAction(row) }, { label: 'Color', key: 'color' },
       { label: 'Marca', key: 'marca' }, { label: 'Corrida de ficha', format: row => row.corrida || '—' },
       { label: 'Existencia', numeric: true, format: row => stockIndicator(row, true) },
       { label: 'Precio', numeric: true, format: priceCell },
       { label: 'Estado SAZ', format: row => ProductIntegrationStatus({ product: row }) },
-      ...(repository.photoEditable && isOnline() ? [{ label: 'Fotografía', format: photoAction }] : []),
+      ...(repository.photoEditable ? [{ label: 'Fotografía', format: photoAction }] : []),
     ] }));
   }
 
@@ -324,6 +411,9 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   }
 
   function renderResults(data) {
+    visiblePhotos?.abort();
+    visiblePhotos = new AbortController();
+    loadPhoto = photoLoader(visiblePhotos.signal);
     lastData = data;
     renderStatus();
     if (!data.rows.length) {
@@ -402,6 +492,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   function mount(view) {
     const branchChanged = branch !== view.branch;
     if (branchChanged) {
+      visiblePhotos?.abort();
       branch = view.branch;
       filters.order = repository.hasExcelOrder(branch) ? EXCEL_ORDER.id : defaultFilters.order;
       resetPage();
@@ -421,6 +512,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     }
     const next = view.route.productId;
     if (next) {
+      visiblePhotos?.abort();
+      initialized = false;
       if (next !== detailId || !detailView || detailTab !== view.route.productTab) {
         closeQuick();
         productRequest?.abort();
@@ -439,13 +532,14 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     if (!initialized) {
       initialized = true;
       renderControls();
+      void refreshPending();
       load();
     }
     return panel;
   }
 
   panel.append(PageHeader({ title: 'Inventario', description: 'Catálogo, corridas y existencias por sucursal.',
-    actions: [Button({ label: 'Actualizar', icon: 'refresh', id: 'inventory-refresh', onClick: () => {
+    actions: [!context.demo && pendingButton, Button({ label: 'Actualizar', icon: 'refresh', id: 'inventory-refresh', onClick: () => {
       repository.refreshExcelOrder(); repository.invalidate(); resetPage(); load();
     } })] }),
     connection, h('section', { class: 'inventory-list panel' }, controls, applied, status, results, pagination));
@@ -459,6 +553,9 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       if (quickDialog?.open) quickDialog.querySelector('.product-detail')?.refresh();
     },
     leave() {
+      visiblePhotos?.abort();
+      initialized = false;
+      if (pendingDialog?.open) pendingDialog.close();
       closeCatalogAction();
       closeQuick();
       if (detailId) {
