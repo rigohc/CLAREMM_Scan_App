@@ -285,6 +285,7 @@ function stubSupabase(userId = 'test-user') {
         // oxlint-disable-next-line unicorn/no-thenable -- Emula la ejecución diferida de las consultas Supabase.
         then(resolve) {
           state.requests.push({ table, selected, scoped });
+          if (table === 'rastro_product_location_rows') return Promise.resolve(resolve({ error: { code: 'PGRST205' }, status: 404 }));
           const data = {
             organization_members: [{ role: state.role, organizations: { id: state.company, name: state.name } }],
             branches, products: (selected.startsWith('id,estilo,color') || orderedFixture && pickedIds) ? (orderedFixture ? orderedProducts.filter(row =>
