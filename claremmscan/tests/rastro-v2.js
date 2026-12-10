@@ -1206,7 +1206,7 @@ async function run() {
     await until(() => evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Confirmar piezas' && !b.disabled)"));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Confirmar piezas').click()");
     await click('dialog .button--primary');
-    await until(() => evaluate("window.fixture.lastIntent?.productType==='ropa' && !document.querySelector('.scan-review-list .scan-row-button')"));
+    await until(() => evaluate("window.fixture.lastIntent?.productType==='ropa' && !document.querySelector('.scan-review-list .scan-row-button') && !document.querySelector('#scan-queue-history')?.disabled"));
     await click('#scan-queue-history');
     await until(() => evaluate("document.querySelector('.scan-detail')?.textContent.includes('Confirmada')"));
     assert.deepEqual(await evaluate("[window.fixture.lastIntent.size, window.fixture.lastIntent.quantity, window.fixture.lastIntent.run]"), ['40.0',1,'run-eu']);
