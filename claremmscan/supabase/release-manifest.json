@@ -25,7 +25,8 @@
     ["20261204000001","rastro-scan-shoe-catalog.sql"],
     ["20261204000002","rastro-scan-shoe-operator.sql"],
     ["20261204000003","rastro-review-product-photo.sql"],
-    ["20261204000004","rastro-review-product-photo-indexed.sql"]
+    ["20261204000004","rastro-review-product-photo-indexed.sql"],
+    ["20261209000001","rastro-product-media.sql"]
   ],
   "legacyFixtures": ["schema.sql","branch-upload-api.sql","sqlite-local-archive-schema.sql"],
   "optional": ["rastro-inventory-read-pilot.sql","saz-status-migration.sql","retire-legacy-inventory-access.sql"]

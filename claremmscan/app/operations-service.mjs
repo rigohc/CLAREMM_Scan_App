@@ -138,7 +138,12 @@ export function operationsService(client, context, { storage = globalThis.localS
         const events = await readPages(() => filter(client.from('rastro_catalog_events').select('request'))
           .eq('event_type','ImageAttached').order('created_at', { ascending:false }).order('event_id'), signal);
         const files = Object.create(null);
+        const presentations = new Set();
         for (const { request } of events) {
+          if (request.imageScope === 'presentation') {
+            if (presentations.has(request.productId)) continue;
+            presentations.add(request.productId);
+          }
           const path = request.value;
           const name = typeof path === 'string' && path.startsWith(org + '/products/') && path.split('/').at(-1);
           if (!name || !/^[A-Z0-9-]+\.png$/.test(name) || files[name]) continue;

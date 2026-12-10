@@ -54,6 +54,7 @@ Cualquier agente, ingeniero o módulo POS debe cumplirlas. El código que las im
 | R-PR-02 | Precio de estilo se aplica a los colores de la **misma corrida**. |
 | R-PR-03 | Herencia de precio: explícito Excel > heredado de la corrida > cero (revisión). |
 | R-PR-04 | No sobrescribir imagen salvo confirmación. PNG ≤ 100 KB. Nombre `{estilo}-{color}.png`. Desde el Centro de revisión la foto se guarda en las fichas activas del mismo estilo compacto y color exacto, en cualquier corrida. |
+| R-PR-06 | En la galería, `ProductMediaChanged` aplica a la ficha física y su identidad vigente. Base y Export eligen el PNG de SAZ, con confirmación al sustituir una referencia existente. Los originales y derivados de visualización conservan su calidad por separado. |
 | R-PR-05 | Ficha “nueva”: sin existencia, sin foto y sin precio. Va a revisión. |
 
 ## Búsqueda y UI

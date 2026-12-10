@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const source = dirname(fileURLToPath(import.meta.url));
 const staticPaths = [
-  'app', 'rastro', 'v2', 'saz-catalog', 'lib/corridas-core.js', 'lib/workbook-reader.js',
+  'app', 'rastro', 'v2', 'saz-catalog', 'lib/corridas-core.js', 'lib/workbook-reader.js', 'lib/raster-format.mjs',
   'index.html', 'manifest.webmanifest', 'robots.txt', 'inventory-search.js',
   'saz-prep-excel.js', 'saz-reconcile.js', 'saz-catalog.js',
 ];
@@ -34,7 +34,7 @@ export async function rastroBuild({ root = source, output, development = false }
   const hash = createHash('sha256').update(build).update(worker).update(sha || '');
   for (const path of [...files.keys()].sort()) hash.update('\n' + path + '\0').update(files.get(path));
   const release = hash.digest('hex').slice(0, 32);
-  const version = { release, sha, version: '10.2' };
+  const version = { release, sha, version: '10.3' };
   const prefix = development ? '' : '/rastro-assets/' + release;
   const assets = [...files.keys()].filter(path => !path.startsWith('v2/') && path !== 'robots.txt' && path !== 'manifest.webmanifest').sort();
   const assetSet = new Set(assets);

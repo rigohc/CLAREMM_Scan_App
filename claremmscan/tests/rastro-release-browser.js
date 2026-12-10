@@ -45,8 +45,11 @@ module.exports = async function testRelease({ send, evaluate, go, click, until, 
     });
     store.close();
     const { catalogOutbox } = await import(${JSON.stringify(asset(versionA, 'catalog-outbox.mjs'))});
-    await catalogOutbox({organization:{id:'test-company'},user:{id:'release-user'}}).keep(
-      {eventId:'release-price',kind:'price',value:399,records:[{id:'demo'}]},'n');
+    const outbox = catalogOutbox({organization:{id:'test-company'},user:{id:'release-user'}});
+    await outbox.keep({eventId:'release-price',kind:'price',value:399,records:[{id:'demo'}]},'n');
+    await outbox.keep({eventId:'release-gallery',kind:'gallery',revision:2,records:[{id:'demo'}],
+      photos:[{id:'gallery-test',roles:['base','export']}]},'n',
+      {'gallery-test':{original:new Blob(['original'],{type:'image/jpeg'}),thumbnail:{blob:new Blob(['thumbnail'],{type:'image/webp'})}}});
     const branch = document.querySelector('#active-branch');
     branch.value='n';
     branch.dispatchEvent(new Event('change'));
@@ -82,7 +85,12 @@ module.exports = async function testRelease({ send, evaluate, go, click, until, 
   assert.ok(await checkRelease(otherEvaluate, versionA));
   await network(other, true);
   await other('Page.navigate', { url: site + '/demo/configuracion' });
-  await until(() => otherEvaluate("!navigator.onLine && document.querySelector('.release-status')?.textContent.includes('Sin conexión')"));
+  try {
+    await until(() => otherEvaluate("!navigator.onLine && document.querySelector('.release-status')?.textContent.includes('Sin conexión')"));
+  } catch (error) {
+    const snapshot = await otherEvaluate("({href:location.href,online:navigator.onLine,status:document.querySelector('.release-status')?.textContent,body:document.body?.innerText.slice(0,220),failed:performance.getEntriesByType('resource').filter(r=>r.responseStatus>=400).map(r=>[r.name,r.responseStatus])})");
+    throw Error('Apertura offline durante actualización: ' + JSON.stringify(snapshot), { cause: error });
+  }
   assert.ok(await checkRelease(otherEvaluate, versionA));
   b.blockedAsset = null;
   await otherEvaluate(`(async () => {
@@ -118,9 +126,13 @@ module.exports = async function testRelease({ send, evaluate, go, click, until, 
     tuple[2] = await tuple[2].text();
     const { catalogOutbox } = await import(${JSON.stringify(asset(versionB, 'catalog-outbox.mjs'))});
     const pending = await catalogOutbox({organization:{id:'test-company'},user:{id:'release-user'}}).list();
-    return [...tuple, pending.length, pending[0].intent.eventId, pending[0].intent.value, localStorage.getItem('rastro-test-session')];
+    const media = pending.find(row => row.intent.kind === 'gallery');
+    const price = pending.find(row => row.intent.kind === 'price');
+    return [...tuple, pending.length, price.intent.eventId, price.intent.value, localStorage.getItem('rastro-test-session'),
+      media.intent.eventId, media.intent.photos[0].roles, media.intent.revision, await media.media['gallery-test'].original.text(),
+      await media.media['gallery-test'].thumbnail.blob.text()];
   })()`);
-  assert.deepEqual(preserved, ['000034', 'once', 'photo', '21–26', 1, 'release-price', 399, 'session-a']);
+  assert.deepEqual(preserved, ['000034', 'once', 'photo', '21–26', 2, 'release-price', 399, 'session-a', 'release-gallery', ['base', 'export'], 2, 'original', 'thumbnail']);
   await until(() => evaluate('caches.keys().then(keys=>!keys.includes(' + JSON.stringify(obsolete) + '))'));
   assert.ok(await evaluate('caches.keys().then(keys=>keys.includes("cache-independiente")&&keys.includes("rastro-shell-26")&&keys.includes(' +
     JSON.stringify('rastro-shell-release-' + versionA) + '))'));

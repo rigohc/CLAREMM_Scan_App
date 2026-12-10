@@ -168,6 +168,10 @@ function stubSupabase(userId = 'test-user') {
     },
     rpc(name, { p_intent: intent, p_style: exactStyle, p_sizes: sizes, p_brand: brand, p_name: runName, p_system: system,
       p_branch: branch, p_value: value, p_definition: definition, p_product: photoProduct, p_after: after }, options) {
+      if (['rastro_product_media_cards', 'rastro_product_media_gallery'].includes(name)) return { async abortSignal(signal) {
+        signal.throwIfAborted();
+        return { error: { code: 'PGRST202' }, status: 404 };
+      } };
       if (name === 'rastro_review_photo_scope') return { async abortSignal(signal) {
         signal.throwIfAborted();
         return { data: photoProduct === 'fixture-product' && options?.get ? photoScope : [] };
@@ -420,6 +424,11 @@ async function run() {
     await send('Runtime.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['https://*'] });
+    if (process.env.RASTRO_MEDIA_BROWSER === '1') {
+      await require('./rastro-product-media-browser.js')({ send, evaluate, go, click, until, viewport, screenshotsDir });
+      assert.deepEqual(exceptions, []);
+      return;
+    }
     if (process.env.RASTRO_RELEASE_ACCEPTANCE === '1') {
       await require('./rastro-release-browser.js')({
         send, evaluate, go, click, until, site, root: scanner, profile, stubSupabase, initialTarget: target.id,
@@ -727,7 +736,7 @@ async function run() {
       assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'));
     }
     await click('#product-content-photos');
-    assert.ok(await evaluate("document.querySelector('.product-tab-panel').textContent.includes('Fotografía de producto')"));
+    await until(() => evaluate("document.querySelector('.product-tab-panel .media-tile')"));
     await choose('#product-run', 'cos-niñas');
     await choose('#product-branch', 'demo-jrz');
     await click('#product-content-history');

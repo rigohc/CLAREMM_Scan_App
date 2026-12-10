@@ -1,3 +1,4 @@
+import { demoMedia } from './media-demo.mjs';
 import { aggregateStock, captureSeries, ALL_BRANCHES } from './data.mjs';
 import { demoProducts, demoRuns, memoryInventorySource } from './inventory-demo.mjs';
 import { classify, createCapture, labelQueue, timestamp } from './scan-domain.mjs';
@@ -57,7 +58,8 @@ export function createDemo(role = 'admin') {
   const mayWrite = branch => {
     if(!context.canOperate || !allowedBranch(branch)) throw Error('La simulación requiere permisos en la sucursal activa.');
   };
-  const lookup=memoryInventorySource({catalog:()=>catalog,runs:demoRuns,movements:history});
+  const gallery = demoMedia(context, id => catalog.find(row => row.id === id));
+  const lookup={...memoryInventorySource({catalog:()=>catalog,runs:demoRuns,movements:history}),...gallery.source};
   const at=timestamp();
   const location={room:'01',zone:'Calzado',shelf:'A1'};
   const storeTransaction=(names,action,write=false)=>{
@@ -356,5 +358,5 @@ export function createDemo(role = 'admin') {
         kind:'initial',order:'physical',template:templates[0],units:routes.map(row=>row.id)});
     }
   }
-  return {context,source:lookup,store,seed,seedScanner,writeScan,operations,labels,demoEvidence,demoTenant,recognition,dynamicCatalog,dashboard};
+  return {context,source:lookup,mediaWriter:gallery.writer,store,seed,seedScanner,writeScan,operations,labels,demoEvidence,demoTenant,recognition,dynamicCatalog,dashboard};
 }

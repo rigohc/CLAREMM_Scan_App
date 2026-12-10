@@ -1,3 +1,4 @@
+import { mediaNotInstalled } from './media-commands.mjs';
 import {
   DETAIL_PAGE_SIZE, EDIT_FIELDS, EXCEL_ORDER, INVENTORY_PAGE_SIZES, LOADED_SAZ, MAX_EDIT_RECORDS, MAX_RESULTS, PAGE_SIZE, PENDING_SAZ, colorKey, defaultFilters, fieldsForQuery,
   identitySpellings, listItem, lookup, normalizeFilters, runStyleKey, sizeKey, styleKey, legacyRunKey,
@@ -125,6 +126,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
   const branches = context.branches.map(branch => branch.id);
   const excelOrders = new Map();
   const excelMatches = new Map();
+  let mediaInstalled;
   const products = (columns, selection) => client.from('products').select(columns, selection).eq('organization_id', organization).eq('activo', true);
   const scopedCatalog = (args, signal) => request(client.rpc('rastro_branch_catalog', {
     p_org: organization, p_style: null, p_ids: null, ...args,
@@ -138,6 +140,19 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     return normalizedKeys ? query.eq(alias + '.rastro_inventory_size', size)
       : query.in(alias + '.size', sizeSpellings(size));
   };
+
+  async function mediaRead(name, args, signal) {
+    if (mediaInstalled === false || context.scoped) return null;
+    try {
+      const data = await request(client.rpc(name, { p_org: organization, ...args }), signal);
+      mediaInstalled = true;
+      return data;
+    } catch (error) {
+      if (!mediaNotInstalled(error)) throw error;
+      mediaInstalled = false;
+      return null;
+    }
+  }
 
   function listQuery({ filters, spec, branch, ids }, match, styles, projection) {
     const size = sizeKey(filters.size) || dynamicSizeKey(filters.size);
@@ -473,9 +488,12 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       return results.flat().sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)).slice(0, 20);
     },
 
+    gallery: (id, signal) => mediaRead('rastro_product_media_gallery', { p_product: id }, signal),
+    mediaCards: (ids, signal) => mediaRead('rastro_product_media_cards', { p_products: ids }, signal),
     async photo(path) {
-      if (!path.startsWith(organization + '/products/')) throw Error('La foto no pertenece a esta empresa.');
-      const { data, error } = await client.storage.from('product-images').createSignedUrl(path, PHOTO_URL_SECONDS);
+      const bucket = path.startsWith(organization + '/media/') ? 'product-media' : 'product-images';
+      if (bucket === 'product-images' && !path.startsWith(organization + '/products/')) throw Error('La foto no pertenece a esta empresa.');
+      const { data, error } = await client.storage.from(bucket).createSignedUrl(path, PHOTO_URL_SECONDS);
       if (error || !data?.signedUrl) throw Error('No se pudo abrir la foto.');
       return data.signedUrl;
     },
@@ -488,7 +506,7 @@ function inventoryError(code, message) {
 
 export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !photoOnly } = {}) {
   return {
-    photoOnly, priceAllowed,
+    photoOnly, priceAllowed, galleryAllowed: true,
     async authorize(context) {
       const { data, error } = await client.auth.getUser();
       if (error || data?.user?.id !== context.user.id) {
@@ -496,13 +514,50 @@ export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !ph
       }
     },
     async receipt(intent, context) {
+      if (intent.kind === 'gallery') {
+        const { data, error } = await client.rpc('rastro_product_media_receipt', {
+          p_org: context.organization.id, p_event: intent.eventId,
+        });
+        if (error) throw inventoryError(error.code === '42501' ? 'permission' : 'save', 'No se pudo comprobar el recibo.');
+        return data;
+      }
       const { data, error } = await client.from('rastro_catalog_events').select('receipt')
         .eq('organization_id', context.organization.id).eq('actor_id', context.user.id)
         .eq('event_id', intent.eventId).maybeSingle();
       if (error) throw inventoryError(error.code === '42501' ? 'permission' : 'save', 'No se pudo comprobar el recibo.');
       return data?.receipt;
     },
-    async commit(intent, context, guard = () => {}) {
+    async commit(intent, context, guard = () => {}, media, branch) {
+      if (intent.kind === 'gallery') {
+        for (const photo of intent.photos.filter(row => row.variants)) {
+          const files = media?.[photo.id];
+          if (!files?.original) throw inventoryError('validation', 'Falta el original de la fotografía pendiente.');
+          for (const [kind, variant] of Object.entries(photo.variants)) {
+            const file = kind === 'original' ? files.original : files[kind]?.blob;
+            if (!(file instanceof Blob) || file.size !== variant.bytes || file.type !== variant.mime) {
+              throw inventoryError('validation', 'La copia local de la variante está incompleta.');
+            }
+            guard();
+            const bucket = kind === 'export' ? 'product-images' : 'product-media';
+            const { error } = await client.storage.from(bucket).upload(variant.path, file, { upsert: false, contentType: variant.mime });
+            if (error && !(String(error.statusCode) === '409' || ['Duplicate', 'ResourceAlreadyExists'].includes(error.code))) {
+              throw inventoryError(['401', '403'].includes(String(error.statusCode)) ? 'permission' : 'upload',
+                'La variante sigue pendiente de carga.');
+            }
+          }
+        }
+        guard();
+        const { data: session } = await client.auth.getSession();
+        if (!session?.session?.access_token) throw inventoryError('session', 'Vuelve a iniciar sesión para sincronizar.');
+        const { productId, eventId, identity, image, revision, confirmExport, photos } = intent;
+        const command = { productId, eventId, identity, image, revision, confirmExport, photos, branch, confirmed: true };
+        const response = await fetch('/api/product-media', { method: 'POST', headers: {
+          Authorization: 'Bearer ' + session.session.access_token, 'Content-Type': 'application/json',
+        }, body: JSON.stringify({ organization: context.organization.id, command }) });
+        const result = await response.json();
+        if (!response.ok) throw inventoryError(result.code || 'save', result.message || 'No se pudo confirmar la galería.');
+        return result;
+      }
       if ((photoOnly && intent.kind !== 'image' && intent.kind !== 'price') || (intent.kind === 'price' && !priceAllowed)) {
         throw inventoryError('permission', 'Esta sesión no tiene permiso para ese cambio de catálogo.');
       }
@@ -617,10 +672,14 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   const retention = 30_000;
   let closed = false;
   const online = () => context.demo || isOnline();
-  const photoEditable = Boolean(writer && context.canOperate);
+  let resuming;
+  let demoMediaOffline = false;
+  const mediaOnline = () => context.demo ? !demoMediaOffline && globalThis.navigator?.onLine !== false : isOnline();
+  const photoEditable = Boolean(writer && !writer.galleryOnly && context.canOperate);
+  const galleryEditable = Boolean(writer?.galleryAllowed && context.canOperate);
   const editable = photoEditable && !writer.photoOnly;
   const priceEditable = photoEditable && (writer.priceAllowed ?? editable);
-  const mayEdit = kind => kind === 'image' ? photoEditable : kind === 'price' ? priceEditable : editable;
+  const mayEdit = kind => kind === 'gallery' ? galleryEditable : kind === 'image' ? photoEditable : kind === 'price' ? priceEditable : editable;
   const hasExcelOrder = branch => Boolean(source.listExcel && !context.scoped && !context.managed &&
     context.branches.some(entry => entry.id === branch && entry.code === 'NUEVO_LEON'));
   const revision = () => { if (closed) throw inventoryError('session', 'La sesión de inventario terminó.'); };
@@ -634,17 +693,17 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   }
 
   function invalidateProducts(intent) {
-    if (!['price', 'image'].includes(intent.kind)) { invalidate(true); return; }
+    if (!['price', 'image', 'gallery'].includes(intent.kind)) { invalidate(true); return; }
     const affected = new Set(intent.records.map(row => row.id));
     for (const [key, entry] of cache) {
       const [type, scope] = JSON.parse(key);
       const rows = type === 'list' ? entry.value.rows : type === 'detail' ? entry.value?.products : [];
-      if ((['detail', 'photo-scope'].includes(type) && affected.has(scope)) || rows?.some(row => affected.has(row.id)) ||
+      if ((type === 'media-cards' && scope.some(id => affected.has(id))) || (['detail', 'photo-scope', 'gallery'].includes(type) && affected.has(scope)) || rows?.some(row => affected.has(row.id)) ||
         (intent.kind === 'price' && type === 'list' && scope.order.startsWith('precio:'))) cache.delete(key);
     }
     for (const [key, entry] of reads) {
       const [type] = JSON.parse(key);
-      if (type === 'detail' || type === 'list') { entry.controller.abort(); reads.delete(key); }
+      if (['detail', 'list', 'gallery', 'media-cards'].includes(type)) { entry.controller.abort(); reads.delete(key); }
     }
   }
 
@@ -722,10 +781,32 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   }
 
   return {
-    editable, photoEditable, priceEditable, hasExcelOrder,
+    editable, photoEditable, priceEditable, galleryEditable, hasExcelOrder, organization: context.organization.id,
+    gallery(id, signal) {
+      if (!source.gallery) return Promise.resolve(null);
+      return get(JSON.stringify(['gallery', id]), abort => source.gallery(id, abort), signal);
+    },
+    mediaCards(ids, signal) {
+      if (!source.mediaCards || !ids.length) return Promise.resolve(new Map());
+      const scope = [...new Set(ids)];
+      return get(JSON.stringify(['media-cards', scope]), async abort => new Map(
+        (await source.mediaCards(scope, abort) || []).map(row => [row.id, row])), signal);
+    },
+    demoMediaOffline: () => demoMediaOffline,
+    setDemoMediaOffline(value) { if (context.demo) demoMediaOffline = value; },
+    resumeGalleryChanges() {
+      if (resuming || !outbox || !mediaOnline() || !galleryEditable || closed) return resuming;
+      resuming = outbox.list().then(async rows => {
+        for (const row of rows) {
+          if (closed || !mediaOnline()) break;
+          if (row.intent.kind === 'gallery' && row.state !== 'review') await this.retryChange(row.intent.eventId).catch(() => {});
+        }
+      }).finally(() => { resuming = null; });
+      return resuming;
+    },
     releaseBlocked: () => writes.size > 0,
     invalidateCatalogChange({ kind, ids }) {
-      if (!['price', 'image'].includes(kind) || !Array.isArray(ids) || !ids.length || ids.length > MAX_EDIT_RECORDS ||
+      if (!['price', 'image', 'gallery'].includes(kind) || !Array.isArray(ids) || !ids.length || ids.length > MAX_EDIT_RECORDS ||
         !ids.every(id => typeof id === 'string')) return false;
       invalidateProducts({ kind, records: ids.map(id => ({ id })) });
       return true;
@@ -861,14 +942,14 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
         await outbox.mark(id, 'review');
         throw inventoryError('permission', 'Tu cuenta ya no tiene acceso al cambio.');
       }
-      return this.commit(entry.intent, true, entry.branch);
+      return this.commit(entry.intent, true, entry.branch, entry.media);
     },
     commit(intent, confirmed, branch = 'all', media) {
       revision();
       if (!mayEdit(intent.kind) || !safeBranch(branch)) return Promise.reject(inventoryError('permission', 'La edición requiere permisos.'));
       if (!confirmed) return Promise.reject(inventoryError('confirmation', 'Confirma el alcance antes de guardar.'));
       if (writes.has(intent.eventId)) return writes.get(intent.eventId);
-      const persist = outbox && ['image', 'price', 'fields', 'style'].includes(intent.kind);
+      const persist = outbox && ['image', 'price', 'fields', 'style', 'gallery'].includes(intent.kind);
       const id = intent.eventId;
       const promise = (async () => {
         let entry;
@@ -879,7 +960,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
         try {
           revision();
           if (entry?.state === 'review') throw inventoryError('conflict', 'Revisa la ficha antes de guardar.');
-          if (!online()) throw inventoryError('offline', 'Sin conexión.');
+          if (!(intent.kind === 'gallery' ? mediaOnline() : online())) throw inventoryError('offline', 'Sin conexión.');
           let receipt;
           if (entry) {
             await writer.authorize?.(context);
@@ -888,7 +969,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
             if (entry.attempts) receipt = await writer.receipt?.(intent, context);
           }
           revision();
-          receipt ||= await writer.commit(intent, context, revision);
+          receipt ||= await writer.commit(intent, context, revision, entry?.media || media, branch);
           if (receipt?.eventId !== id || receipt.event !== intent.event || receipt.updated !== intent.records.length) {
             throw inventoryError('receipt', 'El servidor no confirmó el cambio.');
           }
@@ -904,7 +985,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
             await outbox.mark(id, 'review');
             throw error;
           }
-          throw inventoryError('catalog_pending', intent.kind === 'image'
+          throw inventoryError('catalog_pending', ['image', 'gallery'].includes(intent.kind)
             ? 'La foto quedó guardada en este dispositivo. Puedes enviarla desde Cambios pendientes.'
             : 'El cambio quedó guardado en este dispositivo. Puedes enviarlo desde Cambios pendientes.');
         }

@@ -15,3 +15,11 @@ La bandeja **Cambios pendientes** está en Inventario. Después de confirmar el 
 Para preparar una edición hace falta un alcance conocido. Sin conexión se puede continuar desde una ficha o un editor cargado previamente. Una consulta inédita de alcance puede esperar a la reconexión. Las corridas propuestas y capturas de inventario continúan en el almacén vigente del escáner. Los cambios de catálogo se pueden reintentar desde la aplicación abierta. La sincronización en segundo plano queda pendiente.
 
 El recorrido de Chrome cubre un guardado offline, almacén reabierto, aislamiento por organización y actor, respuesta perdida, recibo único, conflicto y manejo del Blob en IndexedDB. El RPC de producción ya tiene control de idempotencia y RLS. Las pruebas que escriben usan únicamente datos sintéticos.
+
+## Galería de fotografías 10.3
+
+`ProductMediaChanged` agrega el manifiesto de intención a la misma bandeja. Conserva UUID del evento, identidad de presentación, sucursal, revisiones, roles, posición, texto alternativo y los cinco Blob en la fila reservada a empresa y usuario. Un guardado offline aparece pendiente una vez que IndexedDB confirma la transacción. El original se conserva hasta que el recibo confirme la referencia y las variantes.
+
+Al reconectar, Rastro intenta enviar automáticamente las galerías pendientes. Valida sesión, empresa, permiso de catálogo y sucursal. Si ya hubo un intento, consulta el recibo antes de subir o repetir el comando. Los objetos inmutables que ya existen se vuelven a verificar. Los cambios de alcance, revisión o permisos quedan en **Requiere revisión**. Desde la bandeja se puede reintentar el envío o revisar la ficha. Los precios, la captura histórica y la edición de campos mantienen el envío manual definido anteriormente.
+
+La versión PWA protege el editor mientras está abierto y la transacción mientras se ejecuta. La prueba automatizada A/B comprueba el Blob original y la miniatura, la intención y los roles propuestos, además de la sesión, captura, recibo y corrida de la fase anterior.

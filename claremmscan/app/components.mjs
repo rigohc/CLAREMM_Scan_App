@@ -73,9 +73,9 @@ export function Button({ label, icon, trailing, kind = 'secondary', href, onClic
     : h('button', { ...attributes, type: 'button', onclick: onClick, disabled: disabled || busy }, content);
 }
 
-export function Input({ id, label, type = 'text', value = '', placeholder, icon, onInput, error, disabled, hideLabel, list, className = '' }) {
+export function Input({ id, label, type = 'text', value = '', placeholder, icon, onInput, error, disabled, hideLabel, list, maxlength, className = '' }) {
   const control = h('input', {
-    id, class: 'field-control', type, value, placeholder, disabled, list,
+    id, class: 'field-control', type, value, placeholder, disabled, list, maxlength,
     'aria-invalid': error ? 'true' : null, 'aria-describedby': error ? `${id}-error` : null,
     oninput: onInput ? event => onInput(event.target.value) : null,
   });

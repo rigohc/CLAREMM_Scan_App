@@ -3,6 +3,7 @@
   "buildCommand": "node build-rastro.mjs",
   "outputDirectory": "dist",
   "functions": {
+    "api/product-media.js": { "maxDuration": 60 },
     "api/v1.js": {
       "maxDuration": 60
     }

@@ -1,3 +1,4 @@
+import { ProductGallery } from './media-gallery.mjs';
 import {
   BranchSelector, Button, ConfirmDialog, DataTable, Drawer, EmptyState, ErrorState, Input, Select, Skeleton, StatusBadge, Tabs, Toast, h, replaceContents,
 } from './components.mjs';
@@ -41,7 +42,11 @@ export function ProductSummary({ presentation, repository, signal, quick, curren
   const { product, price, priceConflict, run } = presentation;
   const desc = description(product);
   return h('section', { class: 'product-summary' },
-    ProductPhoto({ product, path: imagePath(presentation).path, detailPath: product.image_detail, repository, signal }),
+    ProductPhoto({ product, path: product.imagen, detailPath: product.image_detail, repository, signal,
+      resolve: () => repository.mediaCards([product.id], signal).then(entries => {
+        const media = entries.get(product.id);
+        return media && { path: media.small, detailPath: media.detail };
+      }).catch(() => null) }),
     h('div', { class: 'product-title' },
       h('p', { class: 'product-brand' }, product.marca || 'Sin marca'),
       h(quick ? 'h3' : 'h1', {}, product.estilo),
@@ -312,7 +317,9 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
           ['Código de barras', product.codigo_barras], ['Plantilla', product.plantilla], ['Forro', product.forro],
           ['Suela', product.suela], ['Tacón', product.tacon], ['Catálogo', product.catalogo]])),
       variants: () => variantList(detail),
-      photos: () => ProductImageManager({ presentation, repository, signal: paintSignal, edit: canPhoto ? takePhoto : null }),
+      photos: () => ProductGallery({ product, repository, signal: paintSignal, branch: selectedBranch, context,
+        onSaved: () => { notifyChange?.(); read(); },
+        legacy: () => ProductImageManager({ presentation, repository, signal: paintSignal, edit: canPhoto ? takePhoto : null }) }),
       trace: () => ProductTrace({ repository, presentation, branch: selectedBranch, signal: paintSignal }),
       history: () => ProductHistory({ repository, presentation, branches: context.branches,
         selectedBranch, signal: paintSignal }),
@@ -326,7 +333,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     replaceContents(root,
       h('div', { class: 'product-breadcrumb' }, Button(quick ? { label: 'Abrir ficha completa', href: productHref(id), trailing: 'arrow' }
         : { label: 'Volver al inventario', href: '#/inventario', kind: 'quiet', icon: 'box' }),
-      !repository.editable && !canPrice && !canPhoto && StatusBadge({ label: 'Solo consulta', tone: 'neutral', dot: false })),
+      !repository.editable && !canPrice && !canPhoto && !repository.galleryEditable && StatusBadge({ label: 'Solo consulta', tone: 'neutral', dot: false })),
       ProductSummary({ presentation, repository, signal: paintSignal, quick, currency:context.organization?.currency,
         editPrice: canPrice ? edit('price') : null }),
       detail.complete === false && h('div', { class: 'inventory-pages' },

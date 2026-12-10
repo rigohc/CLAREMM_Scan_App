@@ -1,6 +1,8 @@
+import { rasterMime } from '../lib/raster-format.mjs';
 import { Button, Dialog, h } from './components.mjs';
 import { colorKey, styleKey } from './inventory-domain.mjs';
 import { canvasBlob } from './recognition.mjs';
+import { galleryIntent, MEDIA_LIMIT, mediaPayload } from './media-commands.mjs';
 import { userError } from './errors.mjs';
 
 const maxInputBytes = 30_000_000;
@@ -23,19 +25,36 @@ async function decodePhoto(file) {
 
 async function withPhoto(file, work) {
   if (!(file instanceof Blob) || !file.size || file.size > maxInputBytes) throw Error('Selecciona una foto de hasta 30 MB.');
-  const image = await decodePhoto(file).catch(() => { throw Error('No se pudo abrir la foto. Elige un archivo JPEG, PNG o WebP.'); });
+  const mime = rasterMime(new Uint8Array(await file.slice(0, 64).arrayBuffer()));
+  if (!mime) throw Error('El archivo no contiene un formato de imagen compatible.');
+  const original = file.slice(0, file.size, mime);
+  const image = await decodePhoto(original).catch(() => { throw Error('No se pudo abrir la foto. Elige un archivo JPEG, PNG o WebP.'); });
   const width = image.naturalWidth || image.width;
   const height = image.naturalHeight || image.height;
   try {
     if (!width || !height || width * height > maxPixels) throw Error('Elige una foto de hasta 50 megapíxeles.');
-    const encode = async (limit, type, quality) => {
+    const encode = async (limit, type, quality, palette = false) => {
       const scale = Math.min(1, limit / Math.max(width, height));
       const canvas = h('canvas', { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) });
-      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      if (palette) {
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        for (let index = 0; index < pixels.data.length; index += 4) {
+          // Atenúa ruido en el derivado SAZ. Conserva transparencia y tonos extremos.
+          for (let channel = 0; channel < 3; channel++) {
+            const offset = index + channel;
+            pixels.data[offset] = Math.round(pixels.data[offset] / 17) * 17;
+          }
+        }
+        ctx.putImageData(pixels, 0, 0);
+      }
       const blob = await new Promise(resolve => canvas.toBlob(resolve, type, quality));
-      return { blob, width: canvas.width, height: canvas.height };
+      const dimensions = { width: canvas.width, height: canvas.height };
+      canvas.width = canvas.height = 0;
+      return { blob, ...dimensions };
     };
-    return await work(encode);
+    return await work(encode, { blob: original, width, height });
   } finally { image.close?.(); }
 }
 
@@ -43,24 +62,43 @@ async function exportImage(encode) {
   for (let limit = 1024; limit >= 96; limit = Math.floor(limit * 0.8)) {
     const image = await encode(limit, 'image/png');
     if (image.blob?.type === 'image/png' && image.blob.size <= maxExportBytes) return image;
+    if (limit <= 655 && limit > 525) {
+      const reduced = await encode(limit, 'image/png', undefined, true);
+      if (reduced.blob?.type === 'image/png' && reduced.blob.size <= maxExportBytes) return reduced;
+    }
   }
   throw Error('No se pudo preparar la versión PNG de hasta 100 KB.');
 }
 
 export const productPng = file => withPhoto(file, async encode => (await exportImage(encode)).blob);
 
+async function displayImage(encode, limit, targetBytes, quality, webp = true) {
+  let image;
+  for (const scale of [1, .8, .64]) {
+    const side = Math.round(limit * scale);
+    if (webp) image = await encode(side, 'image/webp', quality);
+    if (!webp || image.blob?.type !== 'image/webp') {
+      webp = false;
+      image = await encode(side, 'image/jpeg', quality);
+    }
+    if (image.blob?.size <= targetBytes) return image;
+    quality -= .1;
+  }
+  throw Error('No se pudo generar la variante optimizada.');
+}
+
 export function prepareProductMedia(file) {
-  return withPhoto(file, async encode => {
-    let detail = await encode(1600, 'image/webp', .9);
-    if (detail.blob?.type !== 'image/webp') detail = await encode(1600, 'image/jpeg', .9);
-    const small = await encode(640, detail.blob?.type || 'image/jpeg', .85);
-    const thumbnail = await encode(256, detail.blob?.type || 'image/jpeg', .8);
-    const exportVersion = await exportImage(encode);
-    return { original: file, detail, small, thumbnail, export: exportVersion };
+  return withPhoto(file, async (encode, original) => {
+    const detail = await displayImage(encode, 1600, 2_000_000, .91);
+    const webp = detail.blob.type === 'image/webp';
+    const small = await displayImage(encode, 640, 400_000, .86, webp);
+    const thumbnail = await displayImage(encode, 256, 102_400, .82, webp);
+    return { original: original.blob, originalWidth: original.width, originalHeight: original.height,
+      detail, small, thumbnail, export: await exportImage(encode) };
   });
 }
 
-export function CaptureProductPhoto({ productId, style, color, repository, onSaved, branch }) {
+export function CaptureProductPhoto({ productId, style, color, repository, onSaved, branch, onPrepared }) {
   const request = new AbortController();
   const video = h('video', { autoplay: true, muted: true, playsinline: true, hidden: true, 'aria-label': 'Vista de la cámara' });
   video.muted = true;
@@ -74,6 +112,7 @@ export function CaptureProductPhoto({ productId, style, color, repository, onSav
   let photo;
   let preparedMedia;
   let scope;
+  let gallery;
   let intent;
   let opening = false;
   let preparing = false;
@@ -114,6 +153,7 @@ export function CaptureProductPhoto({ productId, style, color, repository, onSav
     h('div', { class: 'scan-actions' }, cameraButton, fileButton, choose),
     mediaStatus, scopeStatus, error, retry), actions: [saveButton, done] });
   dialog.classList.add('review-photo-dialog');
+  dialog.addEventListener('cancel', event => { if (preparing || saving) event.preventDefault(); });
   dialog.addEventListener('close', () => {
     request.abort();
     stopCamera();
@@ -121,13 +161,14 @@ export function CaptureProductPhoto({ productId, style, color, repository, onSav
   });
   video.addEventListener('loadeddata', update);
   video.addEventListener('playing', update);
-  void loadScope();
+  if (!onPrepared) void loadScope();
   void startCamera();
   return dialog;
 
   function update() {
     const count = scope?.products.length;
     const overwrite = scope?.products.some(product => product.imagen);
+    dialog.querySelector('.overlay-heading button').disabled = preparing || saving;
     video.hidden = !stream;
     image.hidden = !preview || Boolean(stream);
     cameraStatus.hidden = !video.hidden || !image.hidden;
@@ -137,20 +178,33 @@ export function CaptureProductPhoto({ productId, style, color, repository, onSav
     fileButton.disabled = opening || preparing || saving;
     cameraButton.hidden = fileButton.hidden = saveButton.hidden = saved;
     done.hidden = !saved;
-    saveButton.disabled = !photo || !scope || Boolean(stream) || opening || preparing || saving;
-    saveButton.textContent = saving ? 'Guardando…' : overwrite ? 'Reemplazar foto existente' : 'Guardar foto';
+    saveButton.disabled = !photo || !(onPrepared || scope || gallery) || Boolean(stream) || opening || preparing || saving;
+    saveButton.textContent = saving ? 'Guardando…' : onPrepared ? 'Usar fotografía'
+            : gallery?.image && !gallery.photos.length ? 'Confirmar imagen para SAZ'
+      : gallery ? 'Agregar a esta ficha' : overwrite ? 'Reemplazar foto existente' : 'Guardar foto';
     scopeStatus.textContent = pending ? 'Foto guardada en este dispositivo. Puedes enviarla desde Cambios pendientes.'
+      : saved && gallery ? 'Foto guardada en la galería de la ficha.'
       : saved ? `Foto guardada en ${count} ${count === 1 ? 'ficha' : 'fichas'}.`
       : count ? `Aplica a ${count === 1 ? '1 ficha' : count + ' fichas'} del mismo estilo y color, en todas sus tallas.` +
         (overwrite ? ' Al guardar, se reemplazarán las fotos existentes de este grupo.' : '')
-        : retry.hidden ? 'Consultando fichas del mismo estilo y color…' : 'Alcance pendiente de consulta.';
+        : retry.hidden ? 'Consultando la ficha…' : 'Alcance pendiente de consulta.';
+    if (gallery && !saved) scopeStatus.textContent = [gallery.identity.style, gallery.identity.color, gallery.identity.brand,
+      gallery.identity.finish, gallery.identity.run].filter(Boolean).join(' · ');
+    if (onPrepared) scopeStatus.hidden = true;
   }
 
   async function loadScope(refresh = false) {
     retry.hidden = true;
-    scope = null;
+    scope = gallery = null;
     update();
     try {
+      const next = await repository.gallery?.(productId, request.signal);
+      if (next) {
+        if (!next.editable) throw Object.assign(Error('Edición fuera de alcance.'), { code: 'permission' });
+        if (next.photos.length >= MEDIA_LIMIT) throw Object.assign(Error('La ficha tiene 24 fotos. Retira una desde Fotografías.'), { code: 'validation' });
+        gallery = next;
+        return;
+      }
       const detail = await repository.reviewPhotoScope(productId, request.signal, refresh);
       request.signal.throwIfAborted();
       const anchor = detail.products.find(product => product.id === productId);
@@ -203,7 +257,7 @@ export function CaptureProductPhoto({ productId, style, color, repository, onSav
       if (!dialog.open) return;
       if (preview) URL.revokeObjectURL(preview);
       photo = media.export.blob;
-      preparedMedia = { original: media.original, detail: media.detail, small: media.small, thumbnail: media.thumbnail };
+      preparedMedia = media;
       preview = URL.createObjectURL(media.detail.blob);
       image.src = preview;
       mediaStatus.hidden = false;
@@ -223,9 +277,22 @@ export function CaptureProductPhoto({ productId, style, color, repository, onSav
     issue('');
     update();
     try {
-      intent ||= repository.preview({ kind: 'image', imageScope: 'style-color', productId, value: photo,
-        reason: 'Fotografía de producto tomada en Rastro' }, scope);
-      await repository.commit(intent, true, branch, preparedMedia);
+      if (onPrepared) {
+        await onPrepared(preparedMedia);
+        dialog.close();
+        return;
+      }
+      if (gallery) {
+        const id = crypto.randomUUID();
+        const variants = await mediaPayload(repository.organization, gallery, id, preparedMedia);
+        intent = galleryIntent(gallery, [...gallery.photos, { id, name: style + ' ' + color, alt: '', added: true, variants,
+          roles: gallery.photos.length ? [] : ['base'] }], crypto.randomUUID(), Boolean(gallery.image));
+        await repository.commit(intent, true, branch, { [id]: preparedMedia });
+      } else {
+        intent ||= repository.preview({ kind: 'image', imageScope: 'style-color', productId, value: photo,
+          reason: 'Fotografía de producto tomada en Rastro' }, scope);
+        await repository.commit(intent, true, branch, preparedMedia);
+      }
       saved = true;
       onSaved?.();
     } catch (failure) {

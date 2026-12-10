@@ -1,26 +1,27 @@
-# Fotografías de producto y exportación
+# Fotografías de producto en Rastro 10.3
 
-El bucket privado `product-images` de producción admite solamente `image/png` y un máximo de 102 400 bytes por objeto. La revisión de sus políticas confirmó que Rastro mantiene lectura por membresía y edición bajo el alcance vigente de catálogo. El RPC `rastro_apply_catalog_command` comprueba la referencia, nombre, formato y tamaño. La exportación SAZ continúa usando la referencia histórica `products.imagen`. Un producto sin referencia recibe un icono en pantalla. Ese icono no genera un archivo de exportación.
+La galería pertenece a una ficha física de catálogo identificada por empresa y UUID de producto. La edición confirma estilo, color, marca, acabado, tipo, presentación y corrida desde el servidor. Las tallas de esa ficha comparten el medio. Las demás fichas conservan su propia galería aunque coincidan estilo y color. La edición de calzado y la edición de ropa usan la misma operación con su identidad completa.
 
-| Variante | Preparación | Dónde se utiliza |
+| Variante | Preparación | Uso |
 |---|---|---|
-| Original | JPEG, PNG, WebP y formatos que decodifique el navegador, hasta 30 MB y 50 megapíxeles | Se conserva como Blob mientras el envío está pendiente |
-| Detalle | WebP hasta 1 600 px, JPEG si el navegador carece de codificación WebP | Vista previa tras tomar o elegir la foto |
-| Small | Hasta 640 px | Preparada en el borrador asociado a la intención |
-| Miniatura | Hasta 256 px | Vista local de la foto pendiente |
-| Exportación | PNG con tamaño verificado de hasta 102 400 bytes | Objeto guardado con el contrato actual de SAZ |
+| Original | Bytes de origen, hasta 30 MB y 50 megapíxeles. JPEG, PNG, WebP y otros formatos raster reconocidos que decodifique el navegador. | Maestro privado |
+| Detail | WebP de alta calidad o JPEG, hasta 1 600 px y 2 MB | Visor bajo demanda |
+| Small | Hasta 640 px y 400 KB | Ficha y tarjetas |
+| Thumbnail | Hasta 256 px y 100 KB | Filas de inventario y galería |
+| Export | PNG de hasta 1 024 px y 102 400 bytes | SAZ |
 
-Las variantes derivadas se dibujan en canvas y respetan la orientación decodificada. Al volver a codificarlas se eliminan los metadatos del archivo de entrada. Durante el procesamiento se prueba un PNG hasta 1 024 px y se reduce la dimensión solo si el archivo excede el límite. Se conserva la dimensión menor si la foto original es pequeña.
+El navegador dibuja los derivados con la orientación decodificada y vuelve a codificarlos, lo que elimina los metadatos de captura de las vistas publicadas. Detail, Small y Thumbnail ajustan límite y calidad cuando el archivo es pesado. El derivado PNG prueba reducción de resolución y una cuantización conservadora sin afectar las otras variantes. Un original pequeño conserva su tamaño. El original conserva EXIF y permanece restringido a administradores y editores de la empresa.
 
-Inventario muestra fotos de catálogo independientemente del permiso de edición. Reserva el espacio de cada foto, firma las solicitudes de las filas visibles con un límite de cuatro cargas y deduplica las fotos compartidas. La URL firmada se mantiene en memoria. Una imagen ya decodificada permanece visible cuando vence su enlace. El visor vuelve a solicitar una firma ante un fallo de carga y permite ajustar, ampliar y cerrar con Escape. Para fichas históricas, la vista y el visor usan el PNG existente. La demo usa un WebP sintético de 256 px y un WebP de detalle independiente.
+Base identifica la foto principal. Small y Thumbnail eligen la imagen para las superficies correspondientes. Export selecciona el derivado PNG para SAZ y usa el de Base si carece de asignación propia. Swatch identifica la foto que representa el color y se puede asignar en las opciones de la galería. Cada rol se asigna a una fotografía activa como máximo y una galería con fotografías siempre tiene exactamente una Base. La posición y el texto alternativo se guardan con revisión. Retirar o reemplazar una foto conserva la versión previa en el historial de medios.
 
-## Propuesta de migración para almacenar originales y galería
+## Lecturas y escritura
 
-- Conservar `products.imagen` y el bucket privado `product-images` como fuente del PNG de SAZ. Mantener intactas sus referencias anteriores.
-- Crear un bucket privado de medios con límites específicos. Cada ruta tendrá un prefijo de empresa, el ID de la foto y una variante inmutable identificada por hash.
-- Crear una entidad de foto vinculada a la presentación de catálogo. Guardar orden, texto alternativo, autor, revisión y estado. Las variantes técnicas guardarán ruta, MIME, peso, dimensiones y hash.
-- Registrar Base, Small, Thumbnail, Export y Swatch como roles sobre fotos, con una única Base por presentación. El RPC comprobará revisión, alcance, roles y existencia de los objetos. Export seleccionará su derivado PNG y actualizará la referencia histórica en la misma operación de catálogo.
-- Aplicar las políticas de lectura y edición por presentación, empresa y sucursal que ya utiliza Rastro. Escenario obligatorio de prueba con dos empresas, lector, editor con acceso limitado, revocación entre selección y escritura y recuperación de un recibo.
-- Las sustituciones crean referencias nuevas y un evento de auditoría. Cualquier proceso futuro de limpieza debe verificar que el objeto no tenga referencias antes de retirarlo.
+- `rastro_product_media_cards` proyecta las rutas ligeras de hasta 100 fichas por página sin ampliar las filas del catálogo. Las cargas visibles usan la cola concurrente y comparten URLs firmadas. El visor pide Detail cuando se abre y permite recorrer fotos, ampliar y desplazar la imagen. Las URLs y los objetos de Storage son inmutables por huella.
+- `rastro_product_media_gallery` devuelve la identidad y revisión, las fotos activas, sus variantes autorizadas y la referencia histórica. El frontend separa la consulta de medios de la búsqueda y paginación de inventario.
+- `ProductMediaChanged` persiste intención y archivos en IndexedDB, sube variantes inmutables y llama a la función Vercel de verificación. El RPC interno bloquea la ficha, valida identidad y revisión, confirma metadatos de los objetos y aplica roles, posición, referencia SAZ y recibo en la misma transacción.
+- Solo si cambia la referencia de SAZ se actualiza `products.imagen` y se registra la proyección `ImageAttached` para la exportación diaria. La referencia sigue apuntando al bucket privado `product-images`. El evento de galería y el de proyección comparten identificador. Los consumidores de existencias, tallas y Excel mantienen sus contratos.
+- Las fotos anteriores a la galería aparecen como históricas. Se conserva su ruta y puede restaurarse cuando se retira la última fotografía de la galería. La instalación no migra archivos históricos. El icono para fichas sin foto queda en la interfaz y carece de ruta exportable.
 
-Esta propuesta requiere implementación, ensayo con almacenamiento local y autorización de la migración. La versión publicada conserva el PNG histórico. Las variantes nuevas de alta resolución permanecen durante la vista previa y en las operaciones pendientes. Recuperar mejor calidad de imágenes ya reducidas requiere disponer del original.
+La revisión de consumidores identificó el inventario y la ficha, la captura directa en inventario y revisión, el ZIP diario de Rastro, el CRUD de catálogo y las referencias históricas de la aplicación SQLite. Los componentes de evidencia del escáner guardan sus propios archivos y permanecen independientes. El generador de Excel de existencias no usa la galería.
+
+[Sincronización offline](OFFLINE_CATALOG_SYNC.md) · [Migración](PRODUCT_MEDIA_MIGRATION.md) · [Seguridad](PRODUCT_MEDIA_SECURITY.md) · [Rendimiento](PRODUCT_MEDIA_PERFORMANCE.md)

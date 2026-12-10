@@ -46,6 +46,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   let pendingDialog;
   let visiblePhotos;
   let loadPhoto;
+  let mediaPage;
   let pendingPhotos = new Set();
   let network;
   let detailId;
@@ -195,11 +196,10 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   }
 
   async function refreshPending() {
-    if (context.demo) return;
     try {
       pendingRows = await repository.pendingChanges();
       pendingButton.textContent = 'Cambios pendientes' + (pendingRows.length ? ` (${pendingRows.length})` : '');
-      const next = new Set(pendingRows.filter(row => row.intent.kind === 'image').flatMap(row => row.intent.records.map(record => record.id)));
+      const next = new Set(pendingRows.filter(row => ['image', 'gallery'].includes(row.intent.kind)).flatMap(row => row.intent.records.map(record => record.id)));
       if (next.size !== pendingPhotos.size || [...next].some(id => !pendingPhotos.has(id))) {
         pendingPhotos = next;
         if (lastData && !waiting && !results.inert && panel.isConnected) renderResults(lastData);
@@ -216,18 +216,25 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     const previews = new Set();
     const clearPreviews = () => { for (const url of previews) URL.revokeObjectURL(url); previews.clear(); };
     dialog.addEventListener('close', clearPreviews, { once: true });
-    const labels = { price: 'Precio', image: 'Foto', fields: 'Información', style: 'Estilo' };
+    const labels = { price: 'Precio', image: 'Foto', gallery: 'Galería', fields: 'Información', style: 'Estilo' };
     async function render() {
       try { pendingRows = await repository.pendingChanges(); }
       catch (error) { if (dialog.open) replaceContents(content, ErrorState({ description: userError(error, 'consultar cambios pendientes'), retry: render })); return; }
       if (!dialog.open) return;
       clearPreviews();
-      replaceContents(content, pendingRows.length ? pendingRows.map(({ intent, state, branch: origin, media }) => {
+      const reconnect = context.demo && repository.demoMediaOffline() && Button({ label: 'Simular reconexión', onClick: async () => {
+        repository.setDemoMediaOffline(false);
+        await repository.resumeGalleryChanges();
+        await refreshPending();
+        await render();
+      } });
+      replaceContents(content, reconnect, pendingRows.length ? pendingRows.map(({ intent, state, branch: origin, media }) => {
         const id = intent.eventId;
         const record = intent.records.find(item => item.id === intent.productId);
         const message = h('p', { class: 'product-help', role: 'status' });
         const branchName = context.branches.find(item => item.id === origin)?.name;
-        const picture = media?.thumbnail?.blob instanceof Blob ? URL.createObjectURL(media.thumbnail.blob) : null;
+        const newest = media?.thumbnail?.blob || Object.values(media || {})[0]?.thumbnail?.blob;
+        const picture = newest instanceof Blob ? URL.createObjectURL(newest) : null;
         if (picture) previews.add(picture);
         const retry = Button({ label: 'Enviar', disabled: !isOnline(), onClick: async () => {
           retry.disabled = true;
@@ -295,9 +302,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
           onSaved: () => { void refreshPending(); load(); } });
       } });
   }
-  function thumbnail(row) {
+  function thumbnail(row, card = false) {
+    const pageMedia = mediaPage;
     return ProductPhoto({ product: row, path: row.imagen, detailPath: row.image_detail, repository, signal: visiblePhotos.signal,
-      load: loadPhoto, pending: pendingPhotos.has(row.id), className: 'inventory-thumbnail' });
+      resolve: () => pageMedia.then(paths => {
+        const media = paths.get(row.id);
+        return media && { path: card ? media.small : media.thumbnail, detailPath: media.detail };
+      }), load: loadPhoto, pending: pendingPhotos.has(row.id), className: 'inventory-thumbnail' });
   }
 
   function selectRow(row, value) {
@@ -333,7 +344,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   function cards(rows) {
     return h('div', { class: 'inventory-cards' }, rows.map(row =>
       h('article', { class: 'inventory-card' },
-        h('div', { class: 'inventory-card-heading' }, thumbnail(row), primaryAction(row, true), checkbox(row)),
+        h('div', { class: 'inventory-card-heading' }, thumbnail(row, true), primaryAction(row, true), checkbox(row)),
         h('p', { class: 'inventory-card-context' }, [row.color, row.linea, row.corrida].filter(Boolean).join(' · ')),
         h('div', { class: 'inventory-card-footer' },
           stockIndicator(row, true),
@@ -464,6 +475,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
         description: data.wait ? 'Puedes buscar también por marca, color o código de barras.' : 'Prueba otro término o cambia los filtros.', icon: 'search' }));
       return;
     }
+    mediaPage = repository.mediaCards(data.rows.map(row => row.id), visiblePhotos.signal).catch(() => new Map());
     replaceContents(results, display === 'cards' ? cards(data.rows) : table(data.rows));
     renderPagination(data);
   }
@@ -583,7 +595,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   }
 
   panel.append(PageHeader({ title: 'Inventario', description: 'Catálogo, corridas y existencias por sucursal.',
-    actions: [!context.demo && pendingButton, Button({ label: 'Actualizar', icon: 'refresh', id: 'inventory-refresh', onClick: () => {
+    actions: [(!context.demo || repository.galleryEditable) && pendingButton, Button({ label: 'Actualizar', icon: 'refresh', id: 'inventory-refresh', onClick: () => {
       repository.refreshExcelOrder(); repository.invalidate(); resetPage(); load();
     } })] }),
     connection, h('section', { class: 'inventory-list panel' }, controls, applied, status, results, pagination));
@@ -598,7 +610,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
         repository.invalidate(true);
       }
       initialized = panel.isConnected;
-      if (initialized) load();
+      if (initialized) { load(); void refreshPending(); }
       detailView?.refresh();
       if (quickDialog?.open) quickDialog.querySelector('.product-detail')?.refresh();
     },

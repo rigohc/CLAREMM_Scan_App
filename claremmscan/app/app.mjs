@@ -141,7 +141,7 @@ catalogChannel?.addEventListener('message', event => {
     event.data.actor && event.data.actor !== context.user?.id) return;
   const precise = inventoryRepository?.invalidateCatalogChange(event.data);
   inventoryView?.refresh({ invalidate: !precise });
-  invalidateDashboard();
+  if (event.data.kind !== 'gallery') invalidateDashboard();
 });
 
 function inventoryScreen(view) {
@@ -165,14 +165,16 @@ function repositoryFor(view) {
     const traceSource = scanCloud && client && view.context.canOperate && !view.context.offline && !view.demo
       ? scanCloudSource(client, view.context) : null;
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
-      outbox: !view.demo && view.context.user ? catalogOutbox(view.context) : null,
-      writer: !view.demo && !view.context.offline && !view.context.scoped &&
+      outbox: view.context.user ? catalogOutbox(view.context) : null,
+      writer: view.demo ? sample.mediaWriter : !view.context.offline && !view.context.scoped &&
         (catalogWrites || scanWrites && !view.context.managed) && ['admin','editor'].includes(view.context.role)
         ? rpcCatalogWriter(client, { photoOnly: !catalogWrites, priceAllowed: true }) : null,
       onChange: (_receipt, change) => {
         catalogChannel?.postMessage({ organization: view.context.organization.id, actor: view.context.user.id, ...change });
-        invalidateDashboard();
+        if (change.kind === 'gallery') inventoryView?.refresh({ invalidate: false });
+        else invalidateDashboard();
       } });
+    void inventoryRepository.resumeGalleryChanges()?.catch(() => {});
   }
   return inventoryRepository;
 }
@@ -550,6 +552,7 @@ document.querySelector('.skip-link').addEventListener('click', event => {
 window.addEventListener('online', () => {
   if (activeSession && client) void useSession(activeSession, { verify: true, suspend: true });
   state.set({ online: true });
+  void inventoryRepository?.resumeGalleryChanges()?.catch(() => {});
   if (!client && !state.get().demo) void initialize();
 });
 window.addEventListener('offline', () => {

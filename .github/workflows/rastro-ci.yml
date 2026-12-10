@@ -101,6 +101,11 @@ jobs:
           RASTRO_RC_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-rc-e2e.mjs
           node claremmscan/tests/rastro-rc-adoption.mjs
           node claremmscan/tests/rastro-rc-worker-recovery.mjs
+      - name: Catalog media and private Storage
+        timeout-minutes: 8
+        run: |
+          node claremmscan/tests/rastro-product-media-http.mjs
+          RASTRO_MEDIA_BROWSER=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci/medios
       - name: Chromium two-company journey
         timeout-minutes: 5
         run: RASTRO_SAAS_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-v2.js entregables/rastro-ci
