@@ -18,7 +18,7 @@ const database = new URL(env.DB_URL);
 assert.ok([api, database].every(url => ['127.0.0.1','localhost','[::1]'].includes(url.hostname)));
 process.env.SUPABASE_URL = api.href;
 process.env.SUPABASE_ANON_KEY = env.ANON_KEY;
-process.env.SUPABASE_SERVICE_ROLE_KEY = env.SERVICE_ROLE_KEY;
+process.env.RASTRO_MEDIA_SUPABASE_KEY = process.env.RASTRO_TEST_MODERN_MEDIA_KEY === '1' ? env.SECRET_KEY : env.SERVICE_ROLE_KEY;
 const id = randomUUID;
 const org = id(), other = id(), branch = id(), otherBranch = id(), shoe = id(), clothing = id(), sizeRun = id(), sibling = id(), variant = id();
 const client = key => createClient(api.href, key, { auth: { persistSession: false, autoRefreshToken: false } });

@@ -95,7 +95,7 @@ module.exports = async function handler(req, res) {
   }
   const url = process.env.SUPABASE_URL?.replace(/\/$/, '');
   const publishable = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
-  const service = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const service = process.env.RASTRO_MEDIA_SUPABASE_KEY;
   if (!url || !publishable || !service) return res.status(503).json({ code: 'save', message: 'La verificación de medios no está configurada.' });
   const token = req.headers.authorization;
   if (!/^Bearer [^ ]+$/.test(token || '')) return res.status(401).json({ code: 'session' });
@@ -107,7 +107,8 @@ module.exports = async function handler(req, res) {
         !Array.isArray(command.photos) || command.photos.length > 24 || command.confirmed !== true ||
         JSON.stringify(body).length > 50000) throw issue('validation', 'Comando de fotografía inválido.', 422);
     const userHeaders = { apikey: publishable, Authorization: token };
-    const serviceHeaders = { apikey: service, Authorization: 'Bearer ' + service };
+    const serviceHeaders = service.startsWith('sb_secret_')
+      ? { apikey: service } : { apikey: service, Authorization: 'Bearer ' + service };
     const signal = AbortSignal.timeout(50_000);
     const rpc = async (name, args, headers = userHeaders) => {
       const response = await fetch(url + '/rest/v1/rpc/' + name, { method: 'POST', signal,
