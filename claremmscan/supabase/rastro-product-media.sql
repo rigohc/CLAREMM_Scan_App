@@ -301,6 +301,8 @@ exception when invalid_text_representation or numeric_value_out_of_range or not_
 end
 $$;
 
+revoke all on function rastro_private.media_write(uuid),rastro_private.media_filename(text,text),
+  rastro_private.verify_media_variants(public.products,uuid,jsonb) from public,anon,authenticated;
 revoke all on function public.rastro_product_media_gallery(uuid,uuid),public.rastro_product_media_cards(uuid,uuid[]),
   public.rastro_product_media_receipt(uuid,uuid) from public,anon;
 revoke all on function public.rastro_apply_media_command(uuid,uuid,jsonb) from public,anon,authenticated;

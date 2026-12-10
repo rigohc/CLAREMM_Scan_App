@@ -64,8 +64,8 @@ try {
       where not t.tgisinternal and n.nspname in ('public','rastro_private')) triggers,
     (select count(*)::int from pg_policy p join pg_class c on c.oid=p.polrelid join pg_namespace n on n.oid=c.relnamespace
       where n.nspname in ('public','rastro_private','storage')) policies`)).rows[0];
-  const buckets=(await pg.query("select id,public,file_size_limit from storage.buckets where id in ('product-images','rastro-scan-evidence') order by id")).rows;
-  assert.equal(buckets.length,2);
+  const buckets=(await pg.query("select id,public,file_size_limit from storage.buckets where id in ('product-images','product-media','rastro-scan-evidence') order by id")).rows;
+  assert.equal(buckets.length,3);
   assert.ok(buckets.every(bucket=>!bucket.public && +bucket.file_size_limit>0));
   console.log(JSON.stringify({tables:tables.length,definers:defs.length,...surface,buckets:buckets.map(bucket=>bucket.id),history:'verified'}));
 } finally { await pg.query('rollback').finally(()=>pg.end()); }

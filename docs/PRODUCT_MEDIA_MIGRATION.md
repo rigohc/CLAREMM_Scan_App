@@ -4,7 +4,7 @@
 |---|---|
 | Versión | `20261209000001` |
 | Archivo | [rastro-product-media.sql](../claremmscan/supabase/rastro-product-media.sql) |
-| SHA-256 | `9ab13ca6bfcdd57ca49143508f5de55b611f8100bd4ab0fc00a2fb3e8ee3d168` |
+| SHA-256 | `662c8173b5f32bffcd195e14d4912ccb2ee5af3367d0d6eaa3334efadcbf2b04` |
 | Dependencias | Esquema relacional, catálogo y eventos de Rastro, identidad de ropa y Storage privado de SAZ |
 | Nuevos objetos | Bucket privado `product-media`, tres tablas privadas, índice parcial de Base y posición, RPC de lectura, recibo y comando |
 | Políticas | Lectura y alta de derivados y maestros por empresa, restricciones de escritura y retiro para la nueva ruta de SAZ |
