@@ -133,6 +133,12 @@ export function operationsService(client, context, { storage = globalThis.localS
           unit: variant.products.product_type === 'calzado' ? 'par' : 'pieza',
         }));
       },
+      async physicalReport(branch, cursor, signal, limit) {
+        const { data, error } = await client.rpc('rastro_physical_report',
+          { p_org: org, p_branch: scope(branch, false), p_after: cursor ?? null, p_limit: limit }).abortSignal(signal);
+        if (error) throw Object.assign(Error(error.message), { code: error.code, remote: true });
+        return data;
+      },
       async dailyPhotos(date, signal) {
         const filter = dayFilter(date);
         const events = await readPages(() => filter(client.from('rastro_catalog_events').select('request'))

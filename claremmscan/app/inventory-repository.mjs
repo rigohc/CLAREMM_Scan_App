@@ -1,3 +1,4 @@
+import { inactiveLocation, locationFields, locationKey } from './physical-domain.mjs';
 import { mediaNotInstalled } from './media-commands.mjs';
 import {
   DETAIL_PAGE_SIZE, EDIT_FIELDS, EXCEL_ORDER, INVENTORY_PAGE_SIZES, LOADED_SAZ, MAX_EDIT_RECORDS, MAX_RESULTS, PAGE_SIZE, PENDING_SAZ, colorKey, defaultFilters, fieldsForQuery,
@@ -171,10 +172,19 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
     if (spec.globalSize) {
       embeds.push(hasBranch ? 'global_size:product_variants(present:inventory_levels!inner())' : 'global_size:product_variants()');
     }
+    const locationFilter = !inactiveLocation(filters);
+    if (locationFilter) embeds.push('physical:rastro_product_location_rows()');
     let query = products(embeds.join(','), projection === 'count' ? { count: 'exact', head: true } : undefined);
     if (!lean) query = scope(query, branch);
     if (!lean || filters.saz !== 'all') query = query.eq('registry.organization_id', organization);
     if (ids) query = query.in('id', ids);
+    if (locationFilter) {
+      query = scope(query, branch, 'physical');
+      if (!filters.unlocated) {
+        for (const [key] of locationFields) if (filters[key]) query = query.eq('physical.' + key + '_key', locationKey(filters[key]));
+      }
+      query = filters.unlocated ? query.is('physical', null) : query.not('physical', 'is', null);
+    }
     if (withSaz && !lean) query = scope(query, branch, 'registry.reported').gt('registry.reported.quantity', 0);
     if (hasBranch) query = query.eq('matched.present.branch_id', branch).gt('matched.present.quantity', 0);
     if (size) query = sizeFilter(query, 'matched', size);
@@ -293,6 +303,21 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
   }
 
   return {
+    async physicalReady(signal) {
+      try {
+        await request(client.from('rastro_product_location_rows').select('id').limit(1), signal);
+        return true;
+      } catch (error) {
+        if (['PGRST205','42P01','PGRST204'].includes(error.code)) return false;
+        throw error;
+      }
+    },
+    physicalFacts: (id, branch, signal) => request(client.rpc('rastro_physical_facts', {
+      p_org: organization, p_product: id, p_branch: branch === 'all' ? null : branch,
+    }), signal),
+    physicalChoices: (branch, signal) => request(client.rpc('rastro_physical_choices', { p_org: organization, p_branch: branch }), signal),
+    physicalCards: (ids, branch, filters, signal) => request(client.rpc('rastro_physical_cards',
+      { p_org: organization, p_branch: branch === 'all' ? null : branch, p_ids: ids, p_filter: filters }), signal),
     clearExcelOrder() { excelOrders.clear(); excelMatches.clear(); },
     clearExcelMatches() { excelMatches.clear(); },
     async count(options, match, styles, signal) {
@@ -500,13 +525,19 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
   };
 }
 
+async function physicalRpc(client, name, args) {
+  const { data, error } = await client.rpc(name, args);
+  if (error) throw inventoryError(({ '42501': 'permission', '40001': 'conflict', '23505': 'duplicate', '22023': 'validation' })[error.code] || error.code, error.message);
+  return data;
+}
+
 function inventoryError(code, message) {
   return Object.assign(Error(message), { code });
 }
 
-export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !photoOnly } = {}) {
+export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !photoOnly, physicalOnly = false } = {}) {
   return {
-    photoOnly, priceAllowed, galleryAllowed: true,
+    photoOnly, priceAllowed: !physicalOnly && priceAllowed, galleryAllowed: !physicalOnly, physicalAllowed: true, physicalOnly,
     async authorize(context) {
       const { data, error } = await client.auth.getUser();
       if (error || data?.user?.id !== context.user.id) {
@@ -514,6 +545,9 @@ export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !ph
       }
     },
     async receipt(intent, context) {
+      if (intent.kind === 'physical') return physicalRpc(client, 'rastro_physical_receipt', {
+        p_org: context.organization.id, p_event: intent.eventId,
+      });
       if (intent.kind === 'gallery') {
         const { data, error } = await client.rpc('rastro_product_media_receipt', {
           p_org: context.organization.id, p_event: intent.eventId,
@@ -528,6 +562,10 @@ export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !ph
       return data?.receipt;
     },
     async commit(intent, context, guard = () => {}, media, branch) {
+      if (intent.kind === 'physical') {
+        guard();
+        return physicalRpc(client, 'rastro_physical_command', { p_org: context.organization.id, p_command: intent });
+      }
       if (intent.kind === 'gallery') {
         for (const photo of intent.photos.filter(row => row.variants)) {
           const files = media?.[photo.id];
@@ -675,11 +713,12 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   let resuming;
   let demoMediaOffline = false;
   const mediaOnline = () => context.demo ? !demoMediaOffline && globalThis.navigator?.onLine !== false : isOnline();
-  const photoEditable = Boolean(writer && !writer.galleryOnly && context.canOperate);
+  const photoEditable = Boolean(writer && !writer.galleryOnly && !writer.physicalOnly && context.canOperate);
+  const physicalEditable = Boolean(writer?.physicalAllowed && context.canOperate);
   const galleryEditable = Boolean(writer?.galleryAllowed && context.canOperate);
   const editable = photoEditable && !writer.photoOnly;
   const priceEditable = photoEditable && (writer.priceAllowed ?? editable);
-  const mayEdit = kind => kind === 'gallery' ? galleryEditable : kind === 'image' ? photoEditable : kind === 'price' ? priceEditable : editable;
+  const mayEdit = kind => kind === 'physical' ? physicalEditable : kind === 'gallery' ? galleryEditable : kind === 'image' ? photoEditable : kind === 'price' ? priceEditable : editable;
   const hasExcelOrder = branch => Boolean(source.listExcel && !context.scoped && !context.managed &&
     context.branches.some(entry => entry.id === branch && entry.code === 'NUEVO_LEON'));
   const revision = () => { if (closed) throw inventoryError('session', 'La sesión de inventario terminó.'); };
@@ -693,6 +732,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   }
 
   function invalidateProducts(intent) {
+    if (intent.kind === 'physical') { invalidate(); return; }
     if (!['price', 'image', 'gallery'].includes(intent.kind)) { invalidate(true); return; }
     const affected = new Set(intent.records.map(row => row.id));
     for (const [key, entry] of cache) {
@@ -781,7 +821,23 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   }
 
   return {
-    editable, photoEditable, priceEditable, galleryEditable, hasExcelOrder, organization: context.organization.id,
+    editable, photoEditable, priceEditable, galleryEditable, physicalEditable, hasExcelOrder, organization: context.organization.id,
+    physicalReady(signal) {
+      return source.physicalReady ? get(JSON.stringify(['physical-ready']), source.physicalReady, signal) : Promise.resolve(false);
+    },
+    physicalFacts(id, branch, signal) {
+      if (!safeBranch(branch)) return deniedBranch();
+      return get(JSON.stringify(['physical-facts', id, branch]), abort => source.physicalFacts(id, branch, abort), signal);
+    },
+    physicalChoices(branch, signal) {
+      if (!safeBranch(branch) || branch === 'all') return Promise.resolve([]);
+      return get(JSON.stringify(['physical-choices', branch]), abort => source.physicalChoices(branch, abort), signal);
+    },
+    physicalCards(ids, branch, filters, signal) {
+      if (!safeBranch(branch) || !source.physicalCards || !ids.length) return Promise.resolve([]);
+      const selected = Object.fromEntries(locationFields.filter(([key]) => filters[key]).map(([key]) => [key, locationKey(filters[key])]));
+      return get(JSON.stringify(['physical-cards', ids, branch, selected]), abort => source.physicalCards(ids, branch, selected, abort), signal);
+    },
     gallery(id, signal) {
       if (!source.gallery) return Promise.resolve(null);
       return get(JSON.stringify(['gallery', id]), abort => source.gallery(id, abort), signal);
@@ -794,19 +850,19 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     },
     demoMediaOffline: () => demoMediaOffline,
     setDemoMediaOffline(value) { if (context.demo) demoMediaOffline = value; },
-    resumeGalleryChanges() {
-      if (resuming || !outbox || !mediaOnline() || !galleryEditable || closed) return resuming;
+    resumePendingCatalogChanges() {
+      if (resuming || !outbox || !mediaOnline() || !(galleryEditable || physicalEditable) || closed) return resuming;
       resuming = outbox.list().then(async rows => {
         for (const row of rows) {
           if (closed || !mediaOnline()) break;
-          if (row.intent.kind === 'gallery' && row.state !== 'review') await this.retryChange(row.intent.eventId).catch(() => {});
+          if (['gallery', 'physical'].includes(row.intent.kind) && mayEdit(row.intent.kind) && row.state !== 'review') await this.retryChange(row.intent.eventId).catch(() => {});
         }
       }).finally(() => { resuming = null; });
       return resuming;
     },
     releaseBlocked: () => writes.size > 0,
     invalidateCatalogChange({ kind, ids }) {
-      if (!['price', 'image', 'gallery'].includes(kind) || !Array.isArray(ids) || !ids.length || ids.length > MAX_EDIT_RECORDS ||
+      if (!['price', 'image', 'gallery', 'physical'].includes(kind) || !Array.isArray(ids) || !ids.length || ids.length > MAX_EDIT_RECORDS ||
         !ids.every(id => typeof id === 'string')) return false;
       invalidateProducts({ kind, records: ids.map(id => ({ id })) });
       return true;
@@ -947,9 +1003,10 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     commit(intent, confirmed, branch = 'all', media) {
       revision();
       if (!mayEdit(intent.kind) || !safeBranch(branch)) return Promise.reject(inventoryError('permission', 'La edición requiere permisos.'));
+      if (intent.kind === 'physical' && (branch === 'all' || branch !== intent.branch)) return deniedBranch();
       if (!confirmed) return Promise.reject(inventoryError('confirmation', 'Confirma el alcance antes de guardar.'));
       if (writes.has(intent.eventId)) return writes.get(intent.eventId);
-      const persist = outbox && ['image', 'price', 'fields', 'style', 'gallery'].includes(intent.kind);
+      const persist = outbox && ['image', 'price', 'fields', 'style', 'gallery', 'physical'].includes(intent.kind);
       const id = intent.eventId;
       const promise = (async () => {
         let entry;
@@ -960,7 +1017,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
         try {
           revision();
           if (entry?.state === 'review') throw inventoryError('conflict', 'Revisa la ficha antes de guardar.');
-          if (!(intent.kind === 'gallery' ? mediaOnline() : online())) throw inventoryError('offline', 'Sin conexión.');
+          if (!(['gallery', 'physical'].includes(intent.kind) ? mediaOnline() : online())) throw inventoryError('offline', 'Sin conexión.');
           let receipt;
           if (entry) {
             await writer.authorize?.(context);

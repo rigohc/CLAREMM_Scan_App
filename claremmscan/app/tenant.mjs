@@ -228,7 +228,8 @@ export function createTenantView({client,demoSource,context,onSelect,refresh}) {
         void run(loadStock);
       }},Input({id:'tenant-stock-style',label:'Estilo exacto',value:query,onInput:value=>{query=value;}}),
       h('button',{class:'button button--primary',type:'submit',disabled:busy},'Consultar')),
-      items(stock,row=>h('li',{},h('strong',{},row.style,' · ',row.color),h('small',{},row.brand,' · ',row.size,' · ',row.pairs,' pares')),
+      items(stock,row=>h('li',{},h('strong',{},row.style,' · ',row.color),h('small',{},row.brand,' · ',row.size,' · ',row.pairs,' pares'),
+        Button({label:'Ubicaciones y tallas',href:'#/inventario/'+encodeURIComponent(row.product)+'/ubicaciones',kind:'quiet'})),
       'Sin coincidencias en la sucursal.'),cursor && Button({label:'Siguiente página',onClick:()=>run(sig=>loadStock(sig,true))}));
   }
   function render() {

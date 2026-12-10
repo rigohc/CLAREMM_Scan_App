@@ -1,3 +1,4 @@
+import { matchesLocations } from './physical-domain.mjs';
 import { DETAIL_PAGE_SIZE, colorKey, integrationStatus, runStyleKey, styleKey } from './inventory-domain.mjs';
 import { dynamicSizeKey } from './size-runs.mjs';
 
@@ -118,7 +119,7 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
         if ((filters.size || branch !== 'all') && !variants.some(variant =>
           (!filters.size || dynamicSizeKey(variant.size) === dynamicSizeKey(filters.size)) &&
           matchesBranch(variant))) return false;
-        return true;
+        return matchesLocations(row, filters, branch);
       };
       const filtered = [];
       for (const row of indexed) {

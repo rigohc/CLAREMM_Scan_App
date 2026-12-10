@@ -46,7 +46,7 @@ export const ORDER_OPTIONS = [
   { id: 'precio:asc', name: 'Menor precio' },
 ];
 export const EXCEL_ORDER = { id: 'excel:asc', name: 'Orden del Excel' };
-export const defaultFilters = { query: '', marca: '', brandExact: false, color: '', linea: '', sublinea: '', size: '', saz: 'all', order: 'estilo:asc' };
+export const defaultFilters = { query: '', marca: '', brandExact: false, color: '', linea: '', sublinea: '', size: '', room: '', zone: '', shelf: '', unlocated: false, saz: 'all', order: 'estilo:asc' };
 
 export function fieldsForQuery(value) {
   const query = String(value || '').trim().slice(0, 100);
@@ -60,7 +60,8 @@ export function fieldsForQuery(value) {
 
 export function normalizeFilters(value = {}) {
   const filters = { ...defaultFilters, ...value };
-  for (const field of ['query', 'marca', 'color', 'linea', 'sublinea', 'size']) filters[field] = String(filters[field] ?? '').trim().slice(0, 100);
+  for (const field of ['query', 'marca', 'color', 'linea', 'sublinea', 'size', 'room', 'zone', 'shelf']) filters[field] = String(filters[field] ?? '').trim().slice(0, 100);
+  filters.unlocated = filters.unlocated === true;
   if (filters.color) filters.color = colorKey(filters.color);
   filters.brandExact = Boolean(filters.marca && filters.brandExact === true);
   if (!['all', 'pending', 'loaded'].includes(filters.saz)) filters.saz = 'all';

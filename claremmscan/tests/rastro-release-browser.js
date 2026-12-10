@@ -50,6 +50,9 @@ module.exports = async function testRelease({ send, evaluate, go, click, until, 
     await outbox.keep({eventId:'release-gallery',kind:'gallery',revision:2,records:[{id:'demo'}],
       photos:[{id:'gallery-test',roles:['base','export']}]},'n',
       {'gallery-test':{original:new Blob(['original'],{type:'image/jpeg'}),thumbnail:{blob:new Blob(['thumbnail'],{type:'image/webp'})}}});
+    await catalogOutbox({organization:{id:'test-company'},user:{id:'physical-owner'}}).keep(
+      {eventId:'release-physical',kind:'physical',op:'assign',branch:'n',revision:'fixture',
+        records:[{id:'demo'}],place:{room:'01',zone:'Piso',shelf:'F-07'}},'n');
     const branch = document.querySelector('#active-branch');
     branch.value='n';
     branch.dispatchEvent(new Event('change'));
@@ -128,11 +131,12 @@ module.exports = async function testRelease({ send, evaluate, go, click, until, 
     const pending = await catalogOutbox({organization:{id:'test-company'},user:{id:'release-user'}}).list();
     const media = pending.find(row => row.intent.kind === 'gallery');
     const price = pending.find(row => row.intent.kind === 'price');
-    return [...tuple, pending.length, price.intent.eventId, price.intent.value, localStorage.getItem('rastro-test-session'),
+    const [placement] = await catalogOutbox({organization:{id:'test-company'},user:{id:'physical-owner'}}).list();
+    return [...tuple, placement.intent.place.shelf, placement.intent.branch, placement.intent.revision, pending.length, price.intent.eventId, price.intent.value, localStorage.getItem('rastro-test-session'),
       media.intent.eventId, media.intent.photos[0].roles, media.intent.revision, await media.media['gallery-test'].original.text(),
       await media.media['gallery-test'].thumbnail.blob.text()];
   })()`);
-  assert.deepEqual(preserved, ['000034', 'once', 'photo', '21–26', 2, 'release-price', 399, 'session-a', 'release-gallery', ['base', 'export'], 2, 'original', 'thumbnail']);
+  assert.deepEqual(preserved, ['000034', 'once', 'photo', '21–26', 'F-07', 'n', 'fixture', 2, 'release-price', 399, 'session-a', 'release-gallery', ['base', 'export'], 2, 'original', 'thumbnail']);
   await until(() => evaluate('caches.keys().then(keys=>!keys.includes(' + JSON.stringify(obsolete) + '))'));
   assert.ok(await evaluate('caches.keys().then(keys=>keys.includes("cache-independiente")&&keys.includes("rastro-shell-26")&&keys.includes(' +
     JSON.stringify('rastro-shell-release-' + versionA) + '))'));

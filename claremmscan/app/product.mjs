@@ -1,3 +1,4 @@
+import { openPhysicalEditor, ProductLocations } from './physical-inventory.mjs';
 import { ProductGallery } from './media-gallery.mjs';
 import {
   BranchSelector, Button, ConfirmDialog, DataTable, Drawer, EmptyState, ErrorState, Input, Select, Skeleton, StatusBadge, Tabs, Toast, h, replaceContents,
@@ -276,6 +277,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
   let paintRequest;
   let readRequest;
   let page = 0;
+  let physical = false;
   const cursors = [null];
 
   const abortChild = () => paintRequest?.abort();
@@ -308,7 +310,11 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     };
     const takePhoto = () => CaptureProductPhoto({ productId: product.id, style: product.estilo, color: product.color,
       repository, branch: selectedBranch, onSaved: () => { notifyChange?.(); read(); } });
+    const editPhysical = op => () => openPhysicalEditor({ productId: product.id, branch: selectedBranch, repository, context, op,
+      onSaved: () => { notifyChange?.(); read(); } });
+    const canPhysical = physical && repository.physicalEditable;
     const panels = {
+      locations: () => ProductLocations({ id: product.id, branch: selectedBranch, repository, context, signal: paintSignal, onSaved: notifyChange }),
       stock: () => ProductSizeMatrix({ presentation, branches }),
       general: () => h('section', { class: 'product-tab-content' },
         h('div', { class: 'inventory-section-heading' }, h('h2', {}, 'Información general'),
@@ -333,7 +339,7 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     replaceContents(root,
       h('div', { class: 'product-breadcrumb' }, Button(quick ? { label: 'Abrir ficha completa', href: productHref(id), trailing: 'arrow' }
         : { label: 'Volver al inventario', href: '#/inventario', kind: 'quiet', icon: 'box' }),
-      !repository.editable && !canPrice && !canPhoto && !repository.galleryEditable && StatusBadge({ label: 'Solo consulta', tone: 'neutral', dot: false })),
+      !repository.editable && !canPrice && !canPhoto && !repository.galleryEditable && !canPhysical && StatusBadge({ label: 'Solo consulta', tone: 'neutral', dot: false })),
       ProductSummary({ presentation, repository, signal: paintSignal, quick, currency:context.organization?.currency,
         editPrice: canPrice ? edit('price') : null }),
       detail.complete === false && h('div', { class: 'inventory-pages' },
@@ -349,11 +355,14 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
         ProductRunSelector({ runs: presentation.runs, current: run, onChange: value => { selectedRun = value; paint(); } }),
         BranchSelector({ branches: context.branches, current: selectedBranch, id: 'product-branch', compact: false,
           onChange: value => { selectedBranch = value; paint(); } })),
-      (canEdit || canPrice || canPhoto) && h('div', { class: 'product-edit-actions' },
+      (canEdit || canPrice || canPhoto || canPhysical) && h('div', { class: 'product-edit-actions' },
         canPrice && Button({ label: 'Actualizar precio', onClick: edit('price') }),
         canPhoto && Button({ label: 'Tomar foto', icon: 'camera', onClick: takePhoto }),
+        canPhysical && Button({ label: 'Agregar talla', icon: 'plus', onClick: editPhysical('size') }),
+        canPhysical && Button({ label: 'Registrar entrada', onClick: editPhysical('entry') }),
         canEdit && Button({ label: 'Corregir estilo', onClick: edit('style') })),
-      h('div', { class: 'product-tabs' }, Tabs({ id: unique, label: 'Información de la ficha', values: repository.hasTrace ? [...tabs, { id: 'trace', name: 'Trazabilidad' }] : tabs, current: tab,
+      h('div', { class: 'product-tabs' }, Tabs({ id: unique, label: 'Información de la ficha', values: [...tabs, ...(physical || tab === 'locations' ? [{ id: 'locations', name: 'Ubicaciones' }] : []),
+          ...(repository.hasTrace ? [{ id: 'trace', name: 'Trazabilidad' }] : [])], current: tab,
         onChange: value => { tab = value; paint(); } })),
       h('section', { id: unique, role: 'tabpanel', 'aria-labelledby': unique + '-' + tab, tabindex: '0', class: 'product-tab-panel' }, panels[tab]()),
     );
@@ -392,6 +401,9 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
       if (!current.aborted) root.replaceChildren(ErrorState({ title: 'No se pudo abrir la ficha', description: userError(error, 'abrir la ficha'), retry: read }));
     });
   }
+  void repository.physicalReady?.(signal).then(ready => {
+    if (!signal.aborted && ready) { physical = true; paint(); }
+  }).catch(() => {});
   root.refresh = read;
   root.setBranch = value => { selectedBranch = value; paint(); };
   read();

@@ -1,3 +1,5 @@
+import { locationInputs, openPhysicalEditor } from './physical-inventory.mjs';
+import { locationFields, locationLabel } from './physical-domain.mjs';
 import { navigate as navigateRoute } from './navigation.mjs';
 import { BranchSelector, Button, ConfirmDialog, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, Toast, h, replaceContents } from './components.mjs';
 import { defaultFilters, EXCEL_ORDER, INVENTORY_PAGE_SIZES, INVENTORY_SEARCH_DELAY, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
@@ -47,6 +49,11 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   let visiblePhotos;
   let loadPhoto;
   let mediaPage;
+  let physical = false;
+  let physicalPage;
+  let showLocation = false;
+  const locationPreference = 'rastro-location-column:' + JSON.stringify([context.organization.id, context.user?.id]);
+  try { showLocation = localStorage.getItem(locationPreference) === 'yes'; } catch { /* Optional preference. */ }
   let pendingPhotos = new Set();
   let network;
   let detailId;
@@ -112,15 +119,31 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   }
   function openFilters() {
     const draft = { ...filters };
+    const locationGroup = h('div', { class: 'inventory-filter-form' });
+    let choicesVersion = 0;
+    const paintLocations = (places = []) => replaceContents(locationGroup,
+      locationInputs('inventory-filter', draft, places),
+      h('label', { class: 'inventory-filter-check' }, h('input', { type: 'checkbox', checked: draft.unlocated,
+        onchange: event => { draft.unlocated = event.target.checked; } }), 'Productos sin ubicación'));
+    const loadLocations = async requested => {
+      if (!physical) return;
+      const version = ++choicesVersion;
+      const scopes = requested === 'all' ? context.branches.map(b => b.id) : [requested];
+      const places = (await Promise.all(scopes.map(id => repository.physicalChoices(id).catch(() => [])))).flat();
+      if (version === choicesVersion) paintLocations(places);
+    };
+    if (physical) paintLocations();
+    void loadLocations(branch);
     const form = h('div', { class: 'inventory-filter-form' },
       BranchSelector({ branches: context.branches, current: branch, id: 'inventory-filter-branch', compact: false,
-        onChange: value => { draft.branch = value; } }),
+        onChange: value => { draft.branch = value; void loadLocations(value); } }),
       inventoryFilters.map(([key, label, placeholder]) => [
         Input({ id: 'inventory-filter-' + key, label, placeholder, value: draft[key], onInput: value => { draft[key] = value; } }),
         key === 'marca' && h('label', { class: 'inventory-filter-check' },
           h('input', { class: 'inventory-check', type: 'checkbox', checked: draft.brandExact,
             onchange: event => { draft.brandExact = event.target.checked; } }), 'Coincidencia exacta de marca'),
       ]),
+      physical && locationGroup,
       Select({ id: 'inventory-filter-saz', label: 'Estado SAZ', values: sazFilters, current: draft.saz, onChange: value => { draft.saz = value; } }));
     const drawer = Drawer({ title: 'Filtros de inventario', content: form, actions: [
       Button({ label: 'Limpiar', onClick: () => {
@@ -138,8 +161,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
   }
 
   function renderControls() {
-    const activeFilters = inventoryFilters.filter(([key]) => filters[key]);
-    const count = activeFilters.length + (filters.saz !== 'all' ? 1 : 0);
+    const activeFilters = [...inventoryFilters, ...(physical ? locationFields : [])].filter(([key]) => filters[key]);
+    const count = activeFilters.length + Number(filters.unlocated) + (filters.saz !== 'all' ? 1 : 0);
     tools.replaceChildren(
       Button({ id: 'inventory-table-view', label: 'Vista de tabla', icon: 'menu', iconOnly: true, pressed: display === 'table',
         onClick: () => switchView('table') }),
@@ -154,6 +177,15 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       BranchSelector({ branches: context.branches, current: branch, id: 'inventory-branch', onChange: onBranch }),
       activeFilters.map(([key, label]) => Button({ label: label + (key === 'marca' && filters.brandExact ? ' exacta' : '') + ' · ' + filters[key], trailing: 'close', kind: 'quiet',
         title: 'Quitar filtro de ' + label, onClick: () => updateFilters({ [key]: '' }) })),
+      filters.unlocated && Button({ label: 'Sin ubicación', trailing: 'close', kind: 'quiet',
+        onClick: () => updateFilters({ unlocated: false }) }),
+      physical && Button({ id: 'inventory-location-column', label: showLocation ? 'Ocultar ubicación' : 'Mostrar ubicación',
+        kind: 'quiet', pressed: showLocation, onClick: () => {
+          showLocation = !showLocation;
+          try { localStorage.setItem(locationPreference, showLocation ? 'yes' : 'no'); } catch { /* Optional preference. */ }
+          renderControls();
+          if (lastData) renderResults(lastData);
+        } }),
       filters.saz !== 'all' && Button({ label: sazFilters.find(item => item.id === filters.saz).name,
         trailing: 'close', kind: 'quiet', onClick: () => updateFilters({ saz: 'all' }) }));
   }
@@ -216,7 +248,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     const previews = new Set();
     const clearPreviews = () => { for (const url of previews) URL.revokeObjectURL(url); previews.clear(); };
     dialog.addEventListener('close', clearPreviews, { once: true });
-    const labels = { price: 'Precio', image: 'Foto', gallery: 'Galería', fields: 'Información', style: 'Estilo' };
+    const labels = { price: 'Precio', image: 'Foto', gallery: 'Galería', physical: 'Inventario físico', fields: 'Información', style: 'Estilo' };
     async function render() {
       try { pendingRows = await repository.pendingChanges(); }
       catch (error) { if (dialog.open) replaceContents(content, ErrorState({ description: userError(error, 'consultar cambios pendientes'), retry: render })); return; }
@@ -224,7 +256,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       clearPreviews();
       const reconnect = context.demo && repository.demoMediaOffline() && Button({ label: 'Simular reconexión', onClick: async () => {
         repository.setDemoMediaOffline(false);
-        await repository.resumeGalleryChanges();
+        await repository.resumePendingCatalogChanges();
         await refreshPending();
         await render();
       } });
@@ -311,6 +343,28 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       }), load: loadPhoto, pending: pendingPhotos.has(row.id), className: 'inventory-thumbnail' });
   }
 
+  function locationAction(row) {
+    if (repository.physicalEditable) return Button({ label: 'Asignar ubicación', kind: 'quiet', onClick: () => {
+      closeCatalogAction();
+      catalogDialog = openPhysicalEditor({ productId: row.id, branch, context, repository, op: 'assign',
+        onSaved: () => { void refreshPending(); load(); } });
+    } });
+    return null;
+  }
+
+  function locationCell(row) {
+    const summary = h('span', {}, 'Consultando…');
+    const token = visiblePhotos.signal;
+    void physicalPage.then(groups => {
+      if (token.aborted) return;
+      const places = groups?.get(row.id) || [];
+      summary.textContent = groups === null ? 'Ubicación pendiente de consulta'
+        : places.length ? locationLabel(places[0]) + (places.length > 1 ? ' · Ver más' : '') : 'Sin ubicación';
+    });
+    const href = productHref(row.id) + '/ubicaciones';
+    return h('div', { class: 'physical-location-cell' }, Button({ label: 'Consultar ubicación', href, kind: 'quiet' }), summary, locationAction(row));
+  }
+
   function selectRow(row, value) {
     if (value) selected.add(row.id);
     else selected.delete(row.id);
@@ -350,7 +404,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
           stockIndicator(row, true),
           h('span', {}, priceCell(row)),
           ProductIntegrationStatus({ product: row }),
-          repository.photoEditable && photoAction(row)))));
+          repository.photoEditable && photoAction(row)),
+        physical && showLocation && locationCell(row))));
   }
   function table(rows) {
     const selectAll = h('input', { id: 'inventory-select-all', class: 'inventory-check', type: 'checkbox', 'aria-label': 'Seleccionar fichas de esta página',
@@ -373,6 +428,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       { label: 'Precio', numeric: true, format: priceCell },
       { label: 'Estado SAZ', format: row => ProductIntegrationStatus({ product: row }) },
       ...(repository.photoEditable ? [{ label: 'Fotografía', format: photoAction }] : []),
+      ...(physical && showLocation ? [{ label: 'Ubicación', format: locationCell }] : []),
     ] }));
   }
 
@@ -474,6 +530,16 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
       replaceContents(results, EmptyState({ title: data.wait || 'No se encontraron fichas',
         description: data.wait ? 'Puedes buscar también por marca, color o código de barras.' : 'Prueba otro término o cambia los filtros.', icon: 'search' }));
       return;
+    }
+    if (physical && showLocation) {
+      physicalPage = repository.physicalCards(data.rows.map(row => row.id), branch, filters, visiblePhotos.signal).then(rows => {
+        const groups = new Map();
+        for (const row of rows) {
+          if (!groups.has(row.product_id)) groups.set(row.product_id, []);
+          groups.get(row.product_id).push(row);
+        }
+        return groups;
+      }).catch(() => null);
     }
     mediaPage = repository.mediaCards(data.rows.map(row => row.id), visiblePhotos.signal).catch(() => new Map());
     replaceContents(results, display === 'cards' ? cards(data.rows) : table(data.rows));
@@ -587,6 +653,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch })
     productRequest?.abort();
     if (!initialized) {
       initialized = true;
+      void repository.physicalReady().then(ready => {
+        if (ready && !physical && initialized) {
+          physical = true;
+          renderControls();
+          if (lastData && panel.isConnected) renderResults(lastData);
+        }
+      }).catch(() => {});
       renderControls();
       void refreshPending();
       load();

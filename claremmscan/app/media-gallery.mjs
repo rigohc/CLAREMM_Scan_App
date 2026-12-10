@@ -80,7 +80,7 @@ function editGallery({ product, repository, gallery, branch, context, onSaved })
     simulate.textContent = offlineDemo ? 'Simular reconexión' : 'Simular sin conexión';
     notice.textContent = offlineDemo ? 'Demo sin conexión. El próximo guardado quedará en Cambios pendientes.'
       : 'Demo conectada.';
-    if (!offlineDemo) await repository.resumeGalleryChanges();
+    if (!offlineDemo) await repository.resumePendingCatalogChanges();
   } });
   const dialog = Drawer({ title: 'Administrar fotografías', content: h('div', { class: 'media-editor' },
     h('p', { class: 'product-help' }, [gallery.identity.style, gallery.identity.color, gallery.identity.brand,

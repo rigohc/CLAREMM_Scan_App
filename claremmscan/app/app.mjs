@@ -1,3 +1,4 @@
+import { ProductLocations } from './physical-inventory.mjs';
 import { h, AppShell, BranchSelector, EmptyState, PageHeader, Button, Drawer, Dialog, ConfirmDialog,
   Select, SyncIndicator, MenuLinks, Toast } from './components.mjs';
 import { connect, createStore, loadContext, loadDashboard, pendingCaptures, rememberedBranch, rememberBranch, ALL_BRANCHES } from './data.mjs';
@@ -57,8 +58,8 @@ function currentRoute() {
   const revision = fragment.match(/^#\/revision\/(?:(movimiento)\/)?([a-z0-9-]{1,80})$/i);
   if (revision) return { ...routes.find(route => route.key === 'revision'),
     ...(revision[1] ? { movementId: revision[2] } : { captureId: revision[2] }) };
-  const match = fragment.match(/^#\/inventario\/([A-Za-z0-9-]{1,80})(\/fotos)?$/);
-  if (match) return { ...routes.find(route => route.key === 'inventario'), productId: match[1], productTab: match[2] ? 'photos' : 'stock' };
+  const match = fragment.match(/^#\/inventario\/([A-Za-z0-9-]{1,80})(\/(?:fotos|ubicaciones))?$/);
+  if (match) return { ...routes.find(route => route.key === 'inventario'), productId: match[1], productTab: ({ '/fotos': 'photos', '/ubicaciones': 'locations' })[match[2]] || 'stock' };
   return routes.find(route => '#/' + route.key === fragment) || routes[0];
 }
 normalizeRoute();
@@ -164,17 +165,18 @@ function repositoryFor(view) {
     const source = view.demo ? sample.source : supabaseInventorySource(client, view.context, { normalizedKeys });
     const traceSource = scanCloud && client && view.context.canOperate && !view.context.offline && !view.demo
       ? scanCloudSource(client, view.context) : null;
+    const catalogPermission = !view.context.scoped && (catalogWrites || scanWrites && !view.context.managed)
+      && ['admin','editor'].includes(view.context.role);
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
       outbox: view.context.user ? catalogOutbox(view.context) : null,
-      writer: view.demo ? sample.mediaWriter : !view.context.offline && !view.context.scoped &&
-        (catalogWrites || scanWrites && !view.context.managed) && ['admin','editor'].includes(view.context.role)
-        ? rpcCatalogWriter(client, { photoOnly: !catalogWrites, priceAllowed: true }) : null,
+      writer: view.demo ? sample.mediaWriter : !view.context.offline && view.context.canOperate
+        ? rpcCatalogWriter(client, { photoOnly: !catalogWrites, priceAllowed: true, physicalOnly: !catalogPermission }) : null,
       onChange: (_receipt, change) => {
         catalogChannel?.postMessage({ organization: view.context.organization.id, actor: view.context.user.id, ...change });
-        if (change.kind === 'gallery') inventoryView?.refresh({ invalidate: false });
-        else invalidateDashboard();
+        if (['gallery','physical'].includes(change.kind)) inventoryView?.refresh({ invalidate: false });
+        if (change.kind !== 'gallery') invalidateDashboard();
       } });
-    void inventoryRepository.resumeGalleryChanges()?.catch(() => {});
+    void inventoryRepository.resumePendingCatalogChanges()?.catch(() => {});
   }
   return inventoryRepository;
 }
@@ -453,6 +455,11 @@ function screen(view) {
     PageHeader({title:view.route.label}),EmptyState({title:view.context.user?'Capacidad pendiente de habilitar':'Inicia sesión en Rastro',
       actions:view.context.user?[]:[Button({ label:'Iniciar sesión',href:loginHref() })]}));
   if (view.context.tenantPilot && view.context.user && !view.context.organization && client) return tenantScreen(view,'configuracion');
+  if (view.context.scoped && view.route.key==='inventario' && view.route.productId && view.route.productTab==='locations') {
+    return h('div', { class: 'module-page' }, PageHeader({ title: 'Ficha de sucursal', actions: [Button({ label: 'Volver al inventario', href: '#/inventario' })] }),
+      ProductLocations({ id: view.route.productId, branch: view.branch, context: view.context, repository: repositoryFor(view),
+        standalone: true, signal: new AbortController().signal }));
+  }
   if (view.context.scoped && view.route.key==='inventario' && (client || view.demo && !view.route.productId)) return tenantScreen(view,'scoped');
   if (view.context.scoped && !view.context.canOperate && ['escaner','revision','etiquetas'].includes(view.route.key)) return h('div',{class:'module-page'},PageHeader({title:view.route.label}),
     EmptyState({title:'Consulta por sucursal',description:'Esta membresía usa el inventario acotado y los reportes de su sucursal.',
@@ -552,7 +559,7 @@ document.querySelector('.skip-link').addEventListener('click', event => {
 window.addEventListener('online', () => {
   if (activeSession && client) void useSession(activeSession, { verify: true, suspend: true });
   state.set({ online: true });
-  void inventoryRepository?.resumeGalleryChanges()?.catch(() => {});
+  void inventoryRepository?.resumePendingCatalogChanges()?.catch(() => {});
   if (!client && !state.get().demo) void initialize();
 });
 window.addEventListener('offline', () => {

@@ -1,9 +1,10 @@
+import { demoPhysical } from './physical-demo.mjs';
 import { demoMedia } from './media-demo.mjs';
 import { aggregateStock, captureSeries, ALL_BRANCHES } from './data.mjs';
 import { demoProducts, demoRuns, memoryInventorySource } from './inventory-demo.mjs';
 import { classify, createCapture, labelQueue, timestamp } from './scan-domain.mjs';
 import { flattenLabels, templates } from './labels-domain.mjs';
-import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
+import { colorKey, runStyleKey, sizeKey, styleKey } from './inventory-domain.mjs';
 import { dynamicSizeKey, isDynamicType, productCategory } from './size-runs.mjs';
 
 const branches = [
@@ -58,8 +59,20 @@ export function createDemo(role = 'admin') {
   const mayWrite = branch => {
     if(!context.canOperate || !allowedBranch(branch)) throw Error('La simulación requiere permisos en la sucursal activa.');
   };
+  const shoeRuns = new Map([...demoRuns].map(([key, runs]) => [key, [...runs]]));
+  const physicalRuns = [apparelRun, ...[...demoRuns.values()].flat().map(run => ({ ...run, product_type: 'calzado',
+    nombre: run.talla_inicial + '–' + run.talla_final }))];
+  const physical = demoPhysical({ context, getCatalog: () => catalog, getRuns: () => physicalRuns,
+    addRun: (run, product) => {
+      if (!physicalRuns.some(row => row.id === run.id)) physicalRuns.push(run);
+      if (run.product_type === 'calzado') {
+        const key = runStyleKey(product.estilo);
+        const runs = shoeRuns.get(key) || [];
+        if (!runs.some(row => row.id === run.id)) shoeRuns.set(key, [...runs, run]);
+      }
+    }, increment });
   const gallery = demoMedia(context, id => catalog.find(row => row.id === id));
-  const lookup={...memoryInventorySource({catalog:()=>catalog,runs:demoRuns,movements:history}),...gallery.source};
+  const lookup={...memoryInventorySource({catalog:()=>catalog,runs:shoeRuns,movements:history}),...gallery.source,...physical.source};
   const at=timestamp();
   const location={room:'01',zone:'Calzado',shelf:'A1'};
   const storeTransaction=(names,action,write=false)=>{
@@ -97,7 +110,8 @@ export function createDemo(role = 'admin') {
       const sizes=new Map();
       for(const variant of item.variants) {
         const size=normalizeSize(item,variant.size);
-        const level=variant.levels.find(row=>row.branch_id===branch);
+        let level=variant.levels.find(row=>row.branch_id===branch);
+    if (!level) { level={branch_id:branch,quantity:0}; variant.levels.push(level); }
         if(!level?.quantity) continue;
         const previous=sizes.get(size);
         sizes.set(size,{product:item.id,variant:variant.id,style:item.estilo,color:item.color,brand:item.marca,
@@ -120,7 +134,8 @@ export function createDemo(role = 'admin') {
     const item=productFor(product);
     const variant=item?.variants.find(row=>normalizeSize(item,row.size)===size);
     if(!variant) throw Error('La talla de muestra no está disponible para esta corrida.');
-    const level=variant.levels.find(row=>row.branch_id===branch);
+    let level=variant.levels.find(row=>row.branch_id===branch);
+    if (!level) { level={branch_id:branch,quantity:0}; variant.levels.push(level); }
     const previous=stock(branch).find(row=>row.product===product&&row.size===size)?.pairs||0;
     level.quantity+=units;
     catalog=[...catalog];
@@ -133,6 +148,7 @@ export function createDemo(role = 'admin') {
     const row=increment(intent.product,intent.branch,intent.size,intent.quantity,'scanner',{capture:intent.capture,session:intent.session});
     const receipt={movement_id:row.id,event:intent.event,size:intent.size,quantity:intent.quantity,new_quantity:row.next,received_at:row.at};
     row.receipt=receipt;
+    physical.captureLocation(intent);
     scanReceipt.set(intent.event,receipt);
     return receipt;
   }
@@ -358,5 +374,11 @@ export function createDemo(role = 'admin') {
         kind:'initial',order:'physical',template:templates[0],units:routes.map(row=>row.id)});
     }
   }
-  return {context,source:lookup,mediaWriter:gallery.writer,store,seed,seedScanner,writeScan,operations,labels,demoEvidence,demoTenant,recognition,dynamicCatalog,dashboard};
+  operations.physicalReport = async (branch, cursor, _signal, limit) => physical.report(branch, cursor, limit);
+  const mediaWriter = context.canOperate ? {
+    galleryOnly: true, galleryAllowed: Boolean(gallery.writer), physicalAllowed: true,
+    receipt: intent => (intent.kind === 'physical' ? physical.writer : gallery.writer).receipt(intent),
+    commit: (intent, ...args) => (intent.kind === 'physical' ? physical.writer : gallery.writer).commit(intent, ...args),
+  } : null;
+  return {context,source:lookup,mediaWriter,store,seed,seedScanner,writeScan,operations,labels,demoEvidence,demoTenant,recognition,dynamicCatalog,dashboard};
 }

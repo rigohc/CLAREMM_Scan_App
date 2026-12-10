@@ -5,6 +5,7 @@ const focusInterval = 20_000;
 const releaseId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const metadata = name => document.querySelector('meta[name="rastro-' + name + '"]')?.content || '';
 const guardKey = 'rastro-reload-release';
+const offlineStatus = 'Sin conexión. La versión instalada está disponible.';
 
 export function createReleaseUpdates({ safeToReload }) {
   const release = metadata('release');
@@ -33,6 +34,10 @@ export function createReleaseUpdates({ safeToReload }) {
   let started = false;
 
   function status(message, showNotice = false) {
+    if (navigator.onLine === false) {
+      message = offlineStatus;
+      showNotice = false;
+    }
     if (state.textContent !== message) state.textContent = message;
     const announcement = showNotice ? message : '';
     if (notice.textContent !== announcement) notice.textContent = announcement;
@@ -117,7 +122,7 @@ export function createReleaseUpdates({ safeToReload }) {
         }
         return;
       }
-      if (!navigator.onLine) status('Sin conexión. La versión instalada está disponible.');
+      if (!navigator.onLine) status(offlineStatus);
       else if (registration.installing || published && published !== release) status('Descargando la nueva versión…');
       else if (!checking) status('Rastro está actualizado.');
     } catch {
@@ -133,7 +138,7 @@ export function createReleaseUpdates({ safeToReload }) {
 
   async function check(manual = false, reconnect = false) {
     if (checking || reloadIssued) return;
-    if (!navigator.onLine) { status('Sin conexión. La versión instalada está disponible.'); return; }
+    if (!navigator.onLine) { status(offlineStatus); return; }
     if (!manual && !reconnect && (document.visibilityState !== 'visible' || Date.now() - checked < focusInterval)) {
       void advance();
       return;
@@ -207,7 +212,7 @@ export function createReleaseUpdates({ safeToReload }) {
       if (event.data?.type === 'RASTRO_RUNNING_RELEASE') event.ports[0]?.postMessage({ release });
     });
     window.addEventListener('online', () => void check(false, true));
-    window.addEventListener('offline', () => status('Sin conexión. La versión instalada está disponible.'));
+    window.addEventListener('offline', () => status(offlineStatus));
     window.addEventListener('focus', focus);
     window.addEventListener('pageshow', focus);
     document.addEventListener('visibilitychange', focus);

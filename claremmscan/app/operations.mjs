@@ -443,6 +443,18 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
     });
   }
 
+  function downloadLocations() {
+    void run(async signal => {
+      const target = activeBranch();
+      const rows = await collectPages((cursor, limit) => service.physicalReport(target.id, cursor, signal, limit), row => row.id, signal);
+      const values = [['Sucursal','Estilo','Color','Corrida','Talla','Cuarto','Zona','Estante','Posición'],
+        ...rows.map(row => [target.name,row.style,row.color,row.run,row.size,row.room,row.zone,row.shelf,row.position])];
+      const csv = await files.run('csv', { rows: values });
+      signal.throwIfAborted();
+      downloadReport(csv, 'rastro-ubicaciones-' + target.code + '.csv');
+    });
+  }
+
   function reports() {
     const registered = report === 'registry';
     const pending = report === 'pending';
@@ -457,6 +469,8 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
         h('div', { class: 'operations-actions' },
           report === 'stock' && service.stockRecords && Button({ label: 'Descargar Excel estructurado', kind: 'primary',
             disabled: busy || !activeBranch() || !view.online, onClick: () => downloadStock('structured') }),
+          report === 'stock' && service.physicalReport && Button({ label: 'Exportar ubicaciones', icon: 'download',
+            disabled: busy || !activeBranch() || !view.online, onClick: downloadLocations }),
           report === 'stock' && service.dailyStock && Button({ label: 'Exportar capturas de hoy', icon: 'download',
             disabled: busy || !activeBranch() || !view.online, onClick: () => downloadToday() }),
           report === 'stock' && service.dailyPhotos && Button({ label: 'Exportar fotos de producto de hoy', icon: 'download',
