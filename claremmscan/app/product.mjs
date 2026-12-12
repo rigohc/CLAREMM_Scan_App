@@ -1,3 +1,6 @@
+import { changeCatalogStatus } from './catalog-admin.mjs';
+import { navigate } from './navigation.mjs';
+import { openCatalogEditor } from './catalog-management.mjs';
 import { openPhysicalEditor, ProductLocations } from './physical-inventory.mjs';
 import { ProductGallery } from './media-gallery.mjs';
 import {
@@ -125,11 +128,11 @@ function changePreview(intent,currency) {
     })) }))));
 }
 
-export function ProductEditor({ kind, presentation, repository, detail, onSaved, currency, branch }) {
+export function ProductEditor({ kind, presentation, repository, detail, onSaved, currency, branch, initialPrice }) {
   const product = presentation.product;
   const changingPrice = kind === 'price';
   const blank = Object.fromEntries(Object.keys(EDIT_FIELDS).map(key => [key, product[key] || '']));
-  let value = kind === 'fields' ? blank : kind === 'price' ? String(presentation.price ?? '') : kind === 'style' ? product.estilo : null;
+  let value = kind === 'fields' ? blank : kind === 'price' ? String(initialPrice ?? presentation.price ?? '') : kind === 'style' ? product.estilo : null;
   let reason = changingPrice ? 'Actualización de precio desde Inventario' : '';
   let pending;
   let saving = false;
@@ -272,6 +275,11 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
   let detail;
   let selectedColor = '';
   let selectedRun = '';
+  let management = false;
+  if (repository.managementEditable) void repository.managementReady(signal).then(ready => {
+    management = ready;
+    if (ready && detail && !signal?.aborted) paint();
+  }).catch(() => {});
   let selectedBranch = branch;
   let tab = initialTab;
   let paintRequest;
@@ -296,11 +304,11 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
     const canEdit = repository.editable && isOnline() && !dynamic;
     const canPrice = repository.priceEditable && !dynamic && sources.length > 0;
     const canPhoto = repository.photoEditable;
-    const edit = kind => async () => {
+    const edit = (kind, initialPrice) => async () => {
       try {
         const editableDetail = kind === 'fields' ? detail : await repository.editScope(detail, paintSignal, kind);
         if (paintSignal.aborted) return;
-        ProductEditor({ kind, presentation, repository, detail: editableDetail, currency:context.organization?.currency, branch: selectedBranch, onSaved: () => {
+        ProductEditor({ kind, presentation, repository, detail: editableDetail, initialPrice, currency:context.organization?.currency, branch: selectedBranch, onSaved: () => {
           notifyChange?.();
           read();
         } });
@@ -308,6 +316,8 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
         if (!paintSignal.aborted) Toast({ tone: 'error', message: userError(error, 'abrir el editor') });
       }
     };
+    const duplicate = () => openCatalogEditor({ repository, context, branch: selectedBranch, sourceId: product.id,
+      onSaved: (next,options) => navigate(productHref(next)+(options.photos?'/fotos':'')) });
     const takePhoto = () => CaptureProductPhoto({ productId: product.id, style: product.estilo, color: product.color,
       repository, branch: selectedBranch, onSaved: () => { notifyChange?.(); read(); } });
     const editPhysical = op => () => openPhysicalEditor({ productId: product.id, branch: selectedBranch, repository, context, op,
@@ -355,8 +365,13 @@ export function ProductDetail({ id, repository, context, branch, quick = false, 
         ProductRunSelector({ runs: presentation.runs, current: run, onChange: value => { selectedRun = value; paint(); } }),
         BranchSelector({ branches: context.branches, current: selectedBranch, id: 'product-branch', compact: false,
           onChange: value => { selectedBranch = value; paint(); } })),
-      (canEdit || canPrice || canPhoto || canPhysical) && h('div', { class: 'product-edit-actions' },
+      (management || canEdit || canPrice || canPhoto || canPhysical) && h('div', { class: 'product-edit-actions' },
         canPrice && Button({ label: 'Actualizar precio', onClick: edit('price') }),
+        canPrice && repository.suggestedPrice(product.id) && Button({ label: 'Revisar precio leído', onClick: edit('price', repository.suggestedPrice(product.id)) }),
+        management && Button({ label: 'Duplicar presentación', onClick: duplicate }),
+        management && Button({ label: 'Desactivar presentación', kind:'quiet', onClick: () => changeCatalogStatus({
+          row:product,action:'deactivate',context,repository,branch:selectedBranch,onSaved:() => navigate('#/inventario'),
+        }) }),
         canPhoto && Button({ label: 'Tomar foto', icon: 'camera', onClick: takePhoto }),
         canPhysical && Button({ label: 'Agregar talla', icon: 'plus', onClick: editPhysical('size') }),
         canPhysical && Button({ label: 'Registrar entrada', onClick: editPhysical('entry') }),

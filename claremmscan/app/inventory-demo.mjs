@@ -101,6 +101,7 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
       const keys = new Set(spec.keys.map(styleKey));
       const match = (row, term, start) => termsById.get(row.id).some(field => start ? field.startsWith(term) : field.includes(term));
       const accepts = row => {
+        if (row.activo === false) return false;
         if (cursor && (compare(row[column], cursor.value) || compare(row.id, cursor.id)) * direction <= 0) return false;
         const variants = row.variants;
         const matchesBranch = variant => branch === 'all' || variant.levels.some(level => level.branch_id === branch && level.quantity > 0);
@@ -138,16 +139,16 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
     async captureLookup(style, _keys, signal) {
       index();
       signal?.throwIfAborted();
-      const products = byStyle.get(style) || [];
+      const products = (byStyle.get(style) || []).filter(row => row.activo !== false);
       return { products: products.slice(0, 40), complete: products.length <= 40, runs: runs.get(runStyleKey(style)) || [] };
     },
     async detail(id, signal, cursor) {
       index();
       signal?.throwIfAborted();
       const row = byId.get(id);
-      if (!row) return null;
+      if (!row || row.activo === false) return null;
       const style = styleKey(row.estilo);
-      const rows = byStyle.get(style).slice().sort((a, b) => compare(a.color, b.color) || compare(a.id, b.id))
+      const rows = byStyle.get(style).filter(item => item.activo !== false).sort((a, b) => compare(a.color, b.color) || compare(a.id, b.id))
         .filter(product => !cursor || (compare(product.color, cursor.value) || compare(product.id, cursor.id)) > 0);
       const last = rows[DETAIL_PAGE_SIZE - 1];
       const next = rows.length > DETAIL_PAGE_SIZE ? { value: last.color, id: last.id } : null;

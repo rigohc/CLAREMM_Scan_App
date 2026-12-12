@@ -51,7 +51,7 @@ export function createDemo(role = 'admin') {
   });
   const history = [], moves = [], batches = new Map(), batchLines = new Map(), jobs = new Map(), reports = new Map();
   const labelBatches = new Map(), labelTemplates = new Map(), tracked = new Map();
-  const stores = Object.fromEntries(['sessions','photos','captures','evidence','usage'].map(name=>[name,new Map()]));
+  const stores = Object.fromEntries(['sessions','photos','captures','evidence','usage','runs'].map(name=>[name,new Map()]));
   const changes=new EventTarget();
   let pendingWrite=Promise.resolve();
   const allowedBranch = branch => context.branches.some(item=>item.id===branch);
@@ -73,6 +73,104 @@ export function createDemo(role = 'admin') {
     }, increment });
   const gallery = demoMedia(context, id => catalog.find(row => row.id === id));
   const lookup={...memoryInventorySource({catalog:()=>catalog,runs:shoeRuns,movements:history}),...gallery.source,...physical.source};
+  const managementReceipts = new Map();
+  const masterReferences = new Map();
+  const nativeInactive = new Set();
+  lookup.catalogNative = async (kind,branch,prefix,after) => {
+    const original = kind === 'runs' ? physicalRuns.map(run => ({ id:run.id,label:[run.linea,run.nombre].join(' · ') })) :
+      (await lookup.physicalChoices(branch)).map(place => {
+        const label=[place.room,place.zone,place.shelf].filter(Boolean).join(' · ');
+        const row={ id:'demo-location-' + label,label };
+        return row;
+      });
+    return original.filter(row => row.id>after && row.label.toUpperCase().includes(prefix.toUpperCase()))
+      .map(row => ({ ...row,active:!nativeInactive.has(row.id),revision:nativeInactive.has(row.id)?'off':'on' }))
+      .sort((a,b) => a.id.localeCompare(b.id)).slice(0,31);
+  };
+  const catalogError = (code, message) => Object.assign(Error(message), { code });
+  lookup.managementReady = lookup.bulkCatalogReady = async () => true;
+  lookup.catalogRows = async ({ ids, styles }) => catalog.filter(row => row.activo !== false &&
+    (ids ? ids.includes(row.id) : styles.includes(styleKey(row.estilo)))).slice(0, 120);
+  lookup.catalogInactive = async (query, after) => catalog.filter(row => row.activo === false &&
+    (!query || styleKey(row.estilo) === styleKey(query)) && (!after || row.id > after)).sort((a,b) => a.id.localeCompare(b.id)).slice(0,31);
+  lookup.catalogReferences = async (field, prefix, after, all) => [...masterReferences.values()]
+    .filter(row => row.field === field && row.key.startsWith(prefix.toUpperCase()) && row.key > after && (all || row.active))
+    .sort((a,b) => a.key.localeCompare(b.key)).slice(0,31);
+  lookup.catalogRuns = async () => physicalRuns.filter(run => !nativeInactive.has(run.id));
+  lookup.barcodeMatch = async code => catalog.filter(row => row.activo !== false && row.codigo_barras === code).slice(0, 40);
+  lookup.catalogSeed = async id => {
+    const row = catalog.find(item => item.id === id && item.activo !== false);
+    if (!row) return null;
+    const parsed = globalThis.ClaremmCorridas.parseCorridaText(row.corrida, row.linea);
+    const run = row.size_run_id || physicalRuns.find(item => item.linea === row.linea &&
+      item.talla_inicial === parsed.inicial && item.talla_final === parsed.final)?.id;
+    return { ...row, run };
+  };
+  function manage(intent, branch) {
+    mayWrite(branch);
+    if (context.scoped || !['admin','editor'].includes(context.role)) throw catalogError('permission', 'Se requiere edición de catálogo.');
+    const saved = managementReceipts.get(intent.eventId);
+    if (saved) {
+      if (JSON.stringify(saved.intent) !== JSON.stringify(intent)) throw catalogError('duplicate', 'El evento ya existe.');
+      return saved.receipt;
+    }
+    const { values, action, productId } = intent;
+    let receiptRun;
+    if (intent.kind === 'reference' && intent.nativeRevision) {
+      const current = nativeInactive.has(productId) ? 'off' : 'on';
+      if (current !== intent.nativeRevision) throw catalogError('conflict','La referencia cambió.');
+      if (intent.active) nativeInactive.delete(productId);
+      else nativeInactive.add(productId);
+    } else if (intent.kind === 'reference') {
+      const key = intent.label.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().replace(/\s+/g, ' ').toUpperCase();
+      const index = JSON.stringify([intent.field, key]);
+      const previous = masterReferences.get(index);
+      if ((previous?.revision || 0) !== intent.referenceRevision) throw catalogError('conflict', 'La referencia cambió.');
+      masterReferences.set(index, { field: intent.field, key, label: previous?.label || intent.label,
+        active: intent.active, revision: (previous?.revision || 0) + 1 });
+    } else if (action === 'patch' || action === 'price') {
+      const records = new Map(intent.records.map(row => [row.id, row.revision]));
+      if (intent.records.some(item => !catalog.some(row => row.id === item.id && row.activo !== false && row.updated_at === item.revision))) {
+        throw catalogError('conflict', 'Cambió una ficha. Revisa la vista previa.');
+      }
+      catalog = catalog.map(row => records.has(row.id) ? { ...row, ...(action === 'price' ? { precio: Number(intent.price) } : intent.patch),
+        updated_at: timestamp() } : row);
+    } else if (action === 'create' || action === 'duplicate') {
+      const duplicate = catalog.some(row => styleKey(row.estilo) === styleKey(values.estilo) && colorKey(row.color) === colorKey(values.color));
+      if (duplicate || values.codigo_barras && catalog.some(row => row.codigo_barras === values.codigo_barras)) {
+        throw catalogError('duplicate', 'La identidad o el código de barras ya existe.');
+      }
+      const source = catalog.find(row => row.id === intent.sourceId && row.activo !== false);
+      if (action === 'duplicate' && source?.updated_at !== intent.sourceRevision) throw catalogError('conflict', 'El origen cambió.');
+      const dynamic = isDynamicType(values.product_type);
+      let run = physicalRuns.find(row => row.id === values.run && row.product_type === values.product_type && !nativeInactive.has(row.id));
+      if (!run && dynamic && intent.runDefinition) {
+        const { name,system,sizes } = intent.runDefinition;
+        run={ id:crypto.randomUUID(),nombre:name,linea:values.product_type.toUpperCase(),product_type:values.product_type,
+          size_values:sizes,size_system:system };
+        physicalRuns.push(run);
+      }
+      if (!run) throw catalogError('validation', 'Selecciona una corrida.');
+      receiptRun=run.id;
+      const product = { ...values, id: productId, activo: true, precio: Number(values.precio) || 0, linea: values.linea || run?.linea || '',
+        corrida: dynamic ? run?.nombre || '' : run.talla_inicial + '–' + run.talla_final,
+        size_run_id: dynamic ? run?.id : undefined, size_run: dynamic ? run : undefined, registry: [],
+        imagen: intent.reusePhoto && colorKey(source?.color) === colorKey(values.color) ? source.imagen : '',
+        updated_at: timestamp(), source_system: 'rastro_catalog_management', estado: 'PENDIENTE EN SAZ',
+        variants: intent.sizes.map(size => ({ id: crypto.randomUUID(), size, levels: [] })) };
+      catalog = [...catalog, product];
+    } else {
+      const product = catalog.find(row => row.id === productId);
+      if (!product || product.updated_at !== intent.revision) throw catalogError('conflict', 'La ficha cambió.');
+      if (action === 'deactivate' && product.variants.some(row => row.levels.some(level => level.quantity > 0))) {
+        throw catalogError('validation', 'La ficha tiene existencias positivas.');
+      }
+      catalog = catalog.map(row => row.id === productId ? { ...row, activo: action === 'reactivate', updated_at: timestamp() } : row);
+    }
+    const receipt = { event: intent.event, eventId: intent.eventId, product: productId, run:receiptRun,updated: intent.records.length };
+    managementReceipts.set(intent.eventId, { intent, receipt });
+    return receipt;
+  }
   const at=timestamp();
   const location={room:'01',zone:'Calzado',shelf:'A1'};
   const storeTransaction=(names,action,write=false)=>{
@@ -100,9 +198,11 @@ export function createDemo(role = 'admin') {
   const normalizeSize = (item, size) => isDynamicType(productCategory(item)) ? dynamicSizeKey(size) : sizeKey(size);
   const dynamicCatalog = { async lookup(reading, branch, signal) {
     signal?.throwIfAborted();
-    if (!allowedBranch(branch) || reading.productType !== 'ropa') return { products: [], runs: [], complete: true };
-    const products = catalog.filter(item => item.product_type === 'ropa' && styleKey(item.estilo) === styleKey(reading.style));
-    return { products, historical: products, runs: [apparelRun], complete: true };
+    if (!allowedBranch(branch) || !isDynamicType(reading.productType)) return { products: [], runs: [], complete: true };
+    const products = catalog.filter(item => item.activo !== false && item.product_type === reading.productType &&
+      styleKey(item.estilo) === styleKey(reading.style));
+    const runs = physicalRuns.filter(run => run.product_type === reading.productType && !nativeInactive.has(run.id));
+    return { products, historical: products, runs, complete: true };
   } };
   function stock(branch) {
     if (!allowedBranch(branch)) return [];
@@ -377,8 +477,11 @@ export function createDemo(role = 'admin') {
   operations.physicalReport = async (branch, cursor, _signal, limit) => physical.report(branch, cursor, limit);
   const mediaWriter = context.canOperate ? {
     galleryOnly: true, galleryAllowed: Boolean(gallery.writer), physicalAllowed: true,
-    receipt: intent => (intent.kind === 'physical' ? physical.writer : gallery.writer).receipt(intent),
-    commit: (intent, ...args) => (intent.kind === 'physical' ? physical.writer : gallery.writer).commit(intent, ...args),
+    managementAllowed: !context.scoped && ['admin','editor'].includes(context.role),
+    receipt: intent => ['management','reference'].includes(intent.kind) ? managementReceipts.get(intent.eventId)?.receipt
+      : (intent.kind === 'physical' ? physical.writer : gallery.writer).receipt(intent),
+    commit: (intent, ...args) => ['management','reference'].includes(intent.kind) ? manage(intent, args[3])
+      : (intent.kind === 'physical' ? physical.writer : gallery.writer).commit(intent, ...args),
   } : null;
   return {context,source:lookup,mediaWriter,store,seed,seedScanner,writeScan,operations,labels,demoEvidence,demoTenant,recognition,dynamicCatalog,dashboard};
 }

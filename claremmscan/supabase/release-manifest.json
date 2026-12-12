@@ -27,7 +27,9 @@
     ["20261204000003","rastro-review-product-photo.sql"],
     ["20261204000004","rastro-review-product-photo-indexed.sql"],
     ["20261209000001","rastro-product-media.sql"],
-    ["20261209000002","rastro-physical-inventory.sql"]
+    ["20261209000002","rastro-physical-inventory.sql"],
+    ["20261210000001","rastro-catalog-management.sql"],
+    ["20261210000002","rastro-bulk-catalog.sql"]
   ],
   "legacyFixtures": ["schema.sql","branch-upload-api.sql","sqlite-local-archive-schema.sql"],
   "optional": ["rastro-inventory-read-pilot.sql","saz-status-migration.sql","retire-legacy-inventory-access.sql"]

@@ -154,7 +154,8 @@ function inventoryScreen(view) {
           Button({ label: 'Ver demostración', onClick: () => switchDemo(true) })] })));
   }
   const repository = repositoryFor(view);
-  inventoryView ||= createInventoryView({ repository, context: view.context, isOnline: () => state.get().online, onBranch: setBranch });
+  inventoryView ||= createInventoryView({ repository, context: view.context, isOnline: () => state.get().online, onBranch: setBranch,
+    recognition: recognitionFor(view) });
   return inventoryView.mount(view);
 }
 
@@ -173,12 +174,21 @@ function repositoryFor(view) {
         ? rpcCatalogWriter(client, { photoOnly: !catalogWrites, priceAllowed: true, physicalOnly: !catalogPermission }) : null,
       onChange: (_receipt, change) => {
         catalogChannel?.postMessage({ organization: view.context.organization.id, actor: view.context.user.id, ...change });
-        if (['gallery','physical'].includes(change.kind)) inventoryView?.refresh({ invalidate: false });
+        if (['gallery','physical','management'].includes(change.kind)) inventoryView?.refresh({ invalidate: false });
         if (change.kind !== 'gallery') invalidateDashboard();
       } });
     void inventoryRepository.resumePendingCatalogChanges()?.catch(() => {});
   }
   return inventoryRepository;
+}
+
+function recognitionFor(view) {
+  const { context } = view;
+  return view.demo ? sample.recognition : recognitionService({
+    remote: context.canOperate && !context.offline && (!onlyOrganization || scanCloud || scanDrafts),
+    isOnline: () => state.get().online && !context.offline,
+    authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token,
+  });
 }
 
 function startScanner(view) {
@@ -203,8 +213,7 @@ function startScanner(view) {
       const workflow = scanWorkflow({ store, context, isOnline, cloud, draftOnly, lookup: repository.captureLookup, shoeLookup: repository.shoeRuns,
         dynamicCatalog: view.demo ? sample.dynamicCatalog : enabled || (draftOnly && !context.offline)
           ? scanPresentationCatalog(client, context.organization.id, invalidateStock) : null,
-        recognition: view.demo ? sample.recognition : recognitionService({ remote: !context.offline && (!onlyOrganization || scanCloud || scanDrafts), isOnline,
-          authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token }),
+        recognition: recognitionFor(view),
         allowConfirmation: context.canOperate && (view.demo || (context.managed ? scanCloud || context.offlineScanCloud
           : scanWrites || context.offlineScanWrites === true)),
         writer: view.demo ? sample.writeScan : cloud?.commit || (enabled ? rpcScanWriter(client) : null),

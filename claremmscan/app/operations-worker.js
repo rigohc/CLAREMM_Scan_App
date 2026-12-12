@@ -68,10 +68,22 @@ self.onmessage = async event => {
         result = { file: new Blob([output.bytes], { type: mime }), excluded: output.excluded };
         break;
       }
+      case 'catalogMatrix': {
+        const file = args.file;
+        if (!file.size || file.size > domain.MAX_FILE_SIZE) throw Error('Selecciona un archivo de hasta 24 MB.');
+        const sdk = excel();
+        const book = ClaremmWorkbookReader.readExcel(await file.arrayBuffer(), sdk);
+        const sheet = book.Sheets[book.SheetNames[0]];
+        const range = sheet?.['!ref'] && sdk.utils.decode_range(sheet['!ref']);
+        if (!range || range.e.r > 5000 || range.e.c > 100) throw Error('Usa una hoja con hasta 5000 filas y 101 columnas.');
+        result = ClaremmWorkbookReader.sheetRows(book, sdk, book.SheetNames[0], { header: 1, range: 0, raw: false, blankrows: false });
+        break;
+      }
+      case 'namedXlsx':
       case 'sazUpdate': {
         const sdk = excel();
         const book = sdk.utils.book_new();
-        sdk.utils.book_append_sheet(book, sdk.utils.aoa_to_sheet(args.rows), 'Por cargar');
+        sdk.utils.book_append_sheet(book, sdk.utils.aoa_to_sheet(args.rows), args.name || 'Por cargar');
         result = new Blob([sdk.write(book, { bookType: 'xlsx', type: 'array' })], { type: mime });
         break;
       }

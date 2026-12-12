@@ -51,8 +51,20 @@ export function catalogOutbox(context) {
   return {
     list: () => run('readonly', (store, result) => {
       const request = store.index('owner').getAll(owner);
-      request.onsuccess = () => result(request.result.sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+      request.onsuccess = () => result(request.result.filter(row => row.state !== 'draft').sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
     }),
+    drafts: () => run('readonly', (store, result) => {
+      const request=store.index('owner').getAll(owner);
+      request.onsuccess=() => result(request.result.filter(row=>row.state==='draft').map(row=>row.values));
+    }),
+    draft: id => run('readonly', (store, result) => {
+      const request = store.get(key('draft:' + id));
+      request.onsuccess = () => result(request.result?.values ?? null);
+    }),
+    saveDraft: (id, values) => modify('draft:' + id, () => ({
+      key: key('draft:' + id), owner, state: 'draft', values,
+    })),
+    removeDraft: id => protectReleaseWork(() => run('readwrite', store => store.delete(key('draft:' + id)))),
     keep: (intent, branch, media) => modify(intent.eventId, row => row || {
       key: key(intent.eventId), owner, organization, actor, branch, intent,
       createdAt: new Date().toISOString(), state: 'pending', attempts: 0,

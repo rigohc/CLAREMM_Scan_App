@@ -2,6 +2,11 @@ import { PAGE_SIZE } from './operations-domain.mjs';
 import { dynamicSizeKey } from './size-runs.mjs';
 import { awaitJob, jobService } from './tenant-service.mjs';
 
+const costsById = (rows,costs) => {
+  const keys=new Map((costs || []).map(row => [row.id,row.costo]));
+  for (const row of rows) if (keys.has(row.id)) row.costo=keys.get(row.id);
+};
+
 export function operationsService(client, context, { storage = globalThis.localStorage, onChange = () => {}, isOnline = () => true,
   readOnly = false } = {}) {
   const org = context.organization.id;
@@ -166,10 +171,21 @@ export function operationsService(client, context, { storage = globalThis.localS
         for (let offset = 0; offset < keys.length; offset += 80) {
           signal.throwIfAborted();
           const query = client.from('products')
-            .select('id,estilo,color,precio,marca,proveedor,temporada,sublinea,departamento,clasificacion,linea,corrida,acabado,suela,plantilla,tacon,forro,catalogo,status,observaciones,costo')
+            .select('id,estilo,color,precio,marca,proveedor,temporada,sublinea,departamento,clasificacion,linea,corrida,acabado,suela,plantilla,tacon,forro,catalogo,status,observaciones')
             .eq('organization_id', org).in('id', keys.slice(offset, offset + 80));
           const { data, error } = await (includeInactive ? query : query.eq('activo', true)).abortSignal(signal);
           if (error) throw Object.assign(Error(error.message), { code: error.code, remote: true });
+          if (context.role === 'admin' && data.length) {
+            const { data: costs, error: costError } = await client.rpc('rastro_catalog_costs', {
+              p_org:org,p_ids:data.map(row => row.id),
+            }).abortSignal(signal);
+            if (costError && !['PGRST202','42883'].includes(costError.code)) throw Object.assign(Error(costError.message),{ code:costError.code,remote:true });
+            if (costError) {
+              const legacy = await client.from('products').select('id,costo').eq('organization_id',org).in('id',data.map(row => row.id)).abortSignal(signal);
+              if (legacy.error) throw Object.assign(Error(legacy.error.message),{ code:legacy.error.code,remote:true });
+              costsById(data,legacy.data);
+            } else costsById(data,costs);
+          }
           pages.push(...data);
         }
         if (pages.length !== keys.length) throw Error('El catálogo cambió mientras se consultaba el reporte. Vuelve a descargarlo.');

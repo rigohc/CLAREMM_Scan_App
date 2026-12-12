@@ -8,7 +8,7 @@ import {
 import { dynamicSizeKey, isDynamicType, productCategory } from './size-runs.mjs';
 
 const DYNAMIC_RUN = 'size_run:corridas!products_size_run_scope_fkey(id,nombre,linea,product_type,size_system,size_values)';
-const BASE_COLUMNS = 'id,estilo,color,marca,linea,sublinea,corrida,precio,estado,source_system,imagen,codigo_barras,updated_at';
+const BASE_COLUMNS = 'id,estilo,color,marca,linea,sublinea,corrida,precio,estado,source_system,imagen,codigo_barras,updated_at,product_type';
 const REGISTRY = 'registry:saz_product_registry(id,estilo,color)';
 const LEVELS = 'variants:product_variants(id,size,levels:inventory_levels(branch_id,quantity))';
 const DETAILS = 'acabado,proveedor,temporada,departamento,clasificacion,plantilla,suela,tacon,forro,descripcion,fecha_alta,catalogo';
@@ -216,7 +216,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
       query.ilike('estilo', like(spec.rawTerms[0]));
     if (match !== 'brand-color') query = applyText(query, spec, normalizedKeys, Boolean(match));
     query = applySaz(query, filters.saz);
-    if (filters.saz !== 'all') query = query.neq('source_system', 'rastro_dynamic_catalog');
+    if (filters.saz !== 'all') query = query.eq('product_type','calzado');
     return { query, registry, withSaz };
   }
 
@@ -303,6 +303,63 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
   }
 
   return {
+    async managementReady(signal) {
+      try {
+        await request(products('material').limit(1), signal);
+        return true;
+      } catch (error) {
+        if (['PGRST205','42P01','PGRST204','42703'].includes(error.code)) return false;
+        throw error;
+      }
+    },
+    async bulkCatalogReady(signal) {
+      try {
+        await this.catalogReferences('marca', '', '', false, signal);
+        return true;
+      } catch (error) {
+        if (['PGRST202','42883'].includes(error.code)) return false;
+        throw error;
+      }
+    },
+    catalogNative: (kind, branch, prefix, after, signal) => request(client.rpc('rastro_catalog_native_references', {
+      p_org: organization,p_branch: branch,p_kind: kind,p_prefix: prefix,p_after: after || null,
+    }), signal),
+    catalogReferences: (field, prefix, after, all, signal) => request(client.rpc('rastro_catalog_references', {
+      p_org: organization, p_field: field, p_prefix: prefix, p_after: after, p_all: all,
+    }), signal),
+    async catalogInactive(query, after, signal) {
+      const spec = fieldsForQuery(query);
+      if (spec.wait) return [];
+      let rows = client.from('products').select('id,estilo,color,marca,corrida,updated_at').eq('organization_id', organization).eq('activo', false);
+      if (spec.mode !== 'browse') rows = normalizedKeys ? rows.eq('rastro_inventory_style', styleKey(spec.rawTerms[0]))
+        : rows.in('estilo', spec.keys);
+      if (after) rows = rows.gt('id', after);
+      return request(rows.order('id').limit(31), signal);
+    },
+    async catalogRows({ ids, styles }, signal) {
+      const columns = 'id,estilo,color,marca,acabado,material,linea,sublinea,departamento,clasificacion,proveedor,temporada,precio,descripcion,codigo_barras,corrida,product_type,size_run_id,updated_at,imagen';
+      if (ids?.length) return request(products(columns).in('id', ids).limit(ids.length), signal);
+      if (!styles?.length) return [];
+      const groups = styles.slice(0, 40);
+      const query = normalizedKeys ? products(columns).in('rastro_inventory_style', groups)
+        : products(columns).in('estilo', [...new Set(groups.flatMap(identitySpellings))]);
+      return request(query.order('id').limit(120), signal);
+    },
+    catalogRuns: signal => request(client.from('corridas')
+      .select('id,linea,nombre,product_type,talla_inicial,talla_final,incremento,size_values,size_brand')
+      .eq('organization_id', organization).eq('activa', true).order('linea').order('id').limit(200), signal),
+    async catalogSeed(id, signal) {
+      const columns = 'id,estilo,color,marca,acabado,material,linea,sublinea,departamento,clasificacion,proveedor,temporada,precio,descripcion,codigo_barras,product_type,size_run_id,updated_at,imagen,variants:product_variants(size)';
+      const row = (await request(products(columns).eq('id', id).limit(1), signal))[0];
+      if (!row) return null;
+      const facts = await this.physicalFacts(id, 'all', signal);
+      return { ...row, run: row.size_run_id || facts?.run?.id || facts?.currentRun?.id || '' };
+    },
+    async barcodeMatch(code, signal) {
+      const spec = fieldsForQuery(code);
+      if (spec.wait || spec.rawTerms?.length !== 1) return [];
+      return request(products(BASE_COLUMNS).eq('codigo_barras', spec.rawTerms[0]).order('id').limit(MAX_RESULTS), signal);
+    },
     async physicalReady(signal) {
       try {
         await request(client.from('rastro_product_location_rows').select('id').limit(1), signal);
@@ -486,7 +543,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         return record ? { id, estilo: anchor.estilo, products: [record], runs: record.size_run ? [record.size_run] : [],
           next: null, complete: true } : null;
       }
-      const group = products([BASE_COLUMNS, DETAILS, REGISTRY, LEVELS].join(',')).neq('source_system', 'rastro_dynamic_catalog');
+      const group = products([BASE_COLUMNS, DETAILS, REGISTRY, LEVELS].join(',')).eq('product_type','calzado');
       const query = scope(normalizedKeys ? group.eq('rastro_inventory_style', styleKey(anchor.estilo)) : group.in('estilo', keys), 'all')
         .eq('registry.organization_id', organization).order('color').order('id').limit(DETAIL_PAGE_SIZE + 1);
       const [rows, links] = await Promise.all([
@@ -527,7 +584,7 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
 
 async function physicalRpc(client, name, args) {
   const { data, error } = await client.rpc(name, args);
-  if (error) throw inventoryError(({ '42501': 'permission', '40001': 'conflict', '23505': 'duplicate', '22023': 'validation' })[error.code] || error.code, error.message);
+  if (error) throw inventoryError(({ '42501': 'permission', '40001': 'conflict', '23505': 'duplicate', '22023': 'validation', '22P02': 'validation' })[error.code] || error.code, error.message);
   return data;
 }
 
@@ -537,7 +594,7 @@ function inventoryError(code, message) {
 
 export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !photoOnly, physicalOnly = false } = {}) {
   return {
-    photoOnly, priceAllowed: !physicalOnly && priceAllowed, galleryAllowed: !physicalOnly, physicalAllowed: true, physicalOnly,
+    photoOnly, managementAllowed: !physicalOnly, priceAllowed: !physicalOnly && priceAllowed, galleryAllowed: !physicalOnly, physicalAllowed: true, physicalOnly,
     async authorize(context) {
       const { data, error } = await client.auth.getUser();
       if (error || data?.user?.id !== context.user.id) {
@@ -562,6 +619,21 @@ export function rpcCatalogWriter(client, { photoOnly = false, priceAllowed = !ph
       return data?.receipt;
     },
     async commit(intent, context, guard = () => {}, media, branch) {
+      if (intent.kind === 'reference') {
+        guard();
+        if (intent.nativeRevision) return physicalRpc(client, 'rastro_catalog_native_command', {
+          p_org: context.organization.id,p_branch: branch,p_command: intent,
+        });
+        return physicalRpc(client, 'rastro_catalog_reference_command', { p_org: context.organization.id,
+          p_field: intent.field, p_label: intent.label, p_active: intent.active, p_revision: intent.referenceRevision, p_event: intent.eventId });
+      }
+      if (intent.kind === 'management') {
+        guard();
+        if (['patch','price'].includes(intent.action)) return physicalRpc(client, 'rastro_catalog_batch_patch', {
+          p_org: context.organization.id, p_branch: branch, p_command: intent,
+        });
+        return physicalRpc(client, 'rastro_catalog_manage', { p_org: context.organization.id, p_branch: branch, p_command: intent });
+      }
       if (intent.kind === 'physical') {
         guard();
         return physicalRpc(client, 'rastro_physical_command', { p_org: context.organization.id, p_command: intent });
@@ -717,8 +789,11 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   const physicalEditable = Boolean(writer?.physicalAllowed && context.canOperate);
   const galleryEditable = Boolean(writer?.galleryAllowed && context.canOperate);
   const editable = photoEditable && !writer.photoOnly;
+  const priceSuggestions = new Map();
   const priceEditable = photoEditable && (writer.priceAllowed ?? editable);
-  const mayEdit = kind => kind === 'physical' ? physicalEditable : kind === 'gallery' ? galleryEditable : kind === 'image' ? photoEditable : kind === 'price' ? priceEditable : editable;
+  const catalogDraftAllowed = Boolean(outbox && !context.scoped && ['admin','editor'].includes(context.role));
+  const managementEditable = Boolean(writer?.managementAllowed && context.canOperate);
+  const mayEdit = kind => ['management', 'reference'].includes(kind) ? managementEditable : kind === 'physical' ? physicalEditable : kind === 'gallery' ? galleryEditable : kind === 'image' ? photoEditable : kind === 'price' ? priceEditable : editable;
   const hasExcelOrder = branch => Boolean(source.listExcel && !context.scoped && !context.managed &&
     context.branches.some(entry => entry.id === branch && entry.code === 'NUEVO_LEON'));
   const revision = () => { if (closed) throw inventoryError('session', 'La sesión de inventario terminó.'); };
@@ -822,6 +897,40 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
 
   return {
     editable, photoEditable, priceEditable, galleryEditable, physicalEditable, hasExcelOrder, organization: context.organization.id,
+    managementEditable, catalogDraftAllowed,
+    suggestPrice(id, price) { priceSuggestions.clear(); priceSuggestions.set(id, price); },
+    suggestedPrice: id => priceSuggestions.get(id),
+    managementReady(signal) {
+      return managementEditable && source.managementReady
+        ? get(JSON.stringify(['management-ready']), source.managementReady, signal, 60_000) : Promise.resolve(false);
+    },
+    bulkCatalogReady(signal) {
+      return managementEditable && source.bulkCatalogReady
+        ? get(JSON.stringify(['bulk-ready']), source.bulkCatalogReady, signal, 60_000) : Promise.resolve(false);
+    },
+    catalogRows(selection, signal) { return source.catalogRows(selection, signal); },
+    catalogInactive(query, after, signal) { return source.catalogInactive(query, after, signal); },
+    catalogNative(kind, branch, prefix, after, signal) {
+      return source.catalogNative(kind,branch,prefix,after,signal);
+    },
+    catalogReferences(field, prefix, after, all, signal) { return source.catalogReferences?.(field, prefix, after, all, signal) || Promise.resolve([]); },
+    catalogRuns(signal) {
+      return get(JSON.stringify(['catalog-runs']), source.catalogRuns, signal, 60_000);
+    },
+    catalogSeed(id, signal) {
+      return get(JSON.stringify(['catalog-seed', id]), abort => source.catalogSeed(id, abort), signal, 30_000);
+    },
+    barcodeMatch(code, signal) {
+      return source.barcodeMatch ? get(JSON.stringify(['barcode', code]), abort => source.barcodeMatch(code, abort), signal, 30_000) : Promise.resolve([]);
+    },
+    saveCatalogDraft(key, branch, values) {
+      revision();
+      if (!catalogDraftAllowed || !safeBranch(branch) || branch === 'all') throw inventoryError('permission', 'Selecciona una sucursal autorizada para guardar el borrador.');
+      return outbox.saveDraft(branch + ':' + key, { ...values, draftOrigin:branch, draftKey:key });
+    },
+    catalogDrafts: () => outbox?.drafts() || Promise.resolve([]),
+    catalogDraft: (key, branch) => outbox?.draft(branch + ':' + key),
+    clearCatalogDraft: (key, branch) => outbox?.removeDraft(branch + ':' + key),
     physicalReady(signal) {
       return source.physicalReady ? get(JSON.stringify(['physical-ready']), source.physicalReady, signal) : Promise.resolve(false);
     },
@@ -851,11 +960,11 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     demoMediaOffline: () => demoMediaOffline,
     setDemoMediaOffline(value) { if (context.demo) demoMediaOffline = value; },
     resumePendingCatalogChanges() {
-      if (resuming || !outbox || !mediaOnline() || !(galleryEditable || physicalEditable) || closed) return resuming;
+      if (resuming || !outbox || !mediaOnline() || !(galleryEditable || physicalEditable || managementEditable) || closed) return resuming;
       resuming = outbox.list().then(async rows => {
         for (const row of rows) {
           if (closed || !mediaOnline()) break;
-          if (['gallery', 'physical'].includes(row.intent.kind) && mayEdit(row.intent.kind) && row.state !== 'review') await this.retryChange(row.intent.eventId).catch(() => {});
+          if (['gallery', 'physical', 'management', 'reference'].includes(row.intent.kind) && mayEdit(row.intent.kind) && row.state !== 'review') await this.retryChange(row.intent.eventId).catch(() => {});
         }
       }).finally(() => { resuming = null; });
       return resuming;
@@ -1003,10 +1112,10 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     commit(intent, confirmed, branch = 'all', media) {
       revision();
       if (!mayEdit(intent.kind) || !safeBranch(branch)) return Promise.reject(inventoryError('permission', 'La edición requiere permisos.'));
-      if (intent.kind === 'physical' && (branch === 'all' || branch !== intent.branch)) return deniedBranch();
+      if ((intent.kind === 'physical' && (branch === 'all' || branch !== intent.branch)) || (intent.kind === 'management' && branch === 'all')) return deniedBranch();
       if (!confirmed) return Promise.reject(inventoryError('confirmation', 'Confirma el alcance antes de guardar.'));
       if (writes.has(intent.eventId)) return writes.get(intent.eventId);
-      const persist = outbox && ['image', 'price', 'fields', 'style', 'gallery', 'physical'].includes(intent.kind);
+      const persist = outbox && ['image', 'price', 'fields', 'style', 'gallery', 'physical', 'management', 'reference'].includes(intent.kind);
       const id = intent.eventId;
       const promise = (async () => {
         let entry;
@@ -1017,7 +1126,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
         try {
           revision();
           if (entry?.state === 'review') throw inventoryError('conflict', 'Revisa la ficha antes de guardar.');
-          if (!(['gallery', 'physical'].includes(intent.kind) ? mediaOnline() : online())) throw inventoryError('offline', 'Sin conexión.');
+          if (!(['gallery', 'physical', 'management', 'reference'].includes(intent.kind) ? mediaOnline() : online())) throw inventoryError('offline', 'Sin conexión.');
           let receipt;
           if (entry) {
             await writer.authorize?.(context);

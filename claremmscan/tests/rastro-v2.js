@@ -425,6 +425,11 @@ async function run() {
     await send('Runtime.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['https://*'] });
+    if (process.env.RASTRO_CATALOG_BROWSER === '1') {
+      await require('./rastro-catalog-browser.js')({ send, evaluate, go, click, until, viewport, screenshotsDir });
+      assert.deepEqual(exceptions, []);
+      return;
+    }
     if (process.env.RASTRO_PHYSICAL_BROWSER === '1') {
       await require('./rastro-physical-browser.js')({ send, evaluate, go, click, until, viewport, screenshotsDir });
       assert.deepEqual(exceptions, []);

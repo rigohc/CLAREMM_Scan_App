@@ -41,6 +41,7 @@ jobs:
           done
           node claremmscan/tests/rastro-dynamic-size-runs.mjs
           node claremmscan/tests/rastro-inventory.mjs
+          node claremmscan/tests/rastro-catalog-management.mjs
           node claremmscan/tests/rastro-cutover.mjs
           node claremmscan/scripts/rastro-stage-migrations.mjs
       - name: Locked runtime and dependency audit
@@ -111,6 +112,11 @@ jobs:
         run: |
           node claremmscan/tests/rastro-physical-http.mjs
           RASTRO_PHYSICAL_BROWSER=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci/inventario-fisico
+      - name: Catalog management and bulk isolation
+        timeout-minutes: 6
+        run: |
+          docker exec -i supabase_db_rastro-rc-ci psql -U postgres -X -v ON_ERROR_STOP=1 < claremmscan/tests/rastro-catalog-management.sql
+          RASTRO_CATALOG_BROWSER=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci/catalogo
       - name: Chromium two-company journey
         timeout-minutes: 5
         run: RASTRO_SAAS_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-v2.js entregables/rastro-ci

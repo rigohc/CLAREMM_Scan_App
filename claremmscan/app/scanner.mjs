@@ -1,3 +1,5 @@
+import { openCatalogEditor } from './catalog-management.mjs';
+import { exportReviewCorrections, openReviewCorrections, pendingReview as pendingWorkbookRow } from './review-corrections.mjs';
 import { navigate } from './navigation.mjs';
 import { Button, ConfirmDialog, EmptyState, Icon, Input, PageHeader, Select, StatusBadge, Toast, h, replaceContents } from './components.mjs';
 import { colorKey, sizeKey, styleKey } from './inventory-domain.mjs';
@@ -96,6 +98,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
   let runRequest;
   let runTimer;
   let runCatalog;
+  let managementReady = false;
   let runError = '';
   let validationNotice = '';
   const filter = { branch: '', session: '', date: '', location: '', incident: '', actor: '', state: '', catalog: '' };
@@ -557,7 +560,15 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       pick('incident', 'Incidencia', entries(incidents)), pick('state', 'Estado', entries(captureStates)),
       pick('actor', 'Usuario', [...new Set([context.user.id, ...model.captures.map(row => row.actor)])]
         .map(id => ({ id, name: id === context.user.id ? context.user.email || id : id }))),
-      pick('catalog', 'Revisión de catálogo', [{ id: 'escalated', name: 'Escaladas' }])));
+      pick('catalog', 'Revisión de catálogo', [{ id: 'escalated', name: 'Escaladas' }, { id: 'unknown', name: 'Sin coincidencia' }])));
+  }
+
+  function unmatchedCatalog(row) {
+    if (!pendingWorkbookRow(row)) return false;
+    if (['style','color','presentation'].includes(row.incident)) return true;
+    return row.incident==='incomplete' && Boolean(row.reading.style && row.reading.color) && !row.candidates.length &&
+      !(row.references || []).some(item => styleKey(item.estilo)===styleKey(row.reading.style) &&
+        colorKey(item.color)===colorKey(row.reading.color));
   }
 
   function matches(row, state = filter.state) {
@@ -566,7 +577,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
     return (!branch || row.branch === branch) && (!session || row.sessionId === session)
       && (!date || dayKey(row.capturedAt) === date) && (!location || locationName(row.location).toLowerCase().includes(location.toLowerCase()))
       && (!incident || row.incident === incident) && (!state || row.state === state) && (!actor || row.actor === actor)
-      && (!catalog || row.escalated);
+      && (!catalog || (catalog === 'unknown'
+        ? unmatchedCatalog(row) : row.escalated));
   }
 
   function reviewRows() {
@@ -1088,6 +1100,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
             },
           }))),
       row.error && h('p', { class: 'scan-error' }, row.error),
+      managementReady && available && unmatchedCatalog(row) &&
+        Button({ label:'Crear producto desde la lectura',icon:'plus',onClick:() => createUnknown(row) }),
       h('form', { class: 'scan-location-form', oninput: updatePrimaryLabel, onchange: updatePrimaryLabel, onsubmit: event => {
         event.preventDefault();
         if (busy || !available || runDraft) return;
@@ -1160,6 +1174,19 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       row.receipt && h('p', { class: 'scan-meta' }, context.demo ? 'Recibo de muestra ' : 'Recibo ', row.receipt.movement_id, ' · ', formatDate(row.receipt.received_at)));
   }
 
+  function createUnknown(row) {
+    const initial = { draftId:row.id, estilo:edited.style,color:edited.color,marca:edited.brand,
+      material:edited.material,acabado:edited.material,precio:edited.price,codigo_barras:edited.barcode,
+      product_type:edited.productType || 'calzado',sizes:edited.size,run:edited.run };
+    const expected = edited.expected;
+    openCatalogEditor({ repository,context,branch:row.branch,initial,onSaved: (id,{ reading }) => action(async () => {
+      const patch={ style:reading.estilo,color:reading.color,brand:reading.marca,
+        material:reading.acabado || reading.material,productType:reading.product_type,
+        price:reading.precio,barcode:reading.codigo_barras,run:reading.product_type==='calzado'?'':reading.run };
+      await workflow.review(row.id,{ reading:patch,candidate:id,expected,escalated:false });
+    },'Ficha creada. Revisa la lectura antes de confirmar las unidades.') });
+  }
+
   function review() {
     const results = reviewRows();
     const groups = reviewGroups(results);
@@ -1170,6 +1197,10 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
     return [
       PageHeader({ title: 'Centro de revisión', description: workflow.cloud ? 'Coteja las lecturas de la empresa con el catálogo y la evidencia.' : 'Coteja las lecturas de este dispositivo con el catálogo y la evidencia.',
         actions: [workflow.cloud && Button({ label: 'Sincronizar', disabled: busy || !isOnline(), onClick: syncCloud }),
+          workflow.canCapture && Button({ label: 'Exportar pendientes', icon: 'download', disabled: busy,
+            onClick: () => action(() => exportReviewCorrections(model.captures.filter(item => matches(item, '')))) }),
+          workflow.canCapture && Button({ label: 'Reimportar correcciones', icon: 'upload', disabled: busy,
+            onClick: () => openReviewCorrections({ captures: () => model.captures, workflow, onApplied: refresh }) }),
           Button({ label: 'Volver al escáner', href: '#/escaner' })] }),
       notice(), reviewFilters(),
       h('div', { class: 'scan-review-queues', role: 'group', 'aria-label': 'Colas de revisión' },
@@ -1240,6 +1271,10 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
     refreshTimer = setTimeout(() => { refreshTimer = null; void refresh(); }, 90);
   };
   workflow.changes.addEventListener('change', changed);
+  if (repository?.managementEditable) void repository.managementReady().then(ready => {
+    managementReady = ready;
+    if (ready && view && !closed) render();
+  }).catch(() => {});
   void loadScanReferences().then(() => { if (view && !closed) render(); }).catch(() => {});
   return {
     releaseBlocked() {
