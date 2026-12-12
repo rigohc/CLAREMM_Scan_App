@@ -557,18 +557,19 @@ async function run() {
     await until(() => evaluate("document.querySelectorAll('.operations-table tbody button').length===1"));
     await click('.operations-table tbody button');
     assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Existencia posterior')"));
-    await click('dialog .overlay-heading button');
+    await click('dialog[open] .overlay-heading button');
     await viewport(390);
     await click('#more-menu');
-    assert.equal(await evaluate("document.querySelectorAll('dialog nav a').length"), 11);
-    await click('dialog a[href="/demo"]');
+    assert.equal(await evaluate("document.querySelectorAll('dialog[open] nav a').length"), 11);
+    await click('dialog[open] a[href="/demo"]');
     await ready('Resumen de inventario');
     await click('#mobile-filters');
-    assert.ok(await evaluate("document.querySelector('dialog #drawer-branch')"));
-    await click('dialog .overlay-heading button');
+    assert.ok(await evaluate("document.querySelector('dialog[open] #drawer-branch')"));
+    await click('dialog[open] .overlay-heading button');
+    await until(() => evaluate("!document.querySelector('dialog[open]')"));
     await click('#demo-exit');
-    assert.ok(await evaluate("document.querySelector('dialog[open]').textContent.includes('Salir de la demostración')"));
-    await click('dialog .overlay-actions button');
+    await until(() => evaluate("document.querySelector('dialog[open]')?.textContent.includes('Salir de la demostración')"));
+    await click('dialog[open] .overlay-actions button');
 
     const inventoryQuery = value => evaluate(`{
       const input=document.querySelector('#inventory-query');input.value=${JSON.stringify(value)};
