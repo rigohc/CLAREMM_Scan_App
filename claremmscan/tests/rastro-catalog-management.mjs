@@ -7,6 +7,23 @@ import { photoArchive } from '../app/catalog-photo-export.mjs';
 import { findPhotographedProducts } from '../app/inventory-photo-search.mjs';
 import { reviewCorrectionPreview, reviewWorkbookRows } from '../app/review-corrections.mjs';
 import { styleKey } from '../app/inventory-domain.mjs';
+import { createInventoryRepository,supabaseInventorySource } from '../app/inventory-repository.mjs';
+
+const scope={organization:{id:'org'},user:{id:'editor'},canOperate:true,branches:[]};
+const referenceChecks=[];
+const supabase={
+  rpc(name,params) {
+    referenceChecks.push({name,params});
+    return {abortSignal:async()=>({data:[]})};
+  },
+};
+const bulkRepository=createInventoryRepository({context:scope,source:supabaseInventorySource(supabase,scope),
+  isOnline:()=>true,writer:{managementAllowed:true}});
+assert.equal(await bulkRepository.bulkCatalogReady(),true);
+assert.deepEqual(referenceChecks,[{name:'rastro_catalog_references',params:{
+  p_org:'org',p_field:'marca',p_prefix:'',p_after:'',p_all:false,
+}}]);
+bulkRepository.close();
 
 const report = {};
 const time = async (name,run) => {

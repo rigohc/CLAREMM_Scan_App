@@ -906,7 +906,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
     },
     bulkCatalogReady(signal) {
       return managementEditable && source.bulkCatalogReady
-        ? get(JSON.stringify(['bulk-ready']), source.bulkCatalogReady, signal, 60_000) : Promise.resolve(false);
+        ? get(JSON.stringify(['bulk-ready']), abort => source.bulkCatalogReady(abort), signal, 60_000) : Promise.resolve(false);
     },
     catalogRows(selection, signal) { return source.catalogRows(selection, signal); },
     catalogInactive(query, after, signal) { return source.catalogInactive(query, after, signal); },
