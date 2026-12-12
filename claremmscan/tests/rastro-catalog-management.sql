@@ -47,6 +47,10 @@ begin
     'values',jsonb_build_object('estilo','R-210','color','MARINO','marca','MUESTRA','product_type','ropa','run',top_run),
     'sizes',jsonb_build_array('M','2XG')));
   if not exists(select 1 from public.product_variants where product_id=top and size='2XG') then raise exception 'Talla alfanumérica perdida'; end if;
+  if public.rastro_scan_create_presentation(org,branch,jsonb_build_object(
+    'style','R-ESCANER','color','GRIS','brand','MUESTRA','material','TEXTIL','type','ropa','size','M','run',top_run)) is null then
+    raise exception 'El alta desde Escáner dejó de funcionar';
+  end if;
   if exists(select 1 from public.inventory_levels where branch_id=branch) or exists(
     select 1 from public.inventory_movements_relational where branch_id=branch) then raise exception 'Alta de catálogo generó stock'; end if;
   begin

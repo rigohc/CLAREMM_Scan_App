@@ -2,6 +2,20 @@ begin;
 
 alter table public.products add column material text not null default '';
 alter table rastro_private.locations add column catalog_active boolean not null default true;
+
+-- La columna nueva también existe en las consultas de la función histórica de ropa.
+do $scanner_contract$
+declare
+  definition text:=pg_get_functiondef('public.rastro_scan_create_presentation(uuid,uuid,jsonb)'::regprocedure);
+  before_ constant text:='public.rastro_normalize_key(p.acabado)=public.rastro_normalize_key(material)';
+  after_ constant text:='public.rastro_normalize_key(p.acabado)=public.rastro_normalize_key(input.material)';
+begin
+  if length(definition)-length(replace(definition,before_,''))<>2*length(before_) then
+    raise exception 'El contrato de alta del escáner no coincide.';
+  end if;
+  execute replace(definition,before_,after_);
+end
+$scanner_contract$;
 alter table public.rastro_catalog_events drop constraint rastro_catalog_events_event_type_check;
 alter table public.rastro_catalog_events add constraint rastro_catalog_events_event_type_check
   check (event_type in ('PriceConfirmed','ImageAttached','CatalogProductUpdated','CatalogProductUpserted',

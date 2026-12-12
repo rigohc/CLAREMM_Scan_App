@@ -16,7 +16,7 @@ La identidad sigue siendo estilo compacto y color canónico. El orden de los col
 
 | Versión | Archivo | SHA-256 |
 |---|---|---|
-| 20261210000001 | `claremmscan/supabase/rastro-catalog-management.sql` | `45531459e565b45da842eae6dc8848fbec4d4a5856f372aa205fecdbfafe4ecc` |
+| 20261210000001 | `claremmscan/supabase/rastro-catalog-management.sql` | `cf3c0d7cf4b517947bd588dc9e7316e2270facaa9a8d9fc1e87fa183bfe3fe6f` |
 | 20261210000002 | `claremmscan/supabase/rastro-bulk-catalog.sql` | `0512f8d9165328e2b1a8b5c4cd44ae43ba63c9142fe151d1cc35ffb650eaf8c5` |
 
 Primero verifica los contratos de las migraciones instaladas 20261209000001 y 20261209000002. Aplica los archivos pendientes de esta fase en orden y solamente con autorización expresa. El primer SQL instala altas, duplicación, estado lógico y costo protegido. El segundo añade edición múltiple, precios por alcance y administración de referencias.
