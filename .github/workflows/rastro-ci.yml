@@ -3,8 +3,8 @@ on:
   pull_request:
     paths: ['claremmscan/**', 'docs/**', '.github/workflows/rastro-*']
   push:
-    branches: ['main', 'feat/rastro-v2-shell']
-    paths: ['claremmscan/**', '.github/workflows/rastro-*']
+    branches: ['main', 'rastro-*', '*/rastro-*', 'rastro/**']
+    paths: ['claremmscan/**', 'docs/**', '.github/workflows/rastro-*']
   workflow_dispatch:
     inputs:
       capacity:
