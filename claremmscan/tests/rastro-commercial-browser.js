@@ -74,7 +74,7 @@ module.exports = async ({ send, evaluate, go, click, until, viewport, screenshot
   await press('Tab', 'Tab', 9);
   assert.ok(await evaluate("document.activeElement.matches('.skip')"));
   await press('Enter', 'Enter', 13);
-  assert.ok(await evaluate("document.activeElement.matches('main')"));
+  await until(() => evaluate("document.activeElement.matches('main')"));
   await evaluate("document.querySelector('.guides summary').focus()");
   assert.ok(await evaluate("document.activeElement.matches('.guides summary')"));
   await press(' ', 'Space', 32);

@@ -1,9 +1,8 @@
 import { locationKey, physicalSize, sizeFits } from './physical-domain.mjs';
 import { productCategory } from './size-runs.mjs';
 
-export function demoPhysical({ context, getCatalog, getRuns, addRun, increment }) {
-  const receipts = new Map();
-  const captured = new Map();
+export function demoPhysical({ context, getCatalog, getRuns, addRun, increment, state }) {
+  const { receipts, captured } = state;
   const lookup = id => getCatalog().find(p => p.id === id);
   const branchAllowed = id => context.branches.some(b => b.id === id);
   const locations = row => row.physicalLocations ||= [];

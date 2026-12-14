@@ -139,8 +139,8 @@ module.exports = async ({ send,evaluate,go,click,until,viewport,screenshotsDir }
   await pause('!navigator.onLine');
   await pressed('Crear con saldo cero','dialog[open]');
   await pause("!document.querySelector('dialog[open]')");
-  const pending = () => evaluate(`import('/app/catalog-outbox.mjs').then(({catalogOutbox})=>
-    catalogOutbox({organization:{id:'demo'},user:{id:'demo'}}).list()).then(rows=>rows.filter(row=>row.intent.values?.estilo==='QA-OFFLINE'))`);
+  const pending = () => evaluate(`import('/app/demo-session.mjs').then(({createDemoSession})=>
+    createDemoSession('admin').outbox.list()).then(rows=>rows.filter(row=>row.intent.values?.estilo==='QA-OFFLINE'))`);
   assert.equal((await pending()).length,1);
   await send('Network.emulateNetworkConditions',{ offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1 });
   await evaluate("dispatchEvent(new Event('online'))");

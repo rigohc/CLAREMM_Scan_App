@@ -1209,7 +1209,7 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
           return receipt;
         } catch (error) {
           if (!entry) throw error;
-          if (['conflict', 'permission', 'validation', 'duplicate'].includes(error.code)) {
+          if (['conflict', 'permission', 'validation', 'duplicate', 'demo_session'].includes(error.code)) {
             await outbox.mark(id, 'review');
             throw error;
           }

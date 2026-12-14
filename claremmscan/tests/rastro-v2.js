@@ -893,6 +893,9 @@ async function run() {
     await click('#demo-reset');
     await until(() => evaluate("[...document.querySelectorAll('dialog[open]')].at(-1)?.textContent.includes('Restablecer demostración')"));
     await click('dialog[open]:last-of-type .overlay-actions button:last-child');
+    await ready('Resumen de inventario');
+    await evaluate("location.hash='#/revision'");
+    await ready('Centro de revisión');
     await until(() => evaluate("document.body.textContent.includes('COS901') && !document.body.textContent.includes('RS310')"));
     assert.ok(await evaluate("performance.getEntriesByType('resource').every(entry => !/supabase[.]co|[/]rest[/]v1[/]|[/]api[/]supabase-config/.test(entry.name))"));
 
@@ -949,7 +952,7 @@ async function run() {
     await click('.scan-history form button[type=submit]');
     await waitForReview();
     async function waitForReview() {
-      await ready('Centro de revisión');
+      await ready('Revisión de esta sesión');
       await until(() => evaluate("document.querySelector('#scan-review-style')?.value === '000034'"));
     }
     await evaluate("location.hash='#/escaner'");
@@ -978,7 +981,7 @@ async function run() {
         await fs.writeFile(path.join(screenshotsDir, `rastro-review-${width}.png`), Buffer.from(shot.data, 'base64'));
       }
     }
-    const scanScenarios = await evaluate("import('../tests/rastro-scanner-browser.mjs').then(m=>m.scannerScenarios())");
+    const scanScenarios = await evaluate("import('/tests/rastro-scanner-browser.mjs').then(m=>m.scannerScenarios())");
     console.log(JSON.stringify({ scanScenarios }));
     await viewport(1440);
     await evaluate("document.querySelector('#scan-take-product-photo').scrollIntoView({block:'center'})");
@@ -1011,7 +1014,7 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('#scan-review-style').value==='000034'"));
     console.log(JSON.stringify({ reviewProductPhoto: 'cámara, vista previa, cancelación, reemplazo confirmado y regreso a la misma lectura' }));
     const scanBenchmark = process.env.RASTRO_SCAN_BENCHMARK === '1'
-      ? await evaluate("import('../tests/rastro-scanner-browser.mjs').then(m=>m.scannerBenchmark())") : null;
+      ? await evaluate("import('/tests/rastro-scanner-browser.mjs').then(m=>m.scannerBenchmark())") : null;
     if (scanBenchmark) console.log(JSON.stringify({ scanBenchmark }));
 
     await viewport(1440);
@@ -1148,7 +1151,7 @@ async function run() {
       }
     }`);
     await click('.scan-camera form button[type=submit]');
-    await ready('Centro de revisión');
+    await ready('Revisión de esta sesión');
     await until(() => evaluate("document.querySelector('#scan-review-style')?.value === '000034'"));
     await click('.scan-detail form button[type=submit]');
     await until(() => evaluate("document.querySelector('#scan-queue-ready')?.textContent.includes('(1)') && !document.querySelector('.scan-review-list .scan-row-button')"));
@@ -1204,7 +1207,7 @@ async function run() {
       }
     }`);
     await click('.scan-camera form button[type=submit]');
-    await ready('Centro de revisión');
+    await ready('Revisión de esta sesión');
     await until(() => evaluate("document.querySelector('#scan-review-style')?.value === 'LIBETY'"));
     await click('.scan-detail form button[type=submit]');
     await until(() => evaluate("document.querySelector('#scan-review-run:not(:disabled) optgroup[label=\"Corridas registradas\"] option[value=run-eu]') && document.querySelector('#scan-review-primary:not(:disabled)')"));
@@ -1240,7 +1243,7 @@ async function run() {
       }
     }`);
     await click('.scan-camera form button[type=submit]');
-    await ready('Centro de revisión');
+    await ready('Revisión de esta sesión');
     await until(() => evaluate("document.querySelector('#scan-review-run option[value=run-chatre]')"));
     await evaluate("{const run=document.getElementById('scan-review-run');run.value='run-chatre';run.dispatchEvent(new Event('change'))}");
     await evaluate("{const brand=document.getElementById('scan-review-brand');brand.value='FASE 2';brand.dispatchEvent(new Event('input'))}");
@@ -1301,8 +1304,8 @@ async function run() {
     await until(() => evaluate("document.querySelector('.scan-history .scan-row-button')?.textContent.includes('Foto 2')"));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Procesar fotos').click()");
     await until(() => evaluate("document.querySelector('.scan-history').textContent.includes('Por revisar')"));
-    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Revisar lecturas').click()");
-    await ready('Centro de revisión');
+    await click('#scan-review-session');
+    await ready('Revisión de captura');
     await click('.scan-review-list .scan-row-button');
     assert.deepEqual(await evaluate("['style','color','size','material','barcode','price'].map(k=>document.getElementById('scan-review-'+k).value)"),
       ['LIBETY','GRIS','40.0','TEXTIL','0000569764009','1999.00']);
@@ -1427,7 +1430,7 @@ async function run() {
         }
       }`);
       await click('.scan-camera form button[type=submit]');
-      await ready('Centro de revisión');
+      await ready('Revisión de esta sesión');
       await until(() => evaluate(`document.querySelector('#scan-review-size')?.value === ${JSON.stringify(size)}`));
       if (size !== '19.0') await evaluate("location.hash='#/escaner'");
     }

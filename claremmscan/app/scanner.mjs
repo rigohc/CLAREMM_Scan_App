@@ -47,7 +47,7 @@ const reviewQueues = { review: 'Por revisar', ready: 'Por confirmar', history: '
 const queueFor = row => row.cloudConflict ? 'review' : row.state === 'ready' ? 'ready' :
   ['pending', 'confirmed', 'rejected'].includes(row.state) ? 'history' : 'review';
 
-export function createScannerView({ workflow, context, isOnline, demoEvidence, repository }) {
+export function createScannerView({ workflow, context, isOnline, demoEvidence, sessionScope, repository }) {
   const element = h('div', { class: 'module-page scan-workspace' });
   const video = h('video', { autoplay: true, playsinline: true, muted: true, 'aria-label': 'Vista en vivo de las etiquetas' });
   video.muted = true;
@@ -67,6 +67,8 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
   let selectedPhoto;
   let selectedSession;
   let selectedCapture;
+  let reviewSessionScope;
+  let focusPhoto;
   let productPhoto;
   let edited;
   let message = '';
@@ -79,7 +81,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
   let reviewLimit = 30;
   const expandedReadingGroups = new Set();
   let reviewQueue = 'review';
-  const reviewQueueKey = 'rastro-review-queue:' + context.organization.id + ':' + context.user.id;
+  const reviewQueueKey = 'rastro-review-queue:' + (sessionScope || context.organization.id + ':' + context.user.id);
   try {
     const savedQueue = sessionStorage.getItem(reviewQueueKey);
     if (Object.hasOwn(reviewQueues, savedQueue)) reviewQueue = savedQueue;
@@ -126,6 +128,9 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
       const next = await workflow.overview();
       if (closed || version !== loadVersion) return;
       model = next;
+      const focused = focusPhoto && next.captures.find(row => row.sessionId === reviewSessionScope &&
+        row.photoId === focusPhoto && queueFor(row) === reviewQueue);
+      if (focused) { focusPhoto = ''; choose(focused, false); }
       const selected = selectedCapture && model.captures.find(row => row.id === selectedCapture);
       const advance = !busy && view?.route.key === 'revision' && !traceKey && selectedCapture &&
         (!selected || queueFor(selected) !== reviewQueue);
@@ -336,12 +341,16 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
     const queued = photos.filter(photo => !photo.discardedFromSession && ['queued', 'processing'].includes(photo.state)).length;
     const failures = photos.some(photo => !photo.discardedFromSession && photo.state === 'error');
     const canProcess = workflow.canCapture && ownsSession && !processing && !busy;
+    const focus = model.captures.some(row => row.sessionId === session.id && row.photoId === selectedPhoto &&
+      queueFor(row) === 'review') ? selectedPhoto : '';
     return h('div', { class: 'scan-actions scan-next-actions', 'aria-label': 'Procesamiento y revisión', role: 'group' },
       (queued > 0 || processing) && Button({ id: 'scan-process-photos', label: processing ? 'Procesando…' : 'Procesar fotos',
         kind: 'primary', busy: processing, disabled: !canProcess, onClick: () => process(session.id) }),
       failures && Button({ label: 'Reintentar lectura', disabled: !canProcess, onClick: () => process(session.id, true) }),
-      Button({ id: 'scan-review-session', label: 'Revisar lecturas', trailing: 'arrow', onClick: () => {
-        filter.session = session.id; filter.state = ''; setReviewQueue('review'); choose(null, false); navigate('#/revision');
+      Button({ id: 'scan-review-session', label: focus ? 'Revisar captura actual' : 'Revisar esta sesión', trailing: 'arrow', onClick: () => {
+        setReviewQueue('review');
+        choose(null, false);
+        navigate('#/revision/sesion/' + session.id + (focus ? '/foto/' + focus : ''));
       } }));
   }
 
@@ -358,7 +367,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
         manualReading = {};
         manualPhoto = '';
         showManual = false;
-        navigate('#/revision');
+        navigate('#/revision/sesion/' + session.id);
       }, 'Lectura guardada para revisión.');
     } }, h('div', { class: 'scan-fields' },
       Select({ id: 'scan-manual-type', label: 'Tipo de producto', current: manualReading.productType || '',
@@ -576,7 +585,7 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
         } }, 'Filtros' + (activeFilters ? ` (${activeFilters})` : ''))),
       h('div', { class: 'scan-filter-fields', id: 'scan-filter-fields' },
       pick('branch', 'Sucursal', context.branches),
-      pick('session', 'Sesión', model.sessions.map(item => ({ id: item.id, name: formatDate(item.startedAt) + ' · ' + branchName(item.branch) }))),
+      !reviewSessionScope && pick('session', 'Sesión', model.sessions.map(item => ({ id: item.id, name: formatDate(item.startedAt) + ' · ' + branchName(item.branch) }))),
       Input({ id: 'scan-filter-date', label: 'Fecha', type: 'date', value: filter.date, onInput: value => { filter.date = value; render(); } }),
       Input({ id: 'scan-filter-location', label: 'Ubicación', value: filter.location, placeholder: 'Cuarto, zona o estante',
         onInput: value => { filter.location = value; render(); } }),
@@ -1222,14 +1231,19 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
     const counts = { review: 0, ready: 0, history: 0 };
     for (const item of model.captures) if (matches(item, '')) counts[queueFor(item)]++;
     if (row) watchAudit(row);
+    const session = reviewSessionScope && model.sessions.find(item => item.id === reviewSessionScope);
     return [
-      PageHeader({ title: 'Centro de revisión', description: workflow.cloud ? 'Coteja las lecturas de la empresa con el catálogo y la evidencia.' : 'Coteja las lecturas de este dispositivo con el catálogo y la evidencia.',
+      PageHeader({ title: view.route.reviewPhotoId ? 'Revisión de captura' : reviewSessionScope ? 'Revisión de esta sesión' : 'Centro de revisión',
+        description: reviewSessionScope ? (session ? [branchName(session.branch), locationName(session.location), formatDate(session.startedAt)].filter(Boolean).join(' · ')
+          : 'Mostrando las lecturas de la sesión seleccionada.') : workflow.cloud ? 'Coteja las lecturas de la empresa con el catálogo y la evidencia.'
+          : 'Coteja las lecturas de este dispositivo con el catálogo y la evidencia.',
         actions: [workflow.cloud && Button({ label: 'Sincronizar', disabled: busy || !isOnline(), onClick: syncCloud }),
           workflow.canCapture && Button({ label: 'Exportar pendientes', icon: 'download', disabled: busy,
             onClick: () => action(() => exportReviewCorrections(model.captures.filter(item => matches(item, '')))) }),
           workflow.canCapture && Button({ label: 'Reimportar correcciones', icon: 'upload', disabled: busy,
             onClick: () => openReviewCorrections({ captures: () => model.captures, workflow, onApplied: refresh }) }),
-        Button({ label: 'Continuar capturando', href: '#/escaner', icon: 'scan', kind: 'primary' })] }),
+          reviewSessionScope && Button({ label: 'Centro de revisión', href: '#/revision' }),
+          Button({ label: 'Continuar capturando', href: session ? '#/escaner/sesion/' + session.id : '#/escaner', icon: 'scan' })] }),
       notice(), reviewFilters(),
       h('div', { class: 'scan-review-queues', role: 'group', 'aria-label': 'Colas de revisión' },
         Object.entries(reviewQueues).map(([key, label]) => Button({ id: 'scan-queue-' + key,
@@ -1315,6 +1329,19 @@ export function createScannerView({ workflow, context, isOnline, demoEvidence, r
     },
     mount(next) {
       const enteringReview = next.route.key === 'revision' && view?.route.key !== 'revision';
+      if (next.route.key === 'revision' && next.route.reviewSessionId !== reviewSessionScope) {
+        reviewSessionScope = next.route.reviewSessionId;
+        for (const key of Object.keys(filter)) filter[key] = '';
+        filter.session = reviewSessionScope || '';
+        reviewLimit = 30;
+        if (!reviewSessionScope || model.captures.some(item => item.id === selectedCapture && !matches(item))) choose(null, false);
+      }
+      if (next.route.key === 'revision' && (enteringReview || next.route.reviewPhotoId !== view?.route.reviewPhotoId)) {
+        focusPhoto = next.route.reviewPhotoId;
+        const row = focusPhoto && model.captures.find(item => item.sessionId === reviewSessionScope &&
+          item.photoId === focusPhoto && queueFor(item) === reviewQueue);
+        if (row) { focusPhoto = ''; choose(row, false); }
+      }
       if (next.route.sessionId && next.route.sessionId !== view?.route.sessionId) {
         selectedSession = next.route.sessionId;
         selectedPhoto = null;

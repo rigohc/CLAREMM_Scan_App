@@ -204,7 +204,7 @@ module.exports=async ({send,evaluate,go,click,until,viewport,screenshotsDir,traf
   ],()=>until(()=>evaluate("[...document.querySelectorAll('.scan-history .scan-list-row')].some(row=>row.innerText.includes('etiqueta-demo.jpg')&&row.innerText.includes('Por revisar'))")));
   await capture('Escáner',390,'operator','Reconocimiento simulado','La foto sintética y la lectura de ejemplo quedan en la sesión local.');
   await measure('operator','Validar y confirmar la lectura de muestra',[
-    ()=>tap('Revisar lecturas'),async()=>{await title('Centro de revisión');await until(()=>seen('.scan-review-list .scan-row-button'));await click('.scan-review-list .scan-row-button');},
+    ()=>click('#scan-review-session'),async()=>{await title('Revisión de captura');await until(()=>seen('#scan-review-style'));},
     ()=>evaluate("{const input=document.querySelector('.scan-check input');if(input){input.checked=true;input.dispatchEvent(new Event('change'));}}"),
     ()=>tap('Validar lectura'),
     async()=>{await until(()=>evaluate("document.querySelector('#scan-queue-ready')?.textContent.includes('(1)')"));await click('#scan-queue-ready');},
@@ -232,6 +232,120 @@ module.exports=async ({send,evaluate,go,click,until,viewport,screenshotsDir,traf
   await measure('platform','Inspeccionar el estado de una empresa',[
     ()=>route('inicio','Administración de plataforma'),()=>route('plataforma','Administración de plataforma'),
   ],()=>until(()=>evaluate("document.querySelector('main').textContent.includes('Empresas administradas')")));
+
+  // Start from the public landing, then share one synthetic session across the complete commercial journey.
+  const guard = await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    if (location.pathname.startsWith('/demo')) {
+      if (!sessionStorage.getItem('rastro-private-fixture-seeded')) {
+        localStorage.setItem('sb-fixture-private-auth-token', 'privado-fixture');
+        sessionStorage.setItem('rastro-private-fixture-seeded', '1');
+      }
+      globalThis.supabase = { createClient() { throw Error('La demo intentó abrir un cliente real'); } };
+      const open = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (name, ...args) {
+        if (/^rastro-(scan-v1|catalog-outbox)/.test(name)) throw Error('La demo intentó abrir un almacén operativo');
+        return open.call(this, name, ...args);
+      };
+    }` });
+  const reload = async heading => {
+    const started = await evaluate('performance.timeOrigin');
+    await send('Page.reload');
+    await until(()=>evaluate(`performance.timeOrigin!==${started}`));
+    await title(heading);
+  };
+  await go('/');
+  await until(()=>seen('.hero .button[href^="/demo"]'));
+  await click('.hero .button[href^="/demo"]');
+  await title('Resumen de inventario');
+  const beforeReset = await evaluate('performance.timeOrigin');
+  await click('#demo-guide');
+  await click('#demo-reset');
+  await tap('Restablecer');
+  await until(()=>evaluate(`performance.timeOrigin!==${beforeReset}`));
+  await title('Resumen de inventario');
+  const beforeCapture = await dashboardPairs();
+  const beforeCounts = await evaluate("[...document.querySelectorAll('.chart-lines span')].map(node=>Number(node.textContent))");
+  assert.ok(beforeCounts[0] <= 4, 'Escala legible en actividad de muestra');
+  await measure('admin','Recorrido comercial con recarga y una sola entrada',[
+    ()=>click('.dashboard .page-actions a[href^="/demo/escaner"]'),
+    async()=>{await title('Escáner');await tap('Usar foto de muestra');},
+    ()=>tap('Procesar fotos'),
+    async()=>{await tap('Revisar captura actual');await title('Revisión de captura');},
+    ()=>reload('Revisión de captura'),
+    async()=>{
+      await until(()=>seen('#scan-review-style'));
+      await evaluate(`{const input=document.querySelector('.scan-check input');if(input){input.checked=true;input.dispatchEvent(new Event('change'));}}`);
+      await tap('Validar lectura');
+      await until(()=>evaluate("document.querySelector('#scan-queue-ready')?.textContent.includes('(1)')"));
+      await click('#scan-queue-ready');
+    },
+    ()=>tap('Confirmar pares'),()=>tap('Confirmar pares'),
+  ],async()=>{
+    await until(()=>evaluate("document.querySelector('.scan-feedback')?.textContent.includes('Existencia confirmada.')"));
+    await click('#scan-queue-history');
+    await until(()=>evaluate("document.querySelector('.scan-detail')?.textContent.includes('Recibo de muestra')"));
+  });
+  await reload('Revisión de captura');
+  await until(()=>evaluate("document.querySelector('.scan-detail')?.textContent.includes('Recibo de muestra')"));
+  assert.equal(await dashboardPairs(),beforeCapture+1);
+  await capture('Inicio',390,'admin','Después de recargar','Existencia y gráfica coinciden con el movimiento confirmado.');
+  await click('.dashboard .page-actions a[href^="/demo/inventario"]');
+  await title('Inventario');
+  await set('#inventory-query','COS901');
+  await until(()=>seen('.inventory-card #inventory-select-cos901-negro'));
+  await evaluate("document.querySelector('#inventory-select-cos901-negro').closest('.inventory-card').querySelector('.inventory-open-product').click()");
+  await title('COS901');
+  await until(()=>evaluate("document.querySelector('.branch-stock-total strong')?.textContent==='5'"));
+  await tap('Actualizar precio');
+  await set('#edit-value','659');
+  await tap('Guardar precio');
+  await tap('Aplicar precio');
+  await until(()=>evaluate("document.querySelector('.product-price strong')?.textContent.includes('659')"));
+  await tap('Agregar talla');
+  await until(()=>seen('#physical-size'));
+  await set('#physical-size','13.5');
+  await tap('Agregar talla');
+  await until(()=>evaluate("document.querySelector('#toast-root').textContent.includes('existencia cero')"));
+  await click('#product-content-locations');
+  await tap('Asignar ubicación');
+  await until(()=>seen('#physical-shelf'));
+  await set('#physical-room','04');
+  await set('#physical-zone','Resguardo');
+  await set('#physical-shelf','QA-1051');
+  await set('#physical-position','Nivel 1');
+  await tap('Asignar ubicación');
+  await until(()=>evaluate("document.querySelector('.physical-locations')?.textContent.includes('QA-1051')"));
+  await route('inventario/cos901-negro/ubicaciones','COS901');
+  await reload('COS901');
+  await until(()=>evaluate(`document.querySelector('.physical-locations')?.textContent.includes('QA-1051') &&
+    document.querySelector('.product-price strong')?.textContent.includes('659')`));
+  await tap('Agregar talla');
+  await until(()=>seen('#physical-size'));
+  await set('#physical-size','13.5');
+  await tap('Agregar talla');
+  await until(()=>evaluate("document.querySelector('.physical-editor[open]')?.textContent.includes('ya existe')"));
+  await click('.physical-editor[open] .overlay-heading button');
+  await click('#demo-guide');
+  await click('.demo-guide a[href^="/demo/reportes"]');
+  await title('Reportes');
+  await until(()=>seen('.operations-table tbody tr'));
+  await reload('Reportes');
+  await until(()=>seen('.operations-table tbody tr'));
+  await evaluate(`(() => {
+    const original = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download !== 'rastro-existencias.csv') return original.call(this);
+      HTMLAnchorElement.prototype.click = original;
+      fetch(this.href).then(response => response.text()).then(value => { window.commercialCsv = value; });
+    };
+  })()`);
+  await tap('Descargar CSV');
+  await until(()=>evaluate("window.commercialCsv?.split(/\\r?\\n/).some(line=>line.includes('COS901')&&line.includes('659'))"));
+  await route('movimientos','Movimientos');
+  await until(()=>evaluate("[...document.querySelectorAll('.operations-table tbody tr')].some(row=>row.textContent.includes('COS901'))"));
+  assert.equal(await dashboardPairs(),beforeCapture+1);
+  assert.equal(await evaluate("localStorage.getItem('sb-fixture-private-auth-token')"),'privado-fixture');
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: guard.identifier });
   assert.ok(!traffic.some(url=>/\/(api|rest|auth|storage)\//.test(url)));
   assert.ok(!traffic.some(url=>/^https?:\/\/(?!127\.0\.0\.1:)/.test(url)));
   await gallery(screenshotsDir,pictures,{pictures:pictures.length,layoutChecks,measurements,accessibility,keyboard:{skipLink:true,drawerEscape:true,restoreFocus:true},remoteRequests:0,apiRequests:0});

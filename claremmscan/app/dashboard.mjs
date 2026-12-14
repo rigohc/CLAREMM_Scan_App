@@ -1,9 +1,10 @@
 import { loginHref } from './navigation.mjs';
 import { h, Icon, Button, PageHeader, MetricCard, Tabs, Tooltip, DataTable, EmptyState,
-  ErrorState, Skeleton, SyncIndicator, StatusBadge, Drawer, SearchInput } from './components.mjs';
+  ErrorState, Skeleton, StatusBadge, Drawer, SearchInput } from './components.mjs';
 import { productHref } from './inventory-repository.mjs';
 
 const number = new Intl.NumberFormat('es-MX');
+const compact = new Intl.NumberFormat('es-MX', { notation: 'compact', maximumFractionDigits: 1 });
 const time = new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Mexico_City' });
 const shortDate = new Intl.DateTimeFormat('es-MX', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const operationNames = {
@@ -44,12 +45,17 @@ function sectionTitle(title, subtitle, extra) {
 function barChart(activity) {
   const highest = Math.max(0, ...activity.map(item => item.count));
   if (!highest) return EmptyState({ title: 'Sin capturas confirmadas', description: 'El período seleccionado no tiene entradas de escáner confirmadas.', icon: 'scan' });
-  const step = Math.ceil(highest / 4 / 5) * 5;
-  const maximum = step * 4;
+  const target = Math.max(1, highest / 4);
+  const magnitude = 10 ** Math.floor(Math.log10(target));
+  const step = magnitude * [1, 2, 5, 10].find(value => value >= target / magnitude);
+  const intervals = Math.ceil(highest / step);
+  const maximum = intervals * step;
+  const ticks = Array.from({ length: intervals + 1 }, (_, index) => (intervals - index) * step);
   const total = activity.reduce((sum, item) => sum + item.count, 0);
   const range = `${shortDate.format(new Date(activity[0].key + 'T12:00:00Z'))} – ${shortDate.format(new Date(activity.at(-1).key + 'T12:00:00Z'))}`;
   const plot = h('div', { class: 'chart-plot', role: 'img', 'aria-label': activity.map(item => `${item.key}, ${item.count} capturas`).join('. ') },
-    h('div', { class: 'chart-lines', 'aria-hidden': 'true' }, [4, 3, 2, 1, 0].map(n => h('div', {}, h('span', {}, String(n * step))))),
+    h('div', { class: 'chart-lines', 'aria-hidden': 'true' }, ticks.map(value => h('div', {},
+      h('span', {}, value >= 10_000 ? compact.format(value) : number.format(value))))),
     h('div', { class: `chart-bars${activity.length > 7 ? ' chart-bars--dense' : ''}`, 'aria-hidden': 'true' },
       activity.map((day, index) => h('div', { class: 'chart-column' },
         h('div', { class: 'chart-bar-track' }, h('div', { class: `chart-bar${index === activity.length - 1 ? ' chart-bar--current' : ''}`,
@@ -77,11 +83,6 @@ function distributionList(items, kind) {
         kind === 'branches' && h('small', {}, `${Math.round(item.value / sum * 100)} %`)),
       kind === 'brands' && h('div', { class: 'distribution-track', 'aria-hidden': 'true' },
         h('span', { style: `--bar-size:${item.value / max * 100}%` }))))));
-}
-
-function quickLink(title, detail, icon, href) {
-  return h('a', { class: 'quick-link', href }, h('span', { class: 'quick-icon' }, Icon(icon, 18)),
-    h('span', {}, h('strong', {}, title), h('small', {}, detail)), Icon('arrow', 17));
 }
 
 const productOf = movement => movement.product_variants?.products;
@@ -159,8 +160,12 @@ export function Dashboard({ state, context, handlers }) {
   return h('div', { class: 'dashboard' },
     PageHeader({
       title: 'Resumen de inventario', description: 'Existencias, capturas y pendientes por sucursal.',
-      actions: context.organization ? [h('span', { class: 'date-context' }, Icon('calendar', 17), `Últimos ${state.days} días`),
-        Button({ id: 'dashboard-refresh', label: 'Actualizar', icon: 'refresh', onClick: handlers.refresh, disabled: !state.online && !state.demo, busy: state.loading })] : [],
+      actions: context.organization ? [
+        context.canOperate && Button({ label: 'Capturar', href: '#/escaner', icon: 'scan', kind: 'primary' }),
+        Button({ label: 'Inventario', href: '#/inventario', icon: 'box' }),
+        Button({ id: 'dashboard-refresh', label: 'Actualizar indicadores', icon: 'refresh', iconOnly: true, kind: 'quiet',
+          onClick: handlers.refresh, disabled: !state.online && !state.demo, busy: state.loading }),
+      ] : [],
     }),
     !state.demo && context.organization && !state.online && h('div', { class: 'offline-note' }, Icon('offline', 16),
       data ? 'Sin conexión. Se muestra la última lectura de esta sesión.' : 'Sin conexión. Esta selección aún no tiene una lectura disponible.'),
@@ -204,14 +209,9 @@ export function Dashboard({ state, context, handlers }) {
               panelContent(data?.stock?.[state.distribution], state.loading, 'La distribución no está disponible.', values => distributionList(values, state.distribution)))),
           h('section', { class: 'panel recent-panel' },
             sectionTitle('Movimientos recientes', 'Cambios confirmados en la selección',
-              Button({ label: 'Ver actividad', href: '#/movimientos', kind: 'quiet', trailing: 'arrow' })),
-            panelContent(data?.recent?.slice(0, 5), state.loading, 'Los movimientos no están disponibles.', values => movementsTable(values, { trace: state.context.scanCloud }))),
-          h('section', { class: 'panel quick-panel' }, sectionTitle('Accesos rápidos'),
-            h('div', { class: 'quick-list' },
-              quickLink('Escanear etiquetas', state.demo ? 'Foto sintética' : 'Cámara o galería', 'scan', '#/escaner'),
-              quickLink('Consultar inventario', 'Fichas y corridas', 'box', '#/inventario'),
-              quickLink('Conciliar con SAZ', 'Comparar existencias', 'plug', '#/integraciones')),
-            h('div', { class: 'quick-sync' }, SyncIndicator({ online: state.online, busy: state.loading, pending: state.pending, demo: state.demo })) )),
+              Button({ label: 'Ver movimientos', href: '#/movimientos', kind: 'quiet', trailing: 'arrow' })),
+            panelContent(data?.recent?.slice(0, 5), state.loading, 'Los movimientos no están disponibles.',
+              values => movementsTable(values, { trace: state.context.scanCloud || state.demo })))),
       ),
   );
 }

@@ -2,9 +2,7 @@ import { exportSelection } from './media-commands.mjs';
 
 const mediaAsset = name => new URL('../rastro/media/' + name + '.webp', import.meta.url).pathname;
 
-export function demoMedia(context, getProduct) {
-  const galleries = new Map();
-  const receipts = new Map();
+export function demoMedia(context, getProduct, { galleries, receipts, blobs }) {
   const urls = new Map();
   const editable = ['admin', 'editor'].includes(context.role) && !context.scoped;
   const nativePhoto = name => ({ path: mediaAsset(name), mime: 'image/webp' });
@@ -42,7 +40,14 @@ export function demoMedia(context, getProduct) {
             small: (find('small') || base).variants.small.path, detail: base.variants.detail.path }] : [];
         });
       },
-      async photo(path) { return urls.get(path) || path; },
+      async photo(path) {
+        if (blobs.has(path)) {
+          if (!urls.has(path)) urls.set(path, URL.createObjectURL(blobs.get(path)));
+          return urls.get(path);
+        }
+        const asset = path.match(/\/rastro\/media\/(demo-bota[\w-]*)\.webp$/);
+        return asset ? mediaAsset(asset[1]) : path;
+      },
     },
     writer: editable ? {
       galleryOnly: true, galleryAllowed: true,
@@ -57,8 +62,7 @@ export function demoMedia(context, getProduct) {
           const previous = current.photos.find(row => row.id === photo.id);
           if (previous) return { ...previous, ...photo };
           for (const [kind, value] of Object.entries(photo.variants)) {
-            if (['original', 'export'].includes(kind)) continue;
-            urls.set(value.path, URL.createObjectURL(files[photo.id][kind].blob));
+            blobs.set(value.path, files[photo.id][kind].blob);
           }
           return photo;
         });

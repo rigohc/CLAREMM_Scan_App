@@ -19,8 +19,8 @@ module.exports = async ({ send, evaluate, go, click, until, viewport, screenshot
   const saved = () => until(() => evaluate(`!document.querySelector('${drawer}')`));
   const loaded = id => until(() => evaluate(`document.querySelector(${JSON.stringify(drawer + ' ' + id)})`));
   const pending = async () => evaluate(`(async()=>{
-    const {catalogOutbox}=await import('/app/catalog-outbox.mjs');
-    return (await catalogOutbox({organization:{id:'demo'},user:{id:'demo'}}).list()).filter(row=>row.intent.kind==='physical');
+    const {createDemoSession}=await import('/app/demo-session.mjs');
+    return (await createDemoSession('admin').outbox.list()).filter(row=>row.intent.kind==='physical');
   })()`);
   await viewport(1440);
   await go('/demo/inventario/cos901-negro/ubicaciones');

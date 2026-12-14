@@ -123,8 +123,8 @@ module.exports = async ({ send, evaluate, go, click, until, viewport, screenshot
   await button('Aplicar a SAZ');
   await until(() => evaluate("!document.querySelector('.media-editor-dialog[open]') && document.querySelector('#toast-root')?.textContent.includes('dispositivo')"));
   const queue = await evaluate(`(async () => {
-    const {catalogOutbox}=await import('/app/catalog-outbox.mjs');
-    const rows=await catalogOutbox({organization:{id:'demo'},user:{id:'demo'}}).list();
+    const {createDemoSession}=await import('/app/demo-session.mjs');
+    const rows=await createDemoSession('admin').outbox.list();
     const row=rows[0];
     return { count: rows.length, role: row.intent.photos[0].roles, bytes: Object.values(row.media)[0].original.size,
       alt: row.intent.photos[0].alt, attempts: row.attempts };
@@ -146,6 +146,13 @@ module.exports = async ({ send, evaluate, go, click, until, viewport, screenshot
   await until(() => evaluate("document.querySelector('.media-tile img')?.complete"));
   assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
   await screenshot('05-galeria-movil');
+  const photoDocument = await evaluate('performance.timeOrigin');
+  await send('Page.reload');
+  await until(() => evaluate(`performance.timeOrigin !== ${photoDocument} && document.querySelectorAll('.media-tile').length === 3`));
+  await evaluate("document.querySelector('.media-tile:last-child').scrollIntoView({block:'center'})");
+  await until(() => evaluate("document.querySelector('.media-tile:last-child img')?.naturalWidth > 0"));
+  assert.match(await evaluate("document.querySelector('.media-tile:last-child img').src"), /^blob:/);
+  await screenshot('06-galeria-recargada');
   await viewport(1280);
   const paging = await evaluate(`(async () => {
     const { demoContext } = await import('/app/demo.mjs');

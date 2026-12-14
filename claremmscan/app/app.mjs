@@ -3,6 +3,7 @@ import { h, AppShell, BranchSelector, EmptyState, PageHeader, Button, Drawer, Di
   Select, SyncIndicator, MenuLinks, Toast } from './components.mjs';
 import { connect, createStore, loadContext, loadDashboard, pendingCaptures, rememberedBranch, rememberBranch, ALL_BRANCHES } from './data.mjs';
 import { createDemo, demoRoles } from './demo.mjs';
+import { createDemoSession } from './demo-session.mjs';
 import { Dashboard, Movements, summaryAbout, formatReadAt } from './dashboard.mjs';
 import { createInventoryRepository, rpcCatalogWriter, scanPresentationCatalog, supabaseInventorySource } from './inventory-repository.mjs';
 import { createInventoryView } from './inventory.mjs';
@@ -55,6 +56,9 @@ function currentRoute() {
   if (fragment === '#/reportes/saz') return { ...routes.find(route => route.key === 'reportes'), report: 'saz' };
   const session = fragment.match(/^#\/escaner\/sesion\/([a-f0-9-]{36})$/i);
   if (session) return { ...routes.find(route => route.key === 'escaner'), sessionId: session[1] };
+  const reviewSession = fragment.match(/^#\/revision\/sesion\/([a-f0-9-]{36})(?:\/foto\/([a-f0-9-]{36}))?$/i);
+  if (reviewSession) return { ...routes.find(route => route.key === 'revision'), label: 'Revisión de sesión',
+    reviewSessionId: reviewSession[1], reviewPhotoId: reviewSession[2] };
   const revision = fragment.match(/^#\/revision\/(?:(movimiento)\/)?([a-z0-9-]{1,80})$/i);
   if (revision) return { ...routes.find(route => route.key === 'revision'),
     ...(revision[1] ? { movementId: revision[2] } : { captureId: revision[2] }) };
@@ -68,13 +72,17 @@ const demo = isDemo(settings);
 const commercialDemo = demo && settings.searchParams.get('origen') === 'comercial';
 const commercialReturn = '/#recorridos';
 const demoRole = demoRoles.find(role=>role.id===settings.searchParams.get('rol'))?.id || 'admin';
-const sample = demo ? createDemo(demoRole) : null;
+const demoSession = demo ? createDemoSession(demoRole) : null;
+const sample = demoSession ? createDemo(demoRole, demoSession, await demoSession.load()) : null;
 let sampleReady = !sample;
 let sampleError;
+const chosenDemoBranch = demoSession?.branch();
+const initialBranch = sample?.context.branches.find(branch => branch.id === chosenDemoBranch)?.id
+  || (sample?.context.scoped ? sample.context.branches[0].id : ALL_BRANCHES);
 const readSidebar = () => { try { return localStorage.getItem('rastro-v2-sidebar') === 'compact'; } catch { return false; } };
 const root = document.getElementById('app');
 const state = createStore({
-  route: currentRoute(), context: sample?.context || emptyContext, demo, branch: sample?.context.scoped ? sample.context.branches[0].id : ALL_BRANCHES, days: 7,
+  route: currentRoute(), context: sample?.context || emptyContext, demo, branch: initialBranch, days: 7,
   distribution: 'brands', online: demo || navigator.onLine, collapsed: readSidebar(),
   pending: null, loading: !demo, dashboard: sample?.dashboard(ALL_BRANCHES, 7) || null, error: '',
 });
@@ -170,7 +178,7 @@ function repositoryFor(view) {
     const catalogPermission = !view.context.scoped && (catalogWrites || scanWrites && !view.context.managed)
       && ['admin','editor'].includes(view.context.role);
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
-      outbox: view.context.user ? catalogOutbox(view.context) : null,
+      outbox: view.demo ? (demoSession.durable ? demoSession.outbox : null) : view.context.user ? catalogOutbox(view.context) : null,
       writer: view.demo ? sample.mediaWriter : !view.context.offline && view.context.canOperate
         ? rpcCatalogWriter(client, { photoOnly: !catalogWrites, priceAllowed: true, physicalOnly: !catalogPermission }) : null,
       onChange: (_receipt, change) => {
@@ -221,7 +229,8 @@ function startScanner(view) {
         onReceipt: invalidateStock,
       });
       cloud?.start();
-      scanView = createScannerView({ workflow, context, isOnline, demoEvidence: sample?.demoEvidence, repository });
+      scanView = createScannerView({ workflow, context, isOnline, demoEvidence: sample?.demoEvidence,
+        sessionScope: demoSession?.scope, repository });
       void scanView.refresh();
       void scanView.reconnect();
     }).catch(error => { if (context === state.get().context) scanError = userError(error, 'abrir el escáner'); }).finally(() => {
@@ -311,6 +320,7 @@ function setBranch(branch) {
   if (current === branch || (branch === ALL_BRANCHES ? context.scoped : !context.branches.some(item => item.id === branch))) return;
   dashboardRequest?.abort();
   rememberBranch(context, branch);
+  demoSession?.branch(branch);
   state.set({ branch, dashboard: null, loading: false, error: '' });
   void refreshDashboard();
 }
@@ -474,17 +484,28 @@ function openDemoGuide(view = state.get()) {
     return h('li', {}, link, h('p', {}, detail));
   };
   const guide = Drawer({ title: 'Guía de la demostración', content: h('div', { class: 'demo-guide' },
-    h('p', {}, 'Calzado Sendero es una empresa ficticia. Los cambios se comparten entre pantallas hasta que recargues la página.'),
+    h('p', {}, demoSession.durable
+      ? 'Calzado Sendero es una empresa ficticia. Los cambios de este rol se guardan en la pestaña aunque recargues la página.'
+      : 'El navegador no permitió el guardado local. La demo funciona en esta página y vuelve a los datos de ejemplo al recargar.'),
     visible.length > 0 && h('ul', { class: 'demo-guide-list' }, visible.map(step)),
     Select({ id: 'demo-role', label: 'Rol de demostración', current: demoRole, values: demoRoles, onChange: role => {
       const url = new URL(location.href);
       url.searchParams.set('rol', role);
       location.assign(routeHref(role === 'platform' ? '#/plataforma' : '#/inicio', url, true));
     }}),
-    h('small', {}, 'Cambiar de rol o recargar la página restaura los datos de ejemplo.')),
+    h('small', {}, 'Cada rol tiene su propia sesión de demostración.')),
   actions: [Button({ id: 'demo-reset', label: 'Restablecer demo', onClick: () => ConfirmDialog({
-    title: 'Restablecer demostración', description: 'Se perderán las modificaciones de esta pestaña y se restaurarán los datos de ejemplo.',
-    confirmLabel: 'Restablecer', onConfirm: () => location.reload(),
+    title: 'Restablecer demostración', description: 'Se borrarán los cambios de muestra de este rol en la pestaña.',
+    confirmLabel: 'Restablecer', onConfirm: async () => {
+      try {
+        await demoSession.reset();
+        const target = routeHref('#/inicio');
+        if (location.pathname + location.search + location.hash === target) location.reload();
+        else location.assign(target);
+      } catch (error) {
+        Toast({ message: userError(error, 'restablecer la demostración'), tone: 'error' });
+      }
+    },
   }) }), !commercialDemo && Button({ id: 'demo-exit', label: 'Salir de demo', kind: 'quiet', onClick: () => {
     guide.close();
     handlers.exitDemo();
@@ -560,7 +581,10 @@ function render(view) {
     h('div', { class: 'demo-actions' },
       Button({ id: 'demo-guide', label: 'Guía de la demo', kind: 'quiet', onClick: () => openDemoGuide(view) }),
       commercialDemo && h('a', { class: 'text-link', href: commercialReturn }, 'Volver al sitio')));
-  root.replaceChildren(AppShell({ routes:navigation(view), route: view.route, context: view.context, state: view, handlers, content:[banner,screen(view)] }));
+  const volatile = view.demo && !demoSession.durable && h('p', { class: 'offline-note demo-storage-note', role: 'status' },
+    'La demo funciona en memoria. Si recargas, se volverán a cargar los datos de ejemplo.');
+  root.replaceChildren(AppShell({ routes:navigation(view), route: view.route, context: view.context, state: view, handlers,
+    content:[banner,volatile,screen(view)] }));
   if (id) document.getElementById(id)?.focus({ preventScroll: true });
   else if (activeHref) [...root.querySelectorAll('a[href]')].find(item => item.getAttribute('href') === activeHref && item.offsetParent)?.focus({ preventScroll: true });
   document.title = `Rastro · ${view.route.label}`;
@@ -576,6 +600,7 @@ function changeRoute() {
   const previous = state.get().route;
   if (route.key === previous.key && route.productId === previous.productId && route.productTab === previous.productTab &&
     route.captureId === previous.captureId && route.movementId === previous.movementId && route.sessionId === previous.sessionId &&
+    route.reviewSessionId === previous.reviewSessionId && route.reviewPhotoId === previous.reviewPhotoId &&
     route.operationPage === previous.operationPage && route.batchId === previous.batchId && route.report === previous.report) return;
   if (route.key !== 'inventario') inventoryView?.leave();
   if (route.key !== 'etiquetas') labelsView?.leave();

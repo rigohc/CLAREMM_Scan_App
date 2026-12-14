@@ -1,7 +1,7 @@
 export function errorKind(error) {
   if (error?.name === 'AbortError') return 'cancelled';
   if (error?.name === 'TimeoutError' || ['57014', '55P03', 'timeout'].includes(error?.code) || Number(error?.status) === 504) return 'timeout';
-  if (['catalog_pending', 'local_storage'].includes(error?.code)) return error.code;
+  if (['catalog_pending', 'local_storage', 'demo_session'].includes(error?.code)) return error.code;
   if (['offline', 'network'].includes(error?.code) || (error?.name === 'TypeError' && /fetch|network|load failed/i.test(error.message)) ||
     globalThis.navigator?.onLine === false) return 'offline';
   if (['session', 'PGRST301', 'PGRST303'].includes(error?.code) || Number(error?.status) === 401) return 'session';
@@ -16,7 +16,7 @@ export function errorKind(error) {
 
 export function userError(error, context = 'completar la operación') {
   const kind = errorKind(error);
-  if (kind === 'catalog_pending' || kind === 'local_storage') return error.message;
+  if (['catalog_pending', 'local_storage', 'demo_session'].includes(kind)) return error.message;
   const messages = {
     cancelled: '', timeout: 'La consulta está tardando. Vuelve a intentarlo en un momento.',
     offline: 'No tienes conexión a internet.', session: 'La sesión venció. Vuelve a iniciar sesión.',

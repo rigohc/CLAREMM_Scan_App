@@ -3,7 +3,7 @@ import { protectReleaseWork } from './release-work.mjs';
 const STORE = 'changes';
 const DATABASE = 'rastro-catalog-outbox';
 
-export function catalogOutbox(context) {
+export function catalogOutbox(context, databaseName = DATABASE) {
   const organization = context.organization.id;
   const actor = context.user.id;
   const owner = [organization, actor];
@@ -12,7 +12,7 @@ export function catalogOutbox(context) {
   function database() {
     if (opening) return opening;
     opening = new Promise((resolve, reject) => {
-      const request = indexedDB.open(DATABASE, 1);
+      const request = indexedDB.open(databaseName, 1);
       request.onupgradeneeded = () => {
         request.result.createObjectStore(STORE, { keyPath: 'key' }).createIndex('owner', 'owner');
       };
@@ -49,6 +49,10 @@ export function catalogOutbox(context) {
   }
 
   return {
+    clear: () => protectReleaseWork(() => run('readwrite', store => {
+      const request = store.index('owner').getAllKeys(owner);
+      request.onsuccess = () => request.result.forEach(entry => store.delete(entry));
+    })),
     list: () => run('readonly', (store, result) => {
       const request = store.index('owner').getAll(owner);
       request.onsuccess = () => result(request.result.filter(row => row.state !== 'draft').sort((a, b) => a.createdAt.localeCompare(b.createdAt)));

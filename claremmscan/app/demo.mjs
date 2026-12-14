@@ -6,6 +6,7 @@ import { classify, createCapture, labelQueue, timestamp } from './scan-domain.mj
 import { flattenLabels, templates } from './labels-domain.mjs';
 import { colorKey, runStyleKey, sizeKey, styleKey } from './inventory-domain.mjs';
 import { dynamicSizeKey, inventoryUnit, isDynamicType, productCategory } from './size-runs.mjs';
+import { protectReleaseWork } from './release-work.mjs';
 
 const branches = [
   { id: 'demo-jrz', code: 'JUAREZ', name: 'Juárez de muestra' },
@@ -24,7 +25,7 @@ export const sampleReading = {style:'COS901',color:'NEGRO',size:'17.5'};
 const apparelRun = { id: 'demo-apparel-run', nombre: 'CH–XG', linea: 'ROPA', product_type: 'ropa', size_system: 'MX', size_values: ['CH', 'M', 'G', 'XG'] };
 const sampleApparel = { style: 'RS310', color: 'MARINO', size: 'M', brand: 'SENDERO', material: 'TEXTIL', productType: 'ropa', run: apparelRun.id, price: '799.00' };
 
-export function createDemo(role = 'admin') {
+export function createDemo(role, workspace, restored) {
   const context = {...demoContext, role:role==='branch'?'operator':role, organizations:[demoOrg], selection:'demo',
     canOperate:!['viewer','platform'].includes(role), scoped:role==='branch', platform:role==='platform'?'observer':null};
   if (context.scoped) context.branches = branches.slice(1);
@@ -54,6 +55,7 @@ export function createDemo(role = 'admin') {
   const stores = Object.fromEntries(['sessions','photos','captures','evidence','usage','runs'].map(name=>[name,new Map()]));
   const changes=new EventTarget();
   let pendingWrite=Promise.resolve();
+  let initialized = Boolean(restored);
   const allowedBranch = branch => context.branches.some(item=>item.id===branch);
   const scope = branch => branches.find(item=>item.id===branch);
   const mayWrite = branch => {
@@ -62,7 +64,9 @@ export function createDemo(role = 'admin') {
   const shoeRuns = new Map([...demoRuns].map(([key, runs]) => [key, [...runs]]));
   const physicalRuns = [apparelRun, ...[...demoRuns.values()].flat().map(run => ({ ...run, product_type: 'calzado',
     nombre: run.talla_inicial + '–' + run.talla_final }))];
-  const physical = demoPhysical({ context, getCatalog: () => catalog, getRuns: () => physicalRuns,
+  const physicalState = { receipts: new Map(), captured: new Map() };
+  const galleryState = { galleries: new Map(), receipts: new Map(), blobs: new Map() };
+  const physical = demoPhysical({ context, getCatalog: () => catalog, getRuns: () => physicalRuns, state: physicalState,
     addRun: (run, product) => {
       if (!physicalRuns.some(row => row.id === run.id)) physicalRuns.push(run);
       if (run.product_type === 'calzado') {
@@ -71,11 +75,50 @@ export function createDemo(role = 'admin') {
         if (!runs.some(row => row.id === run.id)) shoeRuns.set(key, [...runs, run]);
       }
     }, increment });
-  const gallery = demoMedia(context, id => catalog.find(row => row.id === id));
+  const gallery = demoMedia(context, id => catalog.find(row => row.id === id), galleryState);
   const lookup={...memoryInventorySource({catalog:()=>catalog,runs:shoeRuns,movements:history}),...gallery.source,...physical.source};
   const managementReceipts = new Map();
   const masterReferences = new Map();
   const nativeInactive = new Set();
+  const scanReceipt = new Map();
+  const arrays = { history, moves, physicalRuns };
+  const maps = { batches, batchLines, jobs, reports, labelBatches, labelTemplates, tracked, shoeRuns,
+    managementReceipts, masterReferences, scanReceipt, ...physicalState,
+    galleries: galleryState.galleries, galleryReceipts: galleryState.receipts, galleryBlobs: galleryState.blobs };
+  const snapshot = () => ({ catalog, arrays, maps, nativeInactive, stores });
+  function restore(saved) {
+    catalog = saved.catalog;
+    for (const [name, values] of Object.entries(arrays)) values.splice(0, values.length, ...saved.arrays[name]);
+    for (const [name, values] of Object.entries(maps)) {
+      values.clear();
+      for (const [id, value] of saved.maps[name]) values.set(id, value);
+    }
+    nativeInactive.clear();
+    for (const id of saved.nativeInactive) nativeInactive.add(id);
+    Object.assign(stores, saved.stores);
+  }
+  if (restored) {
+    restore(restored);
+    for (const table of [stores.captures, stores.photos]) {
+      for (const row of table.values()) if (row.lease) row.lease = null;
+    }
+  }
+
+  function mutate(action) {
+    const task = pendingWrite.then(() => protectReleaseWork(async () => {
+      const before = structuredClone(snapshot());
+      try {
+        const result = await action();
+        if (initialized) await workspace.save(snapshot());
+        return result;
+      } catch (error) {
+        restore(before);
+        throw error;
+      }
+    }));
+    pendingWrite = task.catch(() => {});
+    return task;
+  }
   lookup.catalogNative = async (kind,branch,prefix,after) => {
     const original = kind === 'runs' ? physicalRuns.map(run => ({ id:run.id,label:[run.linea,run.nombre].join(' · ') })) :
       (await lookup.physicalChoices(branch)).map(place => {
@@ -174,7 +217,7 @@ export function createDemo(role = 'admin') {
   const at=timestamp();
   const location={room:'01',zone:'Calzado',shelf:'A1'};
   const storeTransaction=(names,action,write=false)=>{
-    const task=pendingWrite.then(async ()=>{
+    const run = async () => {
       const tables=Object.fromEntries(names.map(name=>[name,write?new Map(stores[name]):stores[name]]));
       const tx={
         get:async (name,id)=>structuredClone(tables[name].get(id)),
@@ -184,14 +227,11 @@ export function createDemo(role = 'admin') {
         remove:async(name,id)=>tables[name].delete(id),
       };
       const result=await action(tx);
-      if(write){
-        Object.assign(stores,tables);
-        changes.dispatchEvent(new Event('change'));
-      }
+      if (write) Object.assign(stores,tables);
       return result;
-    });
-    if(write) pendingWrite=task.catch(()=>{});
-    return task;
+    };
+    if (!write) return pendingWrite.then(run);
+    return mutate(run).then(result => { changes.dispatchEvent(new Event('change')); return result; });
   };
   const store={changes,read:storeTransaction,write:(names,action)=>storeTransaction(names,action,true),close(){}};
   const productFor = id => catalog.find(item=>item.id===id);
@@ -243,7 +283,6 @@ export function createDemo(role = 'admin') {
     catalog=[...catalog];
     return movement(item,branch,size,previous,previous+units,origin,details);
   }
-  const scanReceipt=new Map();
   function writeScan(intent){
     mayWrite(intent.branch);
     if(scanReceipt.has(intent.event)) return scanReceipt.get(intent.event);
@@ -255,8 +294,7 @@ export function createDemo(role = 'admin') {
     return receipt;
   }
   const lookupCapture=(value,signal)=>lookup.captureLookup(styleKey(value),[],signal);
-  let evidence;
-  let demoPhoto = 0;
+  let evidence = restored ? Promise.resolve() : null;
   function makeEvidence(reading,ordinal){
     const canvas=document.createElement('canvas');
     canvas.width=660;canvas.height=390;
@@ -270,7 +308,8 @@ export function createDemo(role = 'admin') {
   }
   const demoEvidence=async(type)=>{
     const reading=type==='ropa'?sampleApparel:sampleReading;
-    return new File([await makeEvidence(reading,++demoPhoto)], type==='ropa'?'etiqueta-demo-ropa.jpg':'etiqueta-demo.jpg',{type:'image/jpeg'});
+    return new File([await makeEvidence(reading, crypto.randomUUID().slice(0, 8))],
+      type==='ropa'?'etiqueta-demo-ropa.jpg':'etiqueta-demo.jpg',{type:'image/jpeg'});
   };
   async function seedScanner(){
     if(evidence) return evidence;
@@ -324,7 +363,7 @@ export function createDemo(role = 'admin') {
     batches.set(batch.id,batch);batchLines.set(batch.id,entries);
     return batch;
   }
-  if(context.canOperate && context.organization){
+  if(!restored && context.canOperate && context.organization){
     const branch=context.branches.at(-1).id;
     const cut=preview(branch,true), entry=preview(branch,false);
     for(const batch of [cut,entry]){
@@ -338,10 +377,10 @@ export function createDemo(role = 'admin') {
   };
   const operations={
     pending:()=>null,
-    example:(branch,cut)=>preview(branch,cut),
+    example:(branch,cut)=>mutate(() => preview(branch,cut)),
     // Demo buttons feed a curated file; production parsing remains in the existing worker.
-    prepare:async(branch,meta,rows)=>preview(branch,meta.kind==='cut',rows,meta),
-    async commit(branch,id,reason){
+    prepare:(branch,meta,rows)=>mutate(() => preview(branch,meta.kind==='cut',rows,meta)),
+    commit:(branch,id,reason)=>mutate(() => {
       mayWrite(branch);
       const batch=batches.get(id), rows=batchLines.get(id)?.filter(row=>row.verdict==='Lista');
       if(!batch || batch.branch_id!==branch || batch.kind!=='import' || scope(branch).code==='JUAREZ' || !rows?.length) throw Error('La carga de muestra no es válida.');
@@ -353,13 +392,13 @@ export function createDemo(role = 'admin') {
         netPairs:rows.reduce((sum,row)=>sum+row.quantity,0)};
       Object.assign(batch,{status:'committed',receipt});
       return receipt;
-    },
-    async review(branch,id,note){
+    }),
+    review:(branch,id,note)=>mutate(() => {
       mayWrite(branch);
       const batch=batches.get(id);
       if(batch?.kind!=='cut' || batch.branch_id!==branch) throw Error('Corte de muestra fuera de alcance.');
       Object.assign(batch,{status:'reviewed',resolution:{note,at:timestamp(),actor:'Usuario de muestra'}});
-    },
+    }),
     async movements(branch,filters,cursor,signal,limit){
       await seedScanner();
       return page(moves.filter(row=>allowedBranch(row.branch)&&(branch==='all'||row.branch===branch)&&
@@ -391,7 +430,7 @@ export function createDemo(role = 'admin') {
     async batch(id,branch){const row=labelBatches.get(id);if(row?.branch_id!==branch) throw Error('Lote de muestra fuera de alcance.');return structuredClone(row);},
     async templates(branch){return [...labelTemplates.values()].filter(row=>row.branch_id===branch);},
     async lookup(code,branch){for(const session of await labels.sessions(branch)){const row=(await labelRows(session.id,branch)).find(item=>item.code===code);if(row) return {id:row.id,latest_batch:row.batch,rastro_scan_captures:{session_id:session.id}};}return null;},
-    async command(branch,command){
+    command:(branch,command)=>mutate(async () => {
       mayWrite(branch);
       if(command.action==='template'){
         labelTemplates.set(command.templateId,{id:command.templateId,branch_id:branch,version:command.version+1,template:command.template});
@@ -421,7 +460,7 @@ export function createDemo(role = 'admin') {
       for(const item of batch.items) tracked.set(item.id,{state:item.state,code:item.code,latest_batch:batch.id,placed_at:item.placedAt});
       batch.events.push({id:crypto.randomUUID(),action:command.action,actor:'Usuario de muestra',recorded_at:timestamp(),note:command.note,result:{count:command.units.length}});
       return {batch:batch.id};
-    },
+    }),
   };
   const details=()=>({profile:{...demoOrg,timezone:'America/Mexico_City',business:'calzado',attributes:['marca','color','talla'],bulk:true,saz:true,policy_version:1,subscription:'trial'},
     plan:{name:'Demostración',branches:2,seats:3,captures:100,ocr:0,jobs:20,storage_bytes:102400},
@@ -440,12 +479,13 @@ export function createDemo(role = 'admin') {
       throw Error('Esta configuración se consulta en la demostración.');
     },
     queue:{list:async()=>[...jobs.values()].reverse(),
-      async enqueue(id,branch,kind){
+      enqueue:(id,branch,kind)=>mutate(() => {
         if(!allowedBranch(branch)||kind!=='stock_report') throw Error('Reporte fuera del alcance de muestra.');
         const rows=stock(branch).map((row,i)=>({...row,position:i+1}));
         reports.set(id,rows);
         jobs.set(id,{id,kind,branch_id:branch,state:'completed',attempts:1,input_rows:rows.length,created_at:timestamp(),result:{rows:rows.length,snapshotAt:timestamp()}});
-      },async cancel(id){const job=jobs.get(id);if(job?.state==='queued')job.state='canceled';},report:async(id,after)=>(reports.get(id)||[]).slice(after,after+400)},
+      }),cancel:id=>mutate(() => {const job=jobs.get(id);if(job?.state==='queued')job.state='canceled';}),
+      report:async(id,after)=>(reports.get(id)||[]).slice(after,after+400)},
   };
   const recognition={async read(_blob,_signal,{name}={}){
     const reading=name==='etiqueta-demo-ropa.jpg'?sampleApparel:sampleReading;
@@ -464,17 +504,21 @@ export function createDemo(role = 'admin') {
       saz:catalog.filter(row=>!row.registry.length&&allowed.some(branch=>row.variants.some(v=>v.levels.some(level=>level.branch_id===branch.id&&level.quantity)))).length,errors:[],readAt:timestamp()};
   }
   async function seed() {
+    if (initialized) return;
     await seedScanner();
-    if (!context.organization) return;
-    const branch=context.branches[0].id;
-    const id=crypto.randomUUID();
-    jobs.set(id,{id,kind:'stock_report',branch_id:branch,state:'queued',attempts:0,created_at:at});
-    if(context.canOperate){
-      const sessions=await labels.sessions(branch);
-      const routes=await labelRows(sessions[0].id,branch);
-      await labels.command(branch,{action:'create',batch:crypto.randomUUID(),session:sessions[0].id,
-        kind:'initial',order:'physical',template:templates[0],units:routes.map(row=>row.id)});
+    if (context.organization) {
+      const branch=context.branches[0].id;
+      const id=crypto.randomUUID();
+      jobs.set(id,{id,kind:'stock_report',branch_id:branch,state:'queued',attempts:0,created_at:at});
+      if(context.canOperate) {
+        const sessions=await labels.sessions(branch);
+        const routes=await labelRows(sessions[0].id,branch);
+        await labels.command(branch,{action:'create',batch:crypto.randomUUID(),session:sessions[0].id,
+          kind:'initial',order:'physical',template:templates[0],units:routes.map(row=>row.id)});
+      }
     }
+    await workspace.save(snapshot());
+    initialized = true;
   }
   operations.physicalReport = async (branch, cursor, _signal, limit) => physical.report(branch, cursor, limit);
   const allowedToEdit = !context.scoped && ['admin','editor'].includes(context.role);
@@ -483,13 +527,14 @@ export function createDemo(role = 'admin') {
     managementAllowed: allowedToEdit, priceAllowed: allowedToEdit,
     receipt: intent => ['management','reference','price'].includes(intent.kind) ? managementReceipts.get(intent.eventId)?.receipt
       : (intent.kind === 'physical' ? physical.writer : gallery.writer).receipt(intent),
-    commit: (intent, ...args) => {
+    commit: (intent, ...args) => mutate(() => {
       const branch = args[3];
       if (intent.kind === 'price') return manage({ ...intent, action: 'price', price: intent.value },
         branch === ALL_BRANCHES ? context.branches[0].id : branch);
       if (['management','reference'].includes(intent.kind)) return manage(intent, branch);
       return (intent.kind === 'physical' ? physical.writer : gallery.writer).commit(intent, ...args);
-    },
+    }),
   } : null;
-  return {context,source:lookup,mediaWriter,store,seed,seedScanner,writeScan,operations,labels,demoEvidence,demoTenant,recognition,dynamicCatalog,dashboard};
+  return {context,source:lookup,mediaWriter,store,seed,seedScanner,writeScan: intent => mutate(() => writeScan(intent)),
+    operations,labels,demoEvidence,demoTenant,recognition,dynamicCatalog,dashboard};
 }
