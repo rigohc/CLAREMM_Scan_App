@@ -2,7 +2,8 @@ import { h, Button } from './components.mjs';
 import { protectReleaseWork } from './release-work.mjs';
 
 export function Login(view, { client, signOut, destination }) {
-  const status = h('p', { id: 'login-status', role: 'status' }, view.loading ? 'Validando sesión…' : view.error || '');
+  const status = h('p', { id: 'login-status', role: 'status' }, !view.online ? 'Sin conexión. Conéctate para iniciar sesión.'
+    : view.loading ? 'Validando sesión…' : view.error || (!client ? 'El acceso a cuentas no está disponible en este momento.' : ''));
   const email = h('input', { id: 'login-email', type: 'email', required: true, autocomplete: 'username', class: 'field-control' });
   const password = h('input', { id: 'login-password', type: 'password', required: true, autocomplete: 'current-password', class: 'field-control' });
   const submit = h('button', { type: 'submit', class: 'button button--primary', disabled: !client || view.loading || !view.online }, 'Iniciar sesión');

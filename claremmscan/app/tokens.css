@@ -50,6 +50,7 @@
   --radius-pill:999px;
   --border:1px;
   --control-height:2.75rem;
+  --mobile-toolbar-offset:calc(4.75rem + env(safe-area-inset-bottom));
   --shadow-overlay:0 24px 72px oklch(17% .026 145 / .22);
   --shadow-navigation:0 -4px 20px oklch(17% .026 145 / .06);
   --duration-fast:140ms;

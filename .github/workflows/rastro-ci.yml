@@ -120,6 +120,11 @@ jobs:
       - name: Chromium two-company journey
         timeout-minutes: 5
         run: RASTRO_SAAS_FIXTURE="$RUNNER_TEMP/rastro-scoped.json" node claremmscan/tests/rastro-v2.js entregables/rastro-ci
+      - name: Commercial demo and responsive acceptance
+        timeout-minutes: 7
+        run: |
+          RASTRO_COMMERCIAL_ACCEPTANCE=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci/comercial
+          RASTRO_PRODUCT_ACCEPTANCE=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci/producto
       - name: PWA and prior phase regression
         timeout-minutes: 9
         run: |

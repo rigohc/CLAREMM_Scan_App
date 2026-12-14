@@ -411,13 +411,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
 
   function priceCell(row) {
     const price = formatPrice(row.precio, context.organization?.currency);
-    if (!repository.priceEditable || row.pairs === null || isDynamicType(productCategory(row))) return price;
+    if (!repository.priceEditable || row.stockState === 'pending' || isDynamicType(productCategory(row))) return price;
     return h('button', { type: 'button', class: 'inventory-price-action', onclick: () => void editPrice(row),
       'aria-label': 'Actualizar precio de ' + row.estilo + ' ' + row.color }, price);
   }
 
   function photoAction(row) {
-    if (row.pairs === null) return null;
+    if (row.stockState === 'pending') return null;
     return Button({ label: 'Tomar foto', icon: 'camera', kind: 'quiet', title: 'Tomar foto de ' + row.estilo + ' ' + row.color,
       onClick: () => {
         closeCatalogAction();
@@ -485,6 +485,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
       h('span', {}, h('strong', {}, row.estilo), card && h('small', {}, row.marca || 'Sin marca')), Icon('right', 16));
   }
   function stockIndicator(row, card = false) {
+    if (row.stockState === 'unknown') return 'Existencia sin dato';
     if (row.pairs === null) return 'Existencia pendiente de consulta';
     const unit = inventoryUnit(productCategory(row));
     const units = value => value === 1 ? unit : unit === 'par' ? 'pares' : 'piezas';

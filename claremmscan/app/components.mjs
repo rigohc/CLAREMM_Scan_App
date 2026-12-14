@@ -161,9 +161,10 @@ export function Skeleton(className = '') {
 
 export function SyncIndicator({ online, pending, busy, demo, compact = false }) {
   const label = demo ? 'Modo demo' : !online ? 'Sin conexión' : busy ? 'Actualizando' : 'En línea';
+  const queued = pending > 0 ? (pending === 1 ? '1 captura pendiente de sincronizar' : `${pending} capturas pendientes de sincronizar`) : '';
   return h('div', { class: `sync-indicator${compact ? ' sync-indicator--compact' : ''}`, 'aria-live': 'polite' },
-    StatusBadge({ label, tone: demo ? 'info' : online ? 'success' : 'warning' }),
-    !compact && pending != null && h('small', {}, pending === 1 ? '1 captura en la cola local' : `${pending} capturas en la cola local`));
+    StatusBadge({ label, tone: demo || busy && online ? 'info' : online ? 'success' : 'warning' }),
+    queued && h('small', { class: compact ? 'sr-only' : null }, queued));
 }
 
 export function Tooltip({ label, description }) {
@@ -246,7 +247,7 @@ export function Sidebar({ routes, current, context, collapsed, onToggle }) {
     h('div', { class: 'workspace' }, h('span', { class: 'workspace-mark' }, Icon('store', 16)),
       h('div', {}, h('strong', {}, context.organization?.name || 'Espacio de trabajo'), h('small', {}, context.demo ? 'Demostración' : 'Inventario'))),
     h('nav', { class: 'sidebar-nav', 'aria-label': 'Navegación principal' },
-      groups.map(group => h('div', { class: 'nav-group' }, h('p', {}, group),
+      groups.filter(group => routes.some(route => route.group === group)).map(group => h('div', { class: 'nav-group' }, h('p', {}, group),
         routes.filter(route => route.group === group).map(route => navLink(route, current))))));
 }
 
@@ -255,14 +256,17 @@ export function Topbar({ title, context, state, onBranch, onFilters, onAccount }
     h('a', { class: 'brand topbar-brand', href: '#/inicio' }, h('img', { src: new URL('./icon.svg', import.meta.url).pathname, width: 34, height: 34, alt: '' }), h('span', {}, 'Rastro')),
     h('p', { class: 'topbar-title' }, title),
     h('div', { class: 'topbar-actions' },
-      h('div', { class: 'topbar-branch' }, BranchSelector({ branches: context.branches, current: state.branch, onChange: onBranch, allowAll: !context.scoped })),
-      Button({ id: 'mobile-filters', label: 'Filtros y sucursal', icon: 'filters', iconOnly: true, onClick: onFilters }),
-      SyncIndicator({ online: state.online, busy: state.loading, demo: context.demo, compact: true }),
+      context.branches.length > 0 && h('div', { class: 'topbar-branch' }, BranchSelector({
+        branches: context.branches, current: state.branch, onChange: onBranch, allowAll: !context.scoped })),
+      context.branches.length > 0 && Button({ id: 'mobile-filters', label: 'Filtros y sucursal', icon: 'filters', iconOnly: true, onClick: onFilters }),
+      SyncIndicator({ online: state.online, pending: state.pending, busy: state.loading, demo: context.demo, compact: true }),
       h('button', { class: 'account', type: 'button', id: 'account-button', onclick: onAccount, 'aria-label': 'Cuenta y estado' },
         (context.user?.email || (context.demo ? 'D' : 'R')).slice(0, 2).toUpperCase())));
 }
 
 export function MobileNavigation({ routes, current, onMore }) {
+  if (routes.length === 1) return h('nav', { class: 'mobile-navigation mobile-navigation--single', 'aria-label': 'Navegación móvil' },
+    navLink(routes[0], current, { mobile: true }));
   return h('nav', { class: 'mobile-navigation', 'aria-label': 'Navegación móvil' },
     ['inicio', 'inventario', 'escaner', 'revision'].map(key => navLink(routes.find(route => route.key === key), current, { mobile: true })),
     h('button', { type: 'button', class: 'mobile-link', id: 'more-menu', onclick: onMore }, Icon('menu', 20), h('span', {}, 'Más')));

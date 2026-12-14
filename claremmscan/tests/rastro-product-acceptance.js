@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const widths=[360,390,768,1024,1440,1920];
-const mobileChecks=[320,375,414];
+const widths=[360,390,768,1024,1280,1440,1920];
+const mobileChecks=[320,375,414,430];
 const modules=[
   ['inicio','Inicio','Resumen de inventario','Indicadores calculados a partir del catálogo sintético.'],
   ['escaner','Escáner','Escáner','Sesión de muestra y acceso a captura manual o foto sintética.'],
@@ -61,7 +61,7 @@ module.exports=async ({send,evaluate,go,click,until,viewport,screenshotsDir,traf
   const title=heading=>until(()=>evaluate('document.querySelector("h1")?.textContent==='+JSON.stringify(heading)));
   const route=async(page,heading)=>{await evaluate('location.hash='+JSON.stringify('#/'+page));await title(heading);};
   const set=async(selector,value)=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  const button=label=>`[...(document.querySelector('dialog[open]')||document.querySelector('main')).querySelectorAll('button')].find(el=>el.textContent.trim()===${JSON.stringify(label)}&&!el.disabled)`;
+  const button=label=>`[...([...document.querySelectorAll('dialog[open]')].at(-1)||document.querySelector('main')).querySelectorAll('button')].find(el=>el.textContent.trim()===${JSON.stringify(label)}&&!el.disabled)`;
   const tap=async(label)=>{await until(()=>evaluate('Boolean('+button(label)+')'));await evaluate(button(label)+'.click()');};
   const capture=async(module,width,role,state,note)=>{
     await evaluate('document.fonts.ready.then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))');
@@ -141,6 +141,36 @@ module.exports=async ({send,evaluate,go,click,until,viewport,screenshotsDir,traf
   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await until(async()=>!(await seen('dialog[open]')));
   await until(()=>evaluate("document.activeElement.matches('#more-menu')"));
+
+  await click('#demo-guide');
+  await until(()=>seen('dialog[open] .demo-guide'));
+  await capture('Guía de la demo',390,'admin','Recorridos y reinicio','La guía enlaza acciones de muestra y conserva el flujo dentro de la misma pestaña.');
+  await click('.demo-guide a[href^="/demo/inventario/cos901-negro?"]');
+  await title('COS901');
+  await until(async()=>!(await seen('dialog[open]')));
+  await measure('admin','Cambiar el precio de una corrida de muestra',[
+    ()=>tap('Actualizar precio'),()=>set('#edit-value','649'),()=>tap('Guardar precio'),()=>tap('Aplicar precio'),
+  ],()=>until(()=>evaluate("document.querySelector('.product-price strong')?.textContent.includes('649')")));
+  await route('inventario','Inventario');
+  await set('#inventory-query','COS901');
+  await until(()=>evaluate("[...document.querySelectorAll('.inventory-price-action')].some(button=>button.textContent.includes('649'))"));
+  await click('#demo-guide');
+  await click('.demo-guide a[href^="/demo/reportes"]');
+  await title('Reportes');
+  await until(()=>seen('.operations-table tbody tr'));
+  await evaluate(`(() => {
+    const original = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download === 'rastro-existencias.csv') {
+        HTMLAnchorElement.prototype.click = original;
+        fetch(this.href).then(response => response.text()).then(value => { window.demoCsv = value; });
+      } else original.call(this);
+    };
+  })()`);
+  await measure('admin','Descargar el CSV de inventario de muestra',[
+    ()=>tap('Descargar CSV'),
+  ],()=>until(()=>evaluate("window.demoCsv?.includes('Existencia Rastro') && window.demoCsv.includes('COS901') && window.demoCsv.includes('649')")));
+  await capture('Reportes',390,'admin','Reporte exportado','El CSV usa el saldo de la sucursal seleccionada y refleja el cambio de precio de muestra.');
 
   await route('movimientos/carga','Movimientos');
   await measure('admin','Preparar y confirmar una carga de muestra',[

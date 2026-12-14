@@ -842,7 +842,8 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
   const galleryEditable = Boolean(writer?.galleryAllowed && context.canOperate);
   const editable = photoEditable && !writer.photoOnly;
   const priceSuggestions = new Map();
-  const priceEditable = photoEditable && (writer.priceAllowed ?? editable);
+  const priceEditable = context.demo ? Boolean(writer?.priceAllowed && context.canOperate)
+    : photoEditable && (writer.priceAllowed ?? editable);
   const catalogDraftAllowed = Boolean(outbox && !context.scoped && ['admin','editor'].includes(context.role));
   const managementEditable = Boolean(writer?.managementAllowed && context.canOperate);
   const mayEdit = kind => ['management', 'reference'].includes(kind) ? managementEditable : kind === 'physical' ? physicalEditable : kind === 'gallery' ? galleryEditable : kind === 'image' ? photoEditable : kind === 'price' ? priceEditable : editable;

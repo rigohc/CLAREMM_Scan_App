@@ -22,7 +22,7 @@ export function formatPrice(value,currency='MXN') {
   if (!money.has(currency)) money.set(currency,new Intl.NumberFormat('es-MX',{style:'currency',currency}));
   return money.get(currency).format(value);
 }
-export const formatPairs = value => value == null || !Number.isFinite(Number(value)) ? '—' : integer.format(value);
+export const formatPairs = value => value == null || value === '' || !Number.isFinite(Number(value)) ? 'Sin dato' : integer.format(value);
 export const runLabel = run => run?.nombre || (run ? run.inicial.toFixed(1) + '–' + run.final.toFixed(1) : 'Sin corrida');
 const tabs = [
   ['stock', 'Existencias'], ['general', 'Información general'], ['variants', 'Variantes y corridas'],
@@ -84,7 +84,7 @@ function matrixColumns(branches) {
     ...branches.map((branch, index) => ({ label: branch.name, numeric: true,
       format: row => h('span', { class: row.quantities[index] === 0 ? 'stock-zero' : null }, formatPairs(row.quantities[index])) })),
     { label: 'Total', numeric: true, format: row => h('strong', {}, formatPairs(row.total)) },
-    { label: 'Detalle', format: row => row.note || (row.total ? 'Con existencia' : 'Sin existencia') },
+    { label: 'Detalle', format: row => row.note || (row.total === null ? 'Existencia sin dato' : row.total ? 'Con existencia' : 'Sin existencia') },
   ];
 }
 
@@ -153,7 +153,7 @@ export function ProductEditor({ kind, presentation, repository, detail, onSaved,
       onSaved();
     } catch (error) {
       if (error.code === 'catalog_pending') {
-        Toast({ message: userError(error) });
+        Toast({ tone: 'warning', message: userError(error) });
         dialog.close();
         onSaved();
         return;

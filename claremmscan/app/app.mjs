@@ -78,10 +78,11 @@ const state = createStore({
   distribution: 'brands', online: demo || navigator.onLine, collapsed: readSidebar(),
   pending: null, loading: !demo, dashboard: sample?.dashboard(ALL_BRANCHES, 7) || null, error: '',
 });
-const navigation = view => [...routes,
+const platformRoute = { key: 'plataforma', label: 'Plataforma', icon: 'settings', group: 'Sistema' };
+const navigation = view => view.demo && demoRole === 'platform' ? [platformRoute] : [...routes,
   view.demo && view.context.organization && {key:'empresa',label:'Empresa',icon:'settings',group:'Sistema'},
   view.context.managed && view.context.organization && {key:'trabajos',label:'Trabajos',icon:'report',group:'Sistema'},
-  view.context.platform && {key:'plataforma',label:'Plataforma',icon:'settings',group:'Sistema'},
+  view.context.platform && platformRoute,
 ].filter(Boolean);
 const cache = new Map();
 const maxCacheAge = 30_000;
@@ -364,7 +365,7 @@ function account() {
       view.context.organization && h('p', {}, view.context.organization.name),
       !view.demo && view.context.tenantPilot && view.online && tenantChooser(view.context,chooseOrganization,'account-tenant-picker'),
       SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo })),
-    actions: view.demo ? [Button({ label: 'Salir de demo', onClick: handlers.exitDemo })]
+    actions: view.demo ? []
       : view.context.user ? [Button({ label: 'Cerrar sesión', onClick: signOut })]
       : [Button({ label: 'Iniciar sesión', href: loginHref(), trailing: 'arrow' })],
   });
@@ -445,8 +446,49 @@ function configuration(view) {
       SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo }),
       view.dashboard?.readAt && h('p', {}, 'Última consulta · ' + formatReadAt(view.dashboard.readAt)),
       Button({ label: 'Fuentes de indicadores', icon: 'help', onClick: () => Dialog({ title: 'Fuentes de indicadores', content: summaryAbout(view.demo) }) }),
-      view.demo ? Button({ label: 'Salir de demo', onClick: handlers.exitDemo }) : Button({ label: 'Ver demostración', onClick: handlers.enterDemo })),
+      !view.demo && Button({ label: 'Ver demostración', onClick: handlers.enterDemo })),
     updates.panel);
+}
+
+function openDemoGuide(view = state.get()) {
+  const productTrip = view.context.role === 'admin'
+    ? 'Abre COS901 para cambiar el precio de su corrida, agregar una talla o asignar una ubicación.'
+    : 'Abre COS901 para consultar sus corridas, tallas y existencias por sucursal.';
+  const trips = [
+    ['Escanear una etiqueta', 'scan', '#/escaner', 'Usa una etiqueta de calzado o ropa. Procesa la foto, revisa la lectura y confirma la entrada.'],
+    ['Consultar una ficha', 'box', '#/inventario/cos901-negro', productTrip],
+    ['Ver fotografías', 'camera', '#/inventario/cos901-negro/fotos', 'Amplía las fotos de COS901 e identifica la imagen para SAZ.'],
+    ['Probar la impresión', 'tag', '#/etiquetas', 'Abre el lote de ejemplo y simula la impresión, la verificación y la colocación.'],
+    ['Consultar y exportar existencias', 'report', '#/reportes', 'Selecciona una sucursal y descarga un CSV de las existencias por talla.'],
+  ];
+  const platform = demoRole === 'platform';
+  const scoped = view.context.scoped;
+  const visible = platform ? [] : scoped ? [trips[0], trips[3], trips[4]]
+    : view.context.canOperate ? trips : [trips[1], trips[2], trips[4]];
+  const step = ([label, icon, href, detail]) => {
+    const link = Button({ label, icon, href, trailing: 'arrow', kind: 'quiet' });
+    link.addEventListener('click', () => {
+      guide.close();
+      if (href === '#/reportes' && state.get().branch === ALL_BRANCHES) setBranch(view.context.branches[0].id);
+    });
+    return h('li', {}, link, h('p', {}, detail));
+  };
+  const guide = Drawer({ title: 'Guía de la demostración', content: h('div', { class: 'demo-guide' },
+    h('p', {}, 'Calzado Sendero es una empresa ficticia. Los cambios se comparten entre pantallas hasta que recargues la página.'),
+    visible.length > 0 && h('ul', { class: 'demo-guide-list' }, visible.map(step)),
+    Select({ id: 'demo-role', label: 'Rol de demostración', current: demoRole, values: demoRoles, onChange: role => {
+      const url = new URL(location.href);
+      url.searchParams.set('rol', role);
+      location.assign(routeHref(role === 'platform' ? '#/plataforma' : '#/inicio', url, true));
+    }}),
+    h('small', {}, 'Cambiar de rol o recargar la página restaura los datos de ejemplo.')),
+  actions: [Button({ id: 'demo-reset', label: 'Restablecer demo', onClick: () => ConfirmDialog({
+    title: 'Restablecer demostración', description: 'Se perderán las modificaciones de esta pestaña y se restaurarán los datos de ejemplo.',
+    confirmLabel: 'Restablecer', onConfirm: () => location.reload(),
+  }) }), !commercialDemo && Button({ id: 'demo-exit', label: 'Salir de demo', kind: 'quiet', onClick: () => {
+    guide.close();
+    handlers.exitDemo();
+  } })] });
 }
 
 function screen(view) {
@@ -513,15 +555,11 @@ function render(view) {
   const active = document.activeElement;
   const id = active?.id;
   const activeHref = active?.closest('.nav-link,.mobile-link')?.getAttribute('href');
-  const banner=view.demo && h('div',{class:'demo-note'},h('div',{},h('strong',{},'Modo demostración'),
-    h('span',{},'Datos de ejemplo para el catálogo y las operaciones.')),
-    Select({id:'demo-role',label:'Rol de demostración',current:demoRole,values:demoRoles,onChange:role=>{
-      const url=new URL(location.href);url.searchParams.set('rol',role);location.assign(routeHref(role==='platform'?'#/plataforma':'#/inicio',url,true));
-    }}), Button({ id: 'demo-reset', label: 'Restablecer demo', kind: 'quiet', onClick: () => ConfirmDialog({
-      title: 'Restablecer demostración', description: 'Se volverán a cargar las existencias, lecturas y operaciones de ejemplo.',
-      confirmLabel: 'Restablecer', onConfirm: () => location.reload(),
-    }) }), commercialDemo ? h('a',{class:'text-link',href:commercialReturn},'Volver al sitio') :
-      h('button',{id:'demo-exit',type:'button',class:'text-link',onclick:handlers.exitDemo},'Salir de demo'));
+  const banner = view.demo && h('aside', { class: 'demo-note', 'aria-label': 'Demostración' },
+    h('div', { class: 'demo-identity' }, h('strong', {}, 'Modo demostración'), h('span', {}, 'Datos de ejemplo')),
+    h('div', { class: 'demo-actions' },
+      Button({ id: 'demo-guide', label: 'Guía de la demo', kind: 'quiet', onClick: () => openDemoGuide(view) }),
+      commercialDemo && h('a', { class: 'text-link', href: commercialReturn }, 'Volver al sitio')));
   root.replaceChildren(AppShell({ routes:navigation(view), route: view.route, context: view.context, state: view, handlers, content:[banner,screen(view)] }));
   if (id) document.getElementById(id)?.focus({ preventScroll: true });
   else if (activeHref) [...root.querySelectorAll('a[href]')].find(item => item.getAttribute('href') === activeHref && item.offsetParent)?.focus({ preventScroll: true });

@@ -5,10 +5,10 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const captureWidths = [360, 390, 768, 1024, 1440, 1920];
-const extraWidths = [320, 375, 414];
+const extraWidths = [320, 375, 414, 430, 1280];
 const widths = [...captureWidths, ...extraWidths].sort((a, b) => a - b);
 const headings = [
-  'Resumen de inventario', 'Inventario', 'Escáner', 'Centro de revisión', 'Centro de revisión',
+  'Resumen de inventario', 'Inventario', 'Escáner', 'Centro de revisión', 'COS901',
   'Etiquetas', 'Movimientos', 'Integraciones', 'Reportes',
 ];
 
@@ -89,11 +89,17 @@ module.exports = async ({ send, evaluate, go, click, until, viewport, screenshot
   await waitForLanding();
   assert.equal(await evaluate('location.hash'), '#recorridos');
   await click('.header-actions .button');
-  assert.equal(await evaluate('location.hash'), '#contacto');
-  assert.ok(await evaluate("document.querySelector('#contacto').textContent.includes('pendiente de habilitarse') && !document.querySelector('form')"));
+  await until(() => evaluate("location.pathname==='/demo' && document.querySelector('h1')?.textContent==='Resumen de inventario'"));
+  await click('#demo-guide');
+  await until(() => evaluate("Boolean(document.querySelector('dialog[open] #demo-role'))"));
+  await click('.demo-guide a[href^="/demo/inventario/cos901-negro/fotos"]');
+  await until(() => evaluate(" Boolean(document.querySelector('.media-gallery')) && !document.querySelector('dialog[open]') "));
+  await click('.demo-note a');
+  await waitForLanding();
 
   const modules = await evaluate("[...document.querySelectorAll('.demo-index a')].map(link => link.getAttribute('href'))");
   assert.equal(modules.length, headings.length);
+  assert.equal(new Set(modules).size, modules.length);
   for (const [index, url] of modules.entries()) {
     await go(url);
     await until(() => evaluate('document.querySelector(".demo-note") && document.querySelector("h1")?.textContent === ' +

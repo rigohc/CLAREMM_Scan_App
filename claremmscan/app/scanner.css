@@ -7,6 +7,7 @@
 .scan-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(18rem, 1fr); align-items: start; gap: var(--space-md); }
 .scan-review-grid { grid-template-columns: minmax(14rem, .82fr) minmax(0, 1.55fr); }
 .scan-camera-location { display: none; }
+.scan-next-actions { padding-block-start: var(--space-xs); border-block-start: var(--border) solid var(--color-edge); }
 .scan-main, .scan-side { display: grid; gap: var(--space-md); min-width: 0; }
 .scan-panel, .scan-filters { display: grid; gap: var(--space-sm); min-width: 0; padding: var(--space-md); }
 .scan-panel-title { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); flex-wrap: wrap; }
@@ -129,6 +130,12 @@
   .scan-evidence { min-height: 13rem; }
   .scan-review-list .scan-list { max-height: 14rem; overflow-y: auto; }
   .scan-camera-actions .button--primary { flex: 1 1 100%; }
+  .scan-camera--active .scan-camera-actions {
+    position: sticky; z-index: 2; inset-block-end: var(--mobile-toolbar-offset);
+    padding: var(--space-xs); border-radius: var(--radius-control); background: var(--color-surface);
+    box-shadow: var(--shadow-navigation);
+  }
+  .scan-next-actions > .button { flex: 1 1 auto; }
 }
 @media (max-width: 370px) {
   .scan-panel, .scan-filters { padding: var(--space-sm); }

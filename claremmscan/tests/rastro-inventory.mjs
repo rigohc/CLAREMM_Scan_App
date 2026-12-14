@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
-import { buildSizeMatrix, productPresentation } from '../app/inventory-domain.mjs';
+import { buildSizeMatrix, listItem, productPresentation } from '../app/inventory-domain.mjs';
 import { demoProducts, memoryInventorySource } from '../app/inventory-demo.mjs';
 import { PHOTO_CACHE_MS, createInventoryRepository, supabaseInventorySource } from '../app/inventory-repository.mjs';
 
@@ -15,6 +15,12 @@ const context = {
 };
 const listOptions = (query, branch = 'all', filters = {}) => ({ filters: { query, ...filters }, branch });
 const dataset = demoProducts();
+const stockStates = [{ ...dataset[0], variants: [] }, { ...dataset[0], variants: undefined },
+  { ...dataset[0], variants: [{ size: '17.5', levels: [{ branch_id: 'demo-jrz', quantity: null }] }] }];
+assert.deepEqual(stockStates.map(product => {
+  const row = listItem(product, context.branches);
+  return [row.stockState, row.pairs];
+}), [['known', 0], ['pending', null], ['unknown', null]]);
 const memorySource = memoryInventorySource({ catalog: () => dataset });
 let count = 0;
 let online = true;

@@ -32,7 +32,7 @@
       </nav>
       <div class="header-actions">
         <a class="plain" href="/login">Iniciar sesión</a>
-        <a class="button button-accent" href="#contacto">Solicitar demo</a>
+        <a class="button button-accent" href="/demo?origen=comercial">Probar la demo</a>
       </div>
     </div>
   </header>
@@ -41,11 +41,11 @@
     <section class="hero dark" id="producto" aria-labelledby="hero-title">
       <div class="wrap hero-layout">
         <div class="hero-copy">
-          <p class="eyebrow" lang="en">Intelligent Inventory Platform</p>
+          <p class="eyebrow">Inventario para calzado y ropa</p>
           <h1 id="hero-title">Tu inventario.<br><span>Bajo control.</span></h1>
-          <p class="hero-description">Captura etiquetas, consulta existencias por sucursal y rastrea cada movimiento hasta su origen.</p>
+          <p class="hero-description">Escanea etiquetas y confirma entradas. Consulta existencias por talla, corrida y sucursal.</p>
           <div class="actions">
-            <a class="button button-accent" href="/demo?origen=comercial">Explorar la demo</a>
+            <a class="button button-accent" href="/demo?origen=comercial">Abrir demo sin cuenta</a>
             <a class="button button-outline" href="#recorridos">Ver recorridos</a>
           </div>
         </div>
@@ -87,15 +87,14 @@
       <div class="wrap">
         <div class="section-head">
           <h2 id="capabilities-title">Una plataforma para toda la operación.</h2>
-          <p>Seis capacidades para trabajar con el mismo catálogo, las mismas sucursales y los mismos movimientos.</p>
         </div>
         <ul class="capability-list">
-          <li><h3>Rastro Capture</h3><p>Usa cámara, fotos o entrada manual. Revisa las lecturas e identifica las que necesitan validación.</p></li>
-          <li><h3>Rastro Inventory</h3><p>Consulta fichas, corridas, medias tallas y existencias por sucursal.</p></li>
-          <li><h3>Rastro Trace</h3><p>Sigue el movimiento hasta su sesión, foto, usuario y ubicación registrada.</p></li>
-          <li><h3>Rastro Labels</h3><p>Genera lotes, prepara la impresión y registra la verificación y colocación.</p></li>
-          <li><h3>Rastro Operations</h3><p>Prepara cargas por sucursal, consulta recibos y descarga reportes de existencias.</p></li>
-          <li><h3>Rastro Connect</h3><p>Compara existencias con cortes de SAZ obtenidos por archivo y registra la revisión.</p></li>
+          <li><h3>Captura</h3><p>Usa cámara, fotos o entrada manual. Corrige las lecturas antes de confirmar una entrada.</p></li>
+          <li><h3>Inventario</h3><p>Consulta fichas, corridas, tallas y ubicaciones por sucursal.</p></li>
+          <li><h3>Trazabilidad</h3><p>Sigue el movimiento hasta su sesión, foto, usuario y ubicación registrada.</p></li>
+          <li><h3>Etiquetas</h3><p>Genera lotes, prepara la impresión y registra la verificación y colocación.</p></li>
+          <li><h3>Reportes</h3><p>Consulta y exporta existencias por estilo y talla.</p></li>
+          <li><h3>Conciliación SAZ</h3><p>Compara existencias con un corte de SAZ y registra la revisión.</p></li>
         </ul>
       </div>
     </section>
@@ -133,7 +132,7 @@
           <p class="eyebrow">Demostración interactiva</p>
           <h2 id="demo-title">Prueba Rastro a tu ritmo.</h2>
         </div>
-        <p>Explora Calzado Sendero y sus dos sucursales ficticias. La sesión usa datos de ejemplo y se reinicia al recargar.</p>
+        <p>Explora Calzado Sendero y sus dos sucursales ficticias. Abre la guía dentro de la demo para elegir un recorrido o restaurar los datos.</p>
       </div>
       <div class="split demos">
         <div class="guides">
@@ -156,11 +155,11 @@
         <nav class="demo-index" aria-label="Módulos de la demo">
           <h3>Ir a un módulo</h3>
           <ul>
-            <li><a href="/demo?origen=comercial">Dashboard</a></li>
+            <li><a href="/demo?origen=comercial">Resumen</a></li>
             <li><a href="/demo/inventario?origen=comercial">Inventario</a></li>
             <li><a href="/demo/escaner?origen=comercial">Escáner</a></li>
             <li><a href="/demo/revision?origen=comercial">Revisión</a></li>
-            <li><a href="/demo/revision?origen=comercial">Trazabilidad</a></li>
+            <li><a href="/demo/inventario/cos901-negro/fotos?origen=comercial">Galería de producto</a></li>
             <li><a href="/demo/etiquetas?origen=comercial">Etiquetas</a></li>
             <li><a href="/demo/movimientos?origen=comercial">Movimientos</a></li>
             <li><a href="/demo/integraciones?origen=comercial">Integraciones</a></li>
@@ -178,7 +177,6 @@
           <details><summary>¿La demo usa cámara, IA o impresora reales?</summary><p>La demo usa fotos sintéticas, reconocimiento simulado e impresión de muestra. Cámara, lectura OCR y colocación física se prueban en un piloto autorizado.</p></details>
           <details><summary>¿Cómo se usa con SAZ?</summary><p>Exportas un reporte de existencias de SAZ, lo cargas en Rastro y revisas las diferencias. El flujo de conciliación se realiza por archivo.</p></details>
           <details><summary>¿Qué pasa si se pierde la conexión?</summary><p>En la aplicación, la captura puede quedar pendiente en el dispositivo. Al recuperar la red se sincroniza y se muestra el recibo tras la confirmación del servidor.</p></details>
-          <details><summary>¿Cuál es la disponibilidad actual?</summary><p>La demo es explorable. Rastro es candidata para pruebas de preproducción. Sigue pendiente la validación de equipos físicos y la aprobación comercial.</p></details>
         </div>
       </div>
     </section>
@@ -186,13 +184,12 @@
     <section class="section contact" id="contacto" aria-labelledby="contact-title">
       <div class="wrap split">
         <div>
-          <p class="eyebrow">Contacto comercial</p>
-          <h2 id="contact-title">Solicitar demostración.</h2>
+          <h2 id="contact-title">Explora el inventario de Calzado Sendero.</h2>
         </div>
         <div>
           <!-- commercial contact -->
-          <p>El canal para solicitar una demostración acompañada está pendiente de habilitarse.</p>
-          <a class="button button-solid" href="/demo?origen=comercial">Explorar por mi cuenta</a>
+          <p>Prueba una captura, consulta la ficha y descarga las existencias de una sucursal.</p>
+          <a class="button button-solid" href="/demo?origen=comercial">Abrir demo sin cuenta</a>
           <!-- commercial contact end -->
         </div>
       </div>
@@ -203,11 +200,10 @@
     <div class="wrap footer-row">
       <div>
         <a class="brand" href="#inicio"><img src="/app/icon.svg" width="38" height="38" alt="">Rastro</a>
-        <p lang="en">Intelligent Inventory Platform</p>
       </div>
       <nav aria-label="Pie de página">
         <a href="#preguntas">Preguntas frecuentes</a>
-        <a href="#contacto">Contacto comercial</a>
+        <a href="#recorridos">Recorridos de la demo</a>
         <a href="/login">Iniciar sesión</a>
       </nav>
     </div>

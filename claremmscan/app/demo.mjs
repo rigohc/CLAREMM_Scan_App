@@ -5,7 +5,7 @@ import { demoProducts, demoRuns, memoryInventorySource } from './inventory-demo.
 import { classify, createCapture, labelQueue, timestamp } from './scan-domain.mjs';
 import { flattenLabels, templates } from './labels-domain.mjs';
 import { colorKey, runStyleKey, sizeKey, styleKey } from './inventory-domain.mjs';
-import { dynamicSizeKey, isDynamicType, productCategory } from './size-runs.mjs';
+import { dynamicSizeKey, inventoryUnit, isDynamicType, productCategory } from './size-runs.mjs';
 
 const branches = [
   { id: 'demo-jrz', code: 'JUAREZ', name: 'Juárez de muestra' },
@@ -208,15 +208,17 @@ export function createDemo(role = 'admin') {
     if (!allowedBranch(branch)) return [];
     return catalog.flatMap(item=>{
       const sizes=new Map();
+      const type = productCategory(item);
       for(const variant of item.variants) {
         const size=normalizeSize(item,variant.size);
-        let level=variant.levels.find(row=>row.branch_id===branch);
-    if (!level) { level={branch_id:branch,quantity:0}; variant.levels.push(level); }
+        const level=variant.levels.find(row=>row.branch_id===branch);
         if(!level?.quantity) continue;
         const previous=sizes.get(size);
         sizes.set(size,{product:item.id,variant:variant.id,style:item.estilo,color:item.color,brand:item.marca,
           run:item.corrida,size,pairs:(previous?.pairs||0)+level.quantity,external:item.registry.length?1:0,
-          registered:!!item.registry.length,state:item.estado,record:item});
+          registered:!!item.registry.length,state:item.estado,record:item,type,unit:inventoryUnit(type),
+          sizeSystem:item.size_run?.size_system || 'MX',material:item.acabado || item.material,
+          barcode:item.codigo_barras,price:item.precio});
       }
       return [...sizes.values()];
     }).sort((a,b)=>a.product.localeCompare(b.product)||a.size.localeCompare(b.size));
@@ -475,13 +477,19 @@ export function createDemo(role = 'admin') {
     }
   }
   operations.physicalReport = async (branch, cursor, _signal, limit) => physical.report(branch, cursor, limit);
+  const allowedToEdit = !context.scoped && ['admin','editor'].includes(context.role);
   const mediaWriter = context.canOperate ? {
     galleryOnly: true, galleryAllowed: Boolean(gallery.writer), physicalAllowed: true,
-    managementAllowed: !context.scoped && ['admin','editor'].includes(context.role),
-    receipt: intent => ['management','reference'].includes(intent.kind) ? managementReceipts.get(intent.eventId)?.receipt
+    managementAllowed: allowedToEdit, priceAllowed: allowedToEdit,
+    receipt: intent => ['management','reference','price'].includes(intent.kind) ? managementReceipts.get(intent.eventId)?.receipt
       : (intent.kind === 'physical' ? physical.writer : gallery.writer).receipt(intent),
-    commit: (intent, ...args) => ['management','reference'].includes(intent.kind) ? manage(intent, args[3])
-      : (intent.kind === 'physical' ? physical.writer : gallery.writer).commit(intent, ...args),
+    commit: (intent, ...args) => {
+      const branch = args[3];
+      if (intent.kind === 'price') return manage({ ...intent, action: 'price', price: intent.value },
+        branch === ALL_BRANCHES ? context.branches[0].id : branch);
+      if (['management','reference'].includes(intent.kind)) return manage(intent, branch);
+      return (intent.kind === 'physical' ? physical.writer : gallery.writer).commit(intent, ...args);
+    },
   } : null;
   return {context,source:lookup,mediaWriter,store,seed,seedScanner,writeScan,operations,labels,demoEvidence,demoTenant,recognition,dynamicCatalog,dashboard};
 }

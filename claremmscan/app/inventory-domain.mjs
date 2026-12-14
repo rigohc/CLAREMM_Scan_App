@@ -123,6 +123,15 @@ export function integrationStatus(product) {
   return { key: 'pending', label: 'Pendiente en SAZ', tone: 'warning' };
 }
 
+function stockQuantity(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+  const quantity = Number(value);
+  return Number.isFinite(quantity) && quantity >= 0 ? quantity : null;
+}
+
+const addStock = (sum, quantity) => sum === null || quantity === null ? null : sum + quantity;
+const stockTotal = quantities => quantities.reduce(addStock, 0);
+
 export function listItem(product, branches, requestedSize = '') {
   const allowed = new Set(branches.map(branch => branch.id));
   const run = runsCore().parseCorridaText(product.corrida, product.linea);
@@ -131,23 +140,29 @@ export function listItem(product, branches, requestedSize = '') {
   let pairs = 0;
   let outsidePairs = 0;
   let requestedPairs = 0;
+  let stockUnknown = false;
   const sizes = new Set();
-  for (const variant of product.variants || []) {
+  for (const variant of stockKnown ? product.variants : []) {
     const normalized = dynamic ? dynamicSizeKey(variant.size) : sizeKey(variant.size);
     const inside = dynamic || !run.valid || runsCore().corridaContainsSize(run, normalized);
-    for (const level of variant.levels) {
-      if (!allowed.has(level.branch_id) || level.quantity <= 0) continue;
+    if (!Array.isArray(variant.levels)) stockUnknown = true;
+    for (const level of Array.isArray(variant.levels) ? variant.levels : []) {
+      if (!allowed.has(level.branch_id)) continue;
+      const quantity = stockQuantity(level.quantity);
+      if (quantity === null) stockUnknown = true;
+      if (!quantity) continue;
       if (inside) {
-        if (requestedSize && normalized === requestedSize) requestedPairs += Number(level.quantity);
-        pairs += Number(level.quantity);
+        if (requestedSize && normalized === requestedSize) requestedPairs += quantity;
+        pairs += quantity;
         if (normalized) sizes.add(normalized);
-      } else outsidePairs += Number(level.quantity);
+      } else outsidePairs += quantity;
     }
   }
   const sazPairs = (product.registry || []).reduce((total, registry) =>
-    total + (registry.reported || []).reduce((sum, level) => sum + Number(level.quantity), 0), 0);
-  return { ...product, pairs: stockKnown ? pairs : null, outsidePairs, sazPairs, sizeCount: sizes.size,
-    integration: integrationStatus(product), ...(requestedSize && { requestedSize, requestedPairs: stockKnown ? requestedPairs : null }) };
+    total + (registry.reported || []).reduce((sum, level) => sum + (stockQuantity(level.quantity) ?? 0), 0), 0);
+  const stockState = !stockKnown ? 'pending' : stockUnknown ? 'unknown' : 'known';
+  return { ...product, stockState, pairs: stockState === 'known' ? pairs : null, outsidePairs, sazPairs, sizeCount: sizes.size,
+    integration: integrationStatus(product), ...(requestedSize && { requestedSize, requestedPairs: stockState === 'known' ? requestedPairs : null }) };
 }
 
 function rowRun(product, allRuns) {
@@ -206,40 +221,41 @@ export function buildSizeMatrix(presentation, branches) {
       const quantities = observed.get(size) || branches.map(() => 0);
       for (const level of variant.levels || []) {
         const index = branches.findIndex(branch => branch.id === level.branch_id);
-        if (index >= 0) quantities[index] += Number(level.quantity);
+        if (index >= 0) quantities[index] = addStock(quantities[index], stockQuantity(level.quantity));
       }
       observed.set(size, quantities);
     }
     const materialize = (size, note = '') => {
       const quantities = observed.get(size) || branches.map(() => 0);
-      return { size, quantities, total: quantities.reduce((sum, value) => sum + value, 0), note };
+      return { size, quantities, total: stockTotal(quantities), note };
     };
     const sizes = run?.size_values || [];
     const rows = sizes.map(size => materialize(size));
     const discrepancy = [...observed.keys()].filter(size => !sizes.includes(size)).map(size => materialize(size, 'Fuera de la corrida'));
-    const totals = branches.map((_, index) => rows.reduce((sum, row) => sum + row.quantities[index], 0));
-    return { rows, discrepancy, totals, total: totals.reduce((sum, value) => sum + value, 0), unit: 'pieza' };
+    const totals = branches.map((_, index) => stockTotal(rows.map(row => row.quantities[index])));
+    return { rows, discrepancy, totals, total: stockTotal(totals), unit: 'pieza' };
   }
   const branchIds = new Set(branches.map(branch => branch.id));
   const observed = new Map();
   for (const product of products) {
     const exact = rowRun(product, runs);
     for (const variant of product.variants || []) {
-      const size = sizeKey(variant.size) || String(variant.size);
+      const size = sizeKey(variant.size) || String(variant.size ?? '').trim() || 'Talla sin dato';
       if (!observed.has(size)) observed.set(size, { size, quantities: new Map(), origins: new Set(), records: 0 });
       const entry = observed.get(size);
       entry.records++;
       if (exact && runsCore().corridaContainsSize(exact, size)) entry.origins.add(exact.id);
-      for (const level of variant.levels) {
+      for (const level of variant.levels || []) {
         if (!branchIds.has(level.branch_id)) continue;
-        entry.quantities.set(level.branch_id, (entry.quantities.get(level.branch_id) || 0) + Number(level.quantity));
+        const previous = entry.quantities.has(level.branch_id) ? entry.quantities.get(level.branch_id) : 0;
+        entry.quantities.set(level.branch_id, addStock(previous, stockQuantity(level.quantity)));
       }
     }
   }
   const empty = size => ({ size, quantities: new Map(), records: 0 });
   const materialize = entry => {
-    const quantities = branches.map(branch => entry.quantities.get(branch.id) || 0);
-    return { size: entry.size, quantities, total: quantities.reduce((sum, value) => sum + value, 0), records: entry.records, note: entry.note || '' };
+    const quantities = branches.map(branch => entry.quantities.has(branch.id) ? entry.quantities.get(branch.id) : 0);
+    return { size: entry.size, quantities, total: stockTotal(quantities), records: entry.records, note: entry.note || '' };
   };
   const discrepancy = [];
   const bySize = new Map();
@@ -265,6 +281,6 @@ export function buildSizeMatrix(presentation, branches) {
       }));
     }
   }
-  const totals = branches.map((_, index) => rows.reduce((sum, row) => sum + row.quantities[index], 0));
-  return { rows, discrepancy: discrepancy.map(materialize), totals, total: totals.reduce((sum, value) => sum + value, 0) };
+  const totals = branches.map((_, index) => stockTotal(rows.map(row => row.quantities[index])));
+  return { rows, discrepancy: discrepancy.map(materialize), totals, total: stockTotal(totals) };
 }

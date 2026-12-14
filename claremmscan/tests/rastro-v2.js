@@ -15,7 +15,7 @@ let cloudFixture;
 let saasFixture;
 let developmentWorker;
 let releaseFixture;
-const sizes = [320, 360, 375, 390, 414, 768, 1024, 1280, 1440, 1920];
+const sizes = [320, 360, 375, 390, 414, 430, 768, 1024, 1280, 1440, 1920];
 const screenshots = new Set([360, 390, 768, 1024, 1280, 1440, 1920]);
 function isolatedConfig() {
   const url = process.env.RASTRO_LOCAL_SUPABASE_URL;
@@ -567,6 +567,7 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('dialog[open] #drawer-branch')"));
     await click('dialog[open] .overlay-heading button');
     await until(() => evaluate("!document.querySelector('dialog[open]')"));
+    await click('#demo-guide');
     await click('#demo-exit');
     await until(() => evaluate("document.querySelector('dialog[open]')?.textContent.includes('Salir de la demostración')"));
     await click('dialog[open] .overlay-actions button');
@@ -888,9 +889,10 @@ async function run() {
     await ready('Centro de revisión');
     await until(() => evaluate("document.body.textContent.includes('RS310')"));
     await saveScreen('demo-ropa');
+    await click('#demo-guide');
     await click('#demo-reset');
-    await until(() => evaluate("document.querySelector('dialog[open]')?.textContent.includes('Restablecer demostración')"));
-    await click('dialog .overlay-actions button:last-child');
+    await until(() => evaluate("[...document.querySelectorAll('dialog[open]')].at(-1)?.textContent.includes('Restablecer demostración')"));
+    await click('dialog[open]:last-of-type .overlay-actions button:last-child');
     await until(() => evaluate("document.body.textContent.includes('COS901') && !document.body.textContent.includes('RS310')"));
     assert.ok(await evaluate("performance.getEntriesByType('resource').every(entry => !/supabase[.]co|[/]rest[/]v1[/]|[/]api[/]supabase-config/.test(entry.name))"));
 

@@ -467,7 +467,7 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
           onChange: value => { report = value; resetAndLoad(); },
         })),
         h('div', { class: 'operations-actions' },
-          report === 'stock' && service.stockRecords && Button({ label: 'Descargar Excel estructurado', kind: 'primary',
+          !context.demo && report === 'stock' && service.stockRecords && Button({ label: 'Descargar Excel estructurado', kind: 'primary',
             disabled: busy || !activeBranch() || !view.online, onClick: () => downloadStock('structured') }),
           report === 'stock' && service.physicalReport && Button({ label: 'Exportar ubicaciones', icon: 'download',
             disabled: busy || !activeBranch() || !view.online, onClick: downloadLocations }),
@@ -475,7 +475,8 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
             disabled: busy || !activeBranch() || !view.online, onClick: () => downloadToday() }),
           report === 'stock' && service.dailyPhotos && Button({ label: 'Exportar fotos de producto de hoy', icon: 'download',
             disabled: busy || !view.online, onClick: () => downloadToday(true) }),
-          Button({ label: 'Descargar CSV', disabled: busy || !entries.length || !view.online, onClick: () => downloadStock() }),
+          Button({ label: 'Descargar CSV', kind: context.demo ? 'primary' : 'secondary',
+            disabled: busy || !entries.length || !view.online, onClick: () => downloadStock() }),
           !reportsOnly && !context.demo && report === 'pending' && activeBranch()?.code === 'JUAREZ' && Button({
             label: 'Excel de fichas SAZ', disabled: busy || !entries.length, onClick: () => downloadStock('saz'),
           }))),
@@ -486,10 +487,11 @@ export function createOperationsView({ service, context, onBranch, onChange, rep
           entries.map(row => {
             const status = row.registered ? 'Vinculada' : /precargado/i.test(row.state + row.source) ? 'Precargada' : 'Sin vínculo';
             const unit = row.unit === 'pieza' ? ['pieza', 'piezas'] : ['par', 'pares'];
-            const quantity = mixedUnits ? row.pairs + ' ' + unit[Number(row.pairs) === 1 ? 0 : 1] : row.pairs;
+            const known = row.pairs != null && row.pairs !== '' && Number.isFinite(Number(row.pairs));
+            const quantity = !known ? 'Sin dato' : mixedUnits ? row.pairs + ' ' + unit[Number(row.pairs) === 1 ? 0 : 1] : row.pairs;
             return [h('div', {}, context.scoped&&!context.demo ? h('strong',{},row.style) : h('a', { href: productHref(row.product) }, row.style), h('small', {}, row.color)), row.size || '—',
               ...(registered ? [status,row.external,row.reference] : [quantity,
-                ...(pending ? [status,row.external,row.pairs - row.external] : [row.brand,row.run])])];
+                ...(pending ? [status,row.external,known && row.external != null ? row.pairs - row.external : null] : [row.brand,row.run])])];
           }), 'Existencias por talla')
           : !busy && EmptyState({ title: activeBranch() ? 'Sin registros en este alcance' : 'Selecciona una sucursal', icon: 'report' }), pager()),
       !reportsOnly && h('section', { class: 'panel operations-panel' }, h('h2', {}, 'Historial y diferencias'),
