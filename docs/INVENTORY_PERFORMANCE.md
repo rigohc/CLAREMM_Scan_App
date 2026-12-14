@@ -45,3 +45,14 @@ La consulta autenticada del corte de Nuevo León leyó sus posiciones en 783 ms 
 La comprobación del navegador aisló una segunda causa. Al recibir el historial sincronizado del escáner, se invalidaba la lectura del conteo y se perdía la solicitud de ir a la última página. La corrección reinicia el conteo con las existencias actualizadas y mantiene la solicitud activa para el mismo filtro. En la verificación previa a publicar, con el código actualizado en un navegador aislado y datos de lectura de producción, la página 46 abrió en 6 962 ms desde la solicitud mientras el total estaba pendiente. Después se recuperó la primera página en el orden del Excel. Una regresión automatizada reproduce la cancelación del primer conteo durante el refresco y comprueba que el segundo permite abrir la página final.
 
 Vercel entregó los archivos del commit `1809e87` y la prueba autenticada de producción confirmó la misma navegación. La primera página en orden del Excel abrió en 1 765 ms. Ir a la página 46 desde el conteo pendiente tomó 6 989 ms. El retorno a la primera página recuperó el orden esperado. También se abrieron el editor de precio y la cámara. Las pruebas terminaron en solo lectura.
+
+## Fase 10.4 · Lecturas compatibles y ensayo SQL
+
+La candidata aplica talla, filtros operativos y ubicación desde el buscador. Usa una sola consulta para combinaciones selectivas de marca y color, aplaza lecturas complementarias hasta que se muestran y conserva resultados recientes al escribir. Nuevo León mantiene el orden del Excel y recupera menos fichas completas en la primera ventana. El navegador puede mostrar el saldo de la talla junto al saldo total.
+
+La auditoría actual usa una cuenta de empresa bajo RLS y mide por separado la consulta, el navegador y el uso de la demo. El estilo literal `000034` tardó 17 ms en PostgreSQL, frente al agotamiento de tiempo al aplicar la función normalizadora en el filtro directo. La lectura de una tanda del Excel tardó 196 ms en PostgreSQL. Los costos acumulados del corte, los límites de las pruebas y el ensayo de políticas e índices están en los documentos de la fase.
+
+- [Arquitectura de búsqueda](SEARCH_ENGINE_ARCHITECTURE.md)
+- [Auditoría de PostgreSQL](POSTGRES_PERFORMANCE_AUDIT.md)
+- [Mediciones](SEARCH_BENCHMARKS.md)
+- [Escalabilidad y publicación](SCALABILITY_REPORT.md)

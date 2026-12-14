@@ -1,23 +1,24 @@
 import { openBulkCatalog } from './bulk-catalog.mjs';
 import { openCatalogReferences, openInactiveCatalog } from './catalog-admin.mjs';
-import { openCatalogPhotoExport } from './catalog-photo-export.mjs';
 import { openCatalogEditor } from './catalog-management.mjs';
-import { openPhotoSearch } from './inventory-photo-search.mjs';
 import { locationInputs, openPhysicalEditor } from './physical-inventory.mjs';
 import { locationFields, locationLabel } from './physical-domain.mjs';
 import { navigate as navigateRoute } from './navigation.mjs';
 import { BranchSelector, Button, ConfirmDialog, DataTable, Drawer, EmptyState, ErrorState, Icon, Input, PageHeader, SearchInput, Select, Skeleton, StatusBadge, Toast, h, replaceContents } from './components.mjs';
-import { defaultFilters, EXCEL_ORDER, INVENTORY_PAGE_SIZES, INVENTORY_SEARCH_DELAY, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
-import { inventoryUnit, isDynamicType, productCategory } from './size-runs.mjs';
+import { defaultFilters, EXCEL_ORDER, INVENTORY_PAGE_SIZES, INVENTORY_QUERY_BUDGET, fieldsForQuery, inventorySearchDelay, normalizeFilters, ORDER_OPTIONS, PAGE_SIZE } from './inventory-domain.mjs';
+import { inventoryUnit, isDynamicType, productCategory, productTypes } from './size-runs.mjs';
 import { productHref } from './inventory-repository.mjs';
 import { ProductDetail, ProductIntegrationStatus, formatPairs, formatPrice, openInventoryPrice } from './product.mjs';
 import { CaptureProductPhoto } from './product-photo.mjs';
 import { photoLoader, ProductPhoto } from './product-media.mjs';
-import { userError } from './errors.mjs';
+import { errorKind, userError } from './errors.mjs';
 
 const inventoryFilters = [
   ['marca', 'Marca', 'Ej. MIRLO'], ['color', 'Color', 'Ej. NEGRO'], ['linea', 'Línea', 'Ej. NIÑAS'],
-  ['sublinea', 'Sublínea', 'Ej. BOTA'], ['size', 'Talla', 'Ej. 21.5'],
+  ['sublinea', 'Sublínea', 'Ej. BOTA'], ['size', 'Talla', 'Ej. 21.5 o XL'],
+  ['acabado', 'Acabado', 'Ej. LISO'], ['material', 'Material', 'Ej. PIEL'],
+  ['proveedor', 'Proveedor', ''], ['corrida', 'Corrida', 'Ej. 21.5-27.0'],
+  ['minPrice', 'Precio mínimo', ''], ['maxPrice', 'Precio máximo', ''],
 ];
 const sazFilters = [{ id: 'all', name: 'Todos los estados' }, { id: 'pending', name: 'Pendientes SAZ' }, { id: 'loaded', name: 'En SAZ' }];
 
@@ -56,6 +57,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
   let visiblePhotos;
   let loadPhoto;
   let mediaPage;
+  let complementaryData;
+  let countDelay;
   let physical = false;
   let bulkReady = false;
   let physicalPage;
@@ -84,11 +87,15 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
     onClick: () => { managementDialog = openCatalogEditor({ repository, context, branch, onSaved: (id,options) => navigateRoute(productHref(id)+(options.photos?'/fotos':'')) }); } });
   createButton.hidden = !(context.offline && repository.catalogDraftAllowed);
   const lookupButton = recognition && Button({ id: 'inventory-photo-search', label: 'Buscar por foto', icon: 'camera', iconOnly: true,
-    onClick: () => {
-      photoSearchDialog = openPhotoSearch({ recognition, repository, context, branch, onOpen: (id, price) => {
-        if (price) repository.suggestPrice(id, price);
-        navigate(id);
-      } });
+    onClick: async () => {
+      try {
+        const { openPhotoSearch } = await import('./inventory-photo-search.mjs');
+        if (!panel.isConnected || photoSearchDialog?.open) return;
+        photoSearchDialog = openPhotoSearch({ recognition, repository, context, branch, onOpen: (id, price) => {
+          if (price) repository.suggestPrice(id, price);
+          navigate(id);
+        } });
+      } catch (error) { Toast({ tone: 'error', message: userError(error, 'abrir la búsqueda por foto') }); }
     } });
   if (repository.managementEditable) void repository.managementReady().then(ready => { createButton.hidden = !ready; }).catch(() => {});
   const draftsButton=repository.catalogDraftAllowed && Button({ label:'Borradores de catálogo',kind:'quiet',onClick:async () => {
@@ -106,7 +113,12 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
   const openImport = ids => {
     managementDialog = openBulkCatalog({ repository, context, branch, ids, onSaved: () => { resetPage(); load(); } });
   };
-  const exportPhotos = ids => { managementDialog = openCatalogPhotoExport({ repository, ids, branch, filters }); };
+  const exportPhotos = async ids => {
+    try {
+      const { openCatalogPhotoExport } = await import('./catalog-photo-export.mjs');
+      if (panel.isConnected && !managementDialog?.open) managementDialog = openCatalogPhotoExport({ repository, ids, branch, filters });
+    } catch (error) { Toast({ tone: 'error', message: userError(error, 'abrir la exportación de fotografías') }); }
+  };
   if (repository.managementEditable) void repository.managementReady().then(ready => {
     if (ready) {
       managementTools.hidden = false;
@@ -133,9 +145,10 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
       resetPage();
       request?.abort();
       clearTimeout(debounce);
-      if (!value.trim() || repository.peekList({ filters, branch, mode, pageSize })) { load(); return; }
+      const delay = inventorySearchDelay(value);
+      if (!delay || repository.peekList({ filters, branch, mode, pageSize })) { load(); return; }
       setSearchStatus('Escribiendo…', true);
-      debounce = setTimeout(load, INVENTORY_SEARCH_DELAY);
+      debounce = setTimeout(load, delay);
     } });
   query.append(searchStatus);
   const input = query.querySelector('input');
@@ -143,7 +156,19 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
     if (event.key === 'Enter') {
       event.preventDefault();
       completeSearch();
+    } else if (event.key === 'ArrowDown' && !results.inert) {
+      const first = results.querySelector('.inventory-open-product');
+      if (first) { event.preventDefault(); first.focus(); }
     }
+  });
+  results.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { input.focus(); return; }
+    if (!['ArrowUp','ArrowDown'].includes(event.key)) return;
+    const links = [...results.querySelectorAll('.inventory-open-product')];
+    const index = links.indexOf(event.target);
+    if (index === -1) return;
+    event.preventDefault();
+    (links[index + (event.key === 'ArrowDown' ? 1 : -1)] || input).focus();
   });
   let lastData;
   let quickId;
@@ -153,6 +178,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
     cursors = [null];
     total = null;
     countFailed = jumpToEnd = false;
+    clearTimeout(countDelay);
     counting?.abort();
     counting = latestOptions = null;
     searchMatch = searchStyles = undefined;
@@ -195,6 +221,12 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
           h('input', { class: 'inventory-check', type: 'checkbox', checked: draft.brandExact,
             onchange: event => { draft.brandExact = event.target.checked; } }), 'Coincidencia exacta de marca'),
       ]),
+      Select({ id: 'inventory-filter-type', label: 'Tipo de producto', current: draft.productType,
+        values: [{ id: '', name: 'Todos los tipos' }, ...Object.entries(productTypes).map(([id,name]) => ({ id, name }))],
+        onChange: value => { draft.productType = value; } }),
+      Select({ id: 'inventory-filter-availability', label: 'Existencia', current: draft.availability,
+        values: [{ id: 'all', name: 'Predeterminada' }, { id: 'positive', name: 'Con existencia' }, { id: 'empty', name: 'Sin existencia' }],
+        onChange: value => { draft.availability = value; } }),
       physical && locationGroup,
       Select({ id: 'inventory-filter-saz', label: 'Estado SAZ', values: sazFilters, current: draft.saz, onChange: value => { draft.saz = value; } }));
     const drawer = Drawer({ title: 'Filtros de inventario', content: form, actions: [
@@ -214,7 +246,8 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
 
   function renderControls() {
     const activeFilters = [...inventoryFilters, ...(physical ? locationFields : [])].filter(([key]) => filters[key]);
-    const count = activeFilters.length + Number(filters.unlocated) + (filters.saz !== 'all' ? 1 : 0);
+    const count = activeFilters.length + Number(filters.unlocated) + Number(filters.saz !== 'all') +
+      Number(Boolean(filters.productType)) + Number(filters.availability !== 'all');
     tools.replaceChildren(
       Button({ id: 'inventory-table-view', label: 'Vista de tabla', icon: 'menu', iconOnly: true, pressed: display === 'table',
         onClick: () => switchView('table') }),
@@ -239,7 +272,11 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
           if (lastData) renderResults(lastData);
         } }),
       filters.saz !== 'all' && Button({ label: sazFilters.find(item => item.id === filters.saz).name,
-        trailing: 'close', kind: 'quiet', onClick: () => updateFilters({ saz: 'all' }) }));
+        trailing: 'close', kind: 'quiet', onClick: () => updateFilters({ saz: 'all' }) }),
+      filters.productType && Button({ label: productTypes[filters.productType], trailing: 'close', kind: 'quiet',
+        onClick: () => updateFilters({ productType: '' }) }),
+      filters.availability !== 'all' && Button({ label: filters.availability === 'positive' ? 'Con existencia' : 'Sin existencia',
+        trailing: 'close', kind: 'quiet', onClick: () => updateFilters({ availability: 'all' }) }));
   }
   function switchView(next) {
     display = next;
@@ -251,6 +288,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
   function setSearchStatus(message, stale = false) {
     searchStatus.textContent = message;
     results.inert = stale;
+    status.inert = stale;
     pagination.inert = stale;
     results.classList.toggle('inventory-results--pending', stale);
     results.setAttribute('aria-busy', String(stale));
@@ -373,12 +411,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
 
   function priceCell(row) {
     const price = formatPrice(row.precio, context.organization?.currency);
-    if (!repository.priceEditable || isDynamicType(productCategory(row))) return price;
+    if (!repository.priceEditable || row.pairs === null || isDynamicType(productCategory(row))) return price;
     return h('button', { type: 'button', class: 'inventory-price-action', onclick: () => void editPrice(row),
       'aria-label': 'Actualizar precio de ' + row.estilo + ' ' + row.color }, price);
   }
 
   function photoAction(row) {
+    if (row.pairs === null) return null;
     return Button({ label: 'Tomar foto', icon: 'camera', kind: 'quiet', title: 'Tomar foto de ' + row.estilo + ' ' + row.color,
       onClick: () => {
         closeCatalogAction();
@@ -387,12 +426,17 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
       } });
   }
   function thumbnail(row, card = false) {
-    const pageMedia = mediaPage;
+    const photoSignal = visiblePhotos.signal;
+    const data = lastData;
     return ProductPhoto({ product: row, path: row.imagen, detailPath: row.image_detail, repository, signal: visiblePhotos.signal,
-      resolve: () => pageMedia.then(paths => {
-        const media = paths.get(row.id);
-        return media && { path: card ? media.small : media.thumbnail, detailPath: media.detail };
-      }), load: loadPhoto, pending: pendingPhotos.has(row.id), className: 'inventory-thumbnail' });
+      resolve: () => {
+        photoSignal.throwIfAborted();
+        mediaPage ??= repository.mediaCards(data.rows.map(item => item.id), photoSignal).catch(() => new Map());
+        return mediaPage.then(paths => {
+          const media = paths.get(row.id);
+          return media && { path: card ? media.small : media.thumbnail, detailPath: media.detail };
+        });
+      }, load: loadPhoto, pending: pendingPhotos.has(row.id), className: 'inventory-thumbnail' });
   }
 
   function locationAction(row) {
@@ -441,9 +485,14 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
       h('span', {}, h('strong', {}, row.estilo), card && h('small', {}, row.marca || 'Sin marca')), Icon('right', 16));
   }
   function stockIndicator(row, card = false) {
+    if (row.pairs === null) return 'Existencia pendiente de consulta';
+    const unit = inventoryUnit(productCategory(row));
+    const units = value => value === 1 ? unit : unit === 'par' ? 'pares' : 'piezas';
     const outside = row.outsidePairs ? row.outsidePairs + ' fuera de corrida' : '';
     return h('span', { class: 'inventory-stock', title: outside || null },
-      h('strong', { class: row.pairs ? null : 'stock-zero' }, formatPairs(row.pairs)), card && ' ' + inventoryUnit(productCategory(row)) + (row.pairs === 1 ? '' : inventoryUnit(productCategory(row)) === 'par' ? 'es' : 's'),
+      h('strong', { class: row.pairs ? null : 'stock-zero' }, formatPairs(row.pairs)), card && ' ' + units(row.pairs),
+      row.requestedSize && h('small', { class: 'inventory-size-stock' },
+        'Talla ' + row.requestedSize + ' · ' + formatPairs(row.requestedPairs) + ' ' + units(row.requestedPairs)),
       outside && h('small', {}, outside),
       row.sazPairs > 0 && h('small', {}, formatPairs(row.sazPairs) + ' en SAZ'));
   }
@@ -574,9 +623,13 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
   }
 
   function renderResults(data) {
-    visiblePhotos?.abort();
-    visiblePhotos = new AbortController();
-    loadPhoto = photoLoader(visiblePhotos.signal);
+    if (complementaryData !== data || visiblePhotos?.signal.aborted) {
+      visiblePhotos?.abort();
+      visiblePhotos = new AbortController();
+      loadPhoto = photoLoader(visiblePhotos.signal);
+      complementaryData = data;
+      mediaPage = physicalPage = undefined;
+    }
     lastData = data;
     renderStatus();
     if (!data.rows.length) {
@@ -585,7 +638,7 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
         description: data.wait ? 'Puedes buscar también por marca, color o código de barras.' : 'Prueba otro término o cambia los filtros.', icon: 'search' }));
       return;
     }
-    if (physical && showLocation) {
+    if (physical && showLocation && !physicalPage) {
       physicalPage = repository.physicalCards(data.rows.map(row => row.id), branch, filters, visiblePhotos.signal).then(rows => {
         const groups = new Map();
         for (const row of rows) {
@@ -595,7 +648,6 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
         return groups;
       }).catch(() => null);
     }
-    mediaPage = repository.mediaCards(data.rows.map(row => row.id), visiblePhotos.signal).catch(() => new Map());
     replaceContents(results, display === 'cards' ? cards(data.rows) : table(data.rows));
     renderPagination(data);
   }
@@ -605,10 +657,18 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
     request?.abort();
     request = new AbortController();
     const signal = request.signal;
+    clearTimeout(countDelay);
+    const started = performance.now();
+    const queryId = crypto.randomUUID();
+    const route = fieldsForQuery(filters.query, { sizes: true }).mode;
+    const measure = (outcome, rows = null, renderMs = null, readStats = {}) => {
+      if (performance.getEntriesByName('rastro:inventario').length >= 100) performance.clearMeasures('rastro:inventario');
+      performance.measure('rastro:inventario', { start: started, detail: { queryId, mode, route, outcome, rows, renderMs, ...readStats } });
+    };
     const cursor = cursors[page];
     const options = { filters: { ...filters }, branch, cursor, count: page * pageSize, mode, pageSize,
       offset: cursor ? 0 : page * pageSize, searchMatch, searchStyles };
-    const accept = data => {
+    const accept = (data, outcome) => {
       waiting = false;
       if (page > 0 && !data.rows.length && !data.wait) {
         resetPage();
@@ -620,12 +680,17 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
       searchMatch = data.searchMatch;
       searchStyles = data.searchStyles;
       setSearchStatus('');
+      const renderStart = performance.now();
       renderResults(data);
+      measure(outcome, data.rows.length, performance.now() - renderStart, outcome === 'network' ? data.readStats : undefined);
       if (!data.wait && !data.suggestions && data.rows.length) {
         if (!data.next && (page === 0 || cursors[page])) {
           total = page * pageSize + data.rows.length;
           renderPagination(data);
-        } else if (total === null && !countFailed) requestTotal();
+        } else if (total === null && !countFailed) {
+          clearTimeout(countDelay);
+          countDelay = setTimeout(() => { if (!signal.aborted) requestTotal(); }, 400);
+        }
         if (data.next && isOnline() && !navigator.connection?.saveData) {
           const next = { ...options, cursor: data.next, offset: 0, count: (page + 1) * pageSize, searchMatch, searchStyles };
           setTimeout(() => {
@@ -638,23 +703,27 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
     };
     const saved = repository.peekList(options);
     if (saved) {
-      accept(saved.data);
+      accept(saved.data, 'cache');
       if (saved.fresh || !isOnline()) return;
     }
     waiting = true;
     setSearchStatus(saved ? 'Actualizando…' : 'Consultando…', !saved && Boolean(lastData?.rows.length));
     if (!lastData?.rows.length) replaceContents(results, h('div', { class: 'inventory-loading', role: 'status' }, Skeleton(), 'Consultando inventario…'));
-    const sourceSignal = mode === 'suggestions' ? AbortSignal.any([signal, AbortSignal.timeout(1800)]) : signal;
+    const sourceSignal = AbortSignal.any([signal, AbortSignal.timeout(INVENTORY_QUERY_BUDGET[mode])]);
     void repository.list(options, sourceSignal).then(data => {
       if (signal.aborted) return;
-      accept(data);
+      accept(data, 'network');
     }).catch(error => {
-      if (signal.aborted) return;
+      if (signal.aborted) { measure('cancelled'); return; }
+      const kind = errorKind(error);
+      measure(kind);
       waiting = false;
       const message = userError(error, 'consultar el inventario');
       if (saved) { setSearchStatus(message); return; }
-      if (mode === 'suggestions' && lastData?.rows.length) {
-        setSearchStatus('Sugerencias no disponibles. Pulsa Intro para buscar.', true);
+      if (lastData?.rows.length) {
+        setSearchStatus(mode === 'suggestions'
+          ? 'Se muestran los resultados anteriores. Pulsa Intro para buscar.'
+          : message + ' Se muestran los resultados anteriores.', true);
         return;
       }
       setSearchStatus('');
@@ -742,6 +811,9 @@ export function createInventoryView({ repository, context, isOnline, onBranch, r
       if (quickDialog?.open) quickDialog.querySelector('.product-detail')?.refresh();
     },
     leave() {
+      request?.abort();
+      clearTimeout(countDelay);
+      clearTimeout(debounce);
       counting?.abort();
       counting = null;
       jumpToEnd = false;

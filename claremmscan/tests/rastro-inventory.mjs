@@ -22,13 +22,46 @@ const testRepository = createInventoryRepository({
   source: { ...memorySource, list(...params) { count++; return memorySource.list(...params); } },
   context, isOnline: () => online,
 });
-assert.equal((await testRepository.list(listOptions('00'))).rows.length, 0);
+for (const query of ['V','VI','00']) assert.equal((await testRepository.list(listOptions(query))).rows.length, 0);
 assert.equal(count, 0);
 assert.equal((await testRepository.list(listOptions('000034'))).rows[0].estilo, '034');
 assert.equal((await testRepository.list(listOptions('MIRLO ROJO'))).rows[0].estilo, 'MIR808');
 assert.equal((await testRepository.list(listOptions('7501000234567'))).rows[0].id, 'cos901-negro');
 assert.equal((await testRepository.list(listOptions('COS901', 'demo-nl', { size: '21,5', color: 'NEGRO' }))).rows[0].id, 'cos901-negro-mediana');
 assert.equal((await testRepository.list(listOptions('21.50', 'demo-nl'))).rows[0].id, 'cos901-negro-mediana');
+const searchFixture = [
+  { ...dataset[0], id: 'test-shoe', estilo: '005807', marca: 'FLEXI', color: 'BLANCO',
+    corrida: '21.5-27', precio: 399, material: 'PIEL', variants: [
+      { size: '23,50', levels: [{ branch_id: 'demo-nl', quantity: 2 }] },
+      { size: '40.0', levels: [] },
+    ], physicalLocations: [{ room: '02', zone: 'A', shelf: 'A-03', branch_id: 'demo-nl' }] },
+  { ...dataset[0], id: 'test-clothes', estilo: '304516', marca: 'LIBETY', color: 'GRIS', acabado: 'TEXTIL',
+    product_type: 'ropa', corrida: 'CH-M-G-XL', variants: [
+      { size: 'XL', levels: [{ branch_id: 'demo-jrz', quantity: 3 }] },
+      { size: 'M', levels: [] },
+    ] },
+  { ...dataset[0], id: 'test-ocmi', estilo: 'OCMI310', marca: 'OCMI', color: 'GRIS',
+    imagen: '', variants: [], physicalLocations: [{ room: '03', shelf: 'A-04', branch_id: 'demo-nl' }] },
+  { ...dataset[0], id: 'inactive-search', estilo: 'LIBETY', activo: false },
+];
+const typed = createInventoryRepository({ source: memoryInventorySource({ catalog: () => searchFixture }), context, isOnline: () => true });
+const sizeInBranch = await typed.list(listOptions('FLEXI 23.5', 'demo-nl'));
+assert.deepEqual(sizeInBranch.rows.map(row => [row.estilo, row.requestedSize, row.requestedPairs]), [['005807', '23.5', 2]]);
+assert.equal((await typed.list(listOptions('23.5', 'demo-jrz'))).rows.length, 0);
+assert.equal((await typed.list(listOptions('40'))).rows[0].requestedPairs, 0);
+assert.equal((await typed.list(listOptions('40.0', 'demo-nl'))).rows.length, 0);
+assert.equal((await typed.list(listOptions('Talla XL'))).rows[0].requestedPairs, 3);
+assert.equal((await typed.list(listOptions('M'))).rows[0].requestedPairs, 0);
+assert.deepEqual((await typed.list(listOptions('LIBETY TEXTIL'))).rows.map(row => row.id), ['test-clothes']);
+const ocmi = await typed.list(listOptions('OCMI GRIS'));
+assert.deepEqual(ocmi.rows.map(row => [row.id,row.imagen]), [['test-ocmi','']]);
+assert.deepEqual((await typed.list(listOptions('005807 BLANCO'))).rows.map(row => row.id), ['test-shoe']);
+assert.deepEqual((await typed.list(listOptions('Estante A-03'))).rows.map(row => row.id), ['test-shoe']);
+assert.deepEqual((await typed.list(listOptions('Cuarto 02'))).rows.map(row => row.id), ['test-shoe']);
+assert.deepEqual((await typed.list(listOptions('Sin ubicación'))).rows.map(row => row.id), ['test-clothes']);
+assert.deepEqual((await typed.list(listOptions('', 'demo-nl', { material: 'PIEL', productType: 'calzado',
+  minPrice: '350', maxPrice: '400', availability: 'positive' }))).rows.map(row => row.id), ['test-shoe']);
+typed.close();
 await assert.rejects(testRepository.list(listOptions('', 'foreign-branch')), { code: 'branch' });
 assert.equal((await testRepository.list(listOptions('COS901', 'all', { saz: 'loaded' }))).rows.length, 0);
 assert.equal((await testRepository.list(listOptions('034', 'all', { saz: 'loaded' }))).rows.length, 1);
@@ -198,6 +231,15 @@ const vit = await cloud.list({ ...listOptions('VIT', 'demo-jrz'), mode: 'suggest
 assert.equal(vit.rows[0].id, 'vit811');
 assert.equal(calls.length - beforeVit, 1);
 assert.ok(calls.at(-1).args.some(arg => arg[0] === 'in' && arg[1] === 'estilo' && arg[2].includes('VIT811')));
+exactRows = [{ id: 'combo', estilo: '005807', marca: 'FLEXI', color: 'NEGRO', variants: [] }];
+const comboStart = calls.length;
+assert.equal((await cloud.list(listOptions('FLEXI NEGRO'))).rows[0].id, 'combo');
+assert.equal(calls.length - comboStart, 1);
+assert.ok(calls.at(-1).args.some(arg => arg[0] === 'in' && arg[1] === 'marca'));
+assert.ok(calls.at(-1).args.some(arg => arg[0] === 'or' && arg[1] === 'color.ilike."NEGRO"'));
+assert.equal((await cloud.list(listOptions('LIBETY TEXTIL'))).rows[0].id, 'combo');
+assert.ok(calls.at(-1).args.some(arg => arg[0] === 'in' && arg[1] === 'marca' && arg[2].includes('LIBETY')));
+assert.ok(calls.at(-1).args.some(arg => arg[0] === 'or' && arg[1].includes('material.ilike.')));
 const beforeNoMatch = calls.length;
 exactRows = [];
 assert.deepEqual((await cloud.list(listOptions('XY99XYZ', 'demo-jrz'))).rows, []);

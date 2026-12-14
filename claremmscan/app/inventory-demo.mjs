@@ -1,6 +1,6 @@
 import { matchesLocations } from './physical-domain.mjs';
-import { DETAIL_PAGE_SIZE, colorKey, integrationStatus, runStyleKey, styleKey } from './inventory-domain.mjs';
-import { dynamicSizeKey } from './size-runs.mjs';
+import { DETAIL_PAGE_SIZE, colorKey, integrationStatus, runStyleKey, sizeOnlySpec, styleKey } from './inventory-domain.mjs';
+import { dynamicSizeKey, productCategory } from './size-runs.mjs';
 
 const branchIds = ['demo-jrz', 'demo-nl'];
 const brands = ['FLEXI', 'PIRMA', 'COQUETA', 'COSHI-COSHI', 'MIRLO', 'RIK-LAND'];
@@ -70,21 +70,27 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
     byBarcode = new Map();
     termsById = new Map();
     orders = new Map();
+    const terms = new Map();
+    const normalizedTerm = value => {
+      if (!terms.has(value)) terms.set(value, normalized(value));
+      return terms.get(value);
+    };
     for (const row of rows) {
       const key = styleKey(row.estilo);
       if (!byStyle.has(key)) byStyle.set(key, []);
       byStyle.get(key).push(row);
       if (row.codigo_barras) byBarcode.set(row.codigo_barras, row);
-      termsById.set(row.id, [row.marca, row.linea, row.sublinea, row.color].map(normalized));
+      termsById.set(row.id, [row.marca, row.linea, row.sublinea, row.color, row.acabado, row.material, row.clasificacion].map(normalizedTerm));
     }
     return rows;
   }
   const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   return {
-    async list({ filters, spec, branch, cursor, limit, offset = 0 }, signal) {
+    async list({ filters, spec, branch, cursor, limit, offset = 0, searchMatch }, signal) {
       const rows = index();
       const [column, order] = filters.order.split(':');
       const direction = order === 'asc' ? 1 : -1;
+      if (searchMatch === 'size' && spec.sizeFallback) spec = sizeOnlySpec(spec, spec.sizeFallback);
       const first = spec.terms[0];
       const sort = (a, b) => (compare(a[column], b[column]) || compare(a.id, b.id)) * direction;
       let indexed;
@@ -106,9 +112,10 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
         const variants = row.variants;
         const matchesBranch = variant => branch === 'all' || variant.levels.some(level => level.branch_id === branch && level.quantity > 0);
         const matchesSize = value => variants.some(variant => dynamicSizeKey(variant.size) === value && matchesBranch(variant));
-        if (spec.mode !== 'browse') {
+        if (spec.globalSize && !(filters.availability === 'all' ? matchesSize(spec.globalSize) : variants.some(v => dynamicSizeKey(v.size) === spec.globalSize))) return false;
+        if (spec.mode !== 'browse' && spec.mode !== 'size') {
           const code = row.codigo_barras === spec.rawTerms[0];
-          const text = spec.mode === 'text' && (spec.globalSize ? matchesSize(spec.globalSize) : match(row, first, true));
+          const text = spec.mode === 'text' && match(row, first, true);
           const style = text ? '' : styleKey(row.estilo);
           const styleMatch = keys.has(style) || ((spec.allowPrefix || /^[A-Z]{3,}$/.test(first)) && style.startsWith(first));
           if (!(code || styleMatch || text) || !tail.every(term => match(row, term, false))) return false;
@@ -117,9 +124,21 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
         if (filters.marca && filters.brandExact && normalized(row.marca) !== normalized(filters.marca)) return false;
         if (['marca', 'linea', 'sublinea'].some(field => filters[field] && !normalized(row[field]).startsWith(normalized(filters[field])))) return false;
         if (filters.saz !== 'all' && integrationStatus(row).key !== filters.saz) return false;
-        if ((filters.size || branch !== 'all') && !variants.some(variant =>
-          (!filters.size || dynamicSizeKey(variant.size) === dynamicSizeKey(filters.size)) &&
-          matchesBranch(variant))) return false;
+        if (filters.size && !variants.some(variant => dynamicSizeKey(variant.size) === dynamicSizeKey(filters.size) &&
+          (filters.availability !== 'all' || matchesBranch(variant)))) return false;
+        if (filters.availability === 'all' && spec.mode === 'browse' && branch !== 'all' && !variants.some(matchesBranch)) return false;
+        for (const key of ['acabado','material','proveedor','corrida']) {
+          if (filters[key] && !normalized(row[key]).startsWith(normalized(filters[key]))) return false;
+        }
+        if (filters.productType && productCategory(row) !== filters.productType) return false;
+        if (filters.minPrice !== '' && row.precio < Number(filters.minPrice)) return false;
+        if (filters.maxPrice !== '' && row.precio > Number(filters.maxPrice)) return false;
+        if (filters.availability !== 'all') {
+          const available = variants.some(v => (!filters.size && !spec.globalSize ||
+            dynamicSizeKey(v.size) === (dynamicSizeKey(filters.size) || spec.globalSize)) &&
+            v.levels.some(level => (branch === 'all' || level.branch_id === branch) && level.quantity > 0));
+          if (available !== (filters.availability === 'positive')) return false;
+        }
         return matchesLocations(row, filters, branch);
       };
       const filtered = [];
@@ -131,10 +150,14 @@ export function memoryInventorySource({ catalog, runs = demoRuns, movements = []
         if (filtered.length === limit) break;
       }
       signal?.throwIfAborted();
-      return filtered;
+      if (!filtered.length && !cursor && spec.sizeFallback) {
+        const matched = await this.list({ filters, spec: sizeOnlySpec(spec, spec.sizeFallback), branch, limit }, signal);
+        return matched.map(row => ({ ...row, searchMatch: 'size' }));
+      }
+      return searchMatch === 'size' ? filtered.map(row => ({ ...row, searchMatch: 'size' })) : filtered;
     },
-    async count(options, _match, _styles, signal) {
-      return (await this.list({ ...options, cursor: null, offset: 0, limit: Infinity }, signal)).length;
+    async count(options, searchMatch, _styles, signal) {
+      return (await this.list({ ...options, cursor: null, offset: 0, limit: Infinity, searchMatch }, signal)).length;
     },
     async captureLookup(style, _keys, signal) {
       index();

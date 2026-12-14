@@ -706,6 +706,15 @@ async function run() {
     await until(() => evaluate("document.querySelector('.inventory-results').textContent.includes('MIR808')"));
     await inventoryQuery('7501000234567');
     await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 1 && document.querySelector('.inventory-open-product strong')?.textContent === 'COS901'"));
+    await inventoryQuery('Talla 21.5');
+    await until(() => evaluate("[...document.querySelectorAll('.inventory-size-stock')].some(row=>/^Talla 21[.]5 · [12] par/.test(row.textContent))")).catch(async error => {
+      const fixture = await evaluate("({branch:document.querySelector('#inventory-branch').value,status:document.querySelector('.inventory-search-status').textContent,rows:[...document.querySelectorAll('.inventory-stock')].map(row=>row.textContent)})");
+      throw Error('Inventario por talla en navegador: ' + JSON.stringify(fixture), { cause: error });
+    });
+    await evaluate("document.querySelector('#inventory-query').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))");
+    assert.ok(await evaluate("document.activeElement.matches('.inventory-open-product')"));
+    await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    assert.ok(await evaluate("document.activeElement.matches('#inventory-query')"));
     await inventoryQuery('COS901');
     await until(() => evaluate("document.querySelectorAll('.inventory-open-product').length === 5"));
     await until(() => evaluate("document.querySelector('.inventory-thumbnail img')?.naturalWidth === 256"));

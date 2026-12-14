@@ -1,4 +1,4 @@
-import { dynamicSizeKey, isDynamicType, productCategory } from './size-runs.mjs';
+import { dynamicSizeKey, isDynamicType, productCategory, productTypes } from './size-runs.mjs';
 
 const search = () => globalThis.ClaremmInventorySearch;
 const runsCore = () => globalThis.ClaremmCorridas;
@@ -32,6 +32,9 @@ export const MAX_RESULTS = 40;
 export const PAGE_SIZE = 20;
 export const INVENTORY_PAGE_SIZES = [20, 50, 100];
 export const INVENTORY_SEARCH_DELAY = 220;
+export const INVENTORY_QUERY_BUDGET = Object.freeze({ suggestions: 1800, catalog: 8000 });
+const standaloneSizes = /^(?:XS|XXS|S|CH|M|G|L|XL|XXL|XXXL|XG|XXG|[2-6]X[GL]|UNITALLA|UNICA)$/;
+const decimalSize = /^[0-9]+[.,][0-9]+$/;
 export const DETAIL_PAGE_SIZE = 40;
 export const MAX_EDIT_RECORDS = 120;
 export const PENDING_SAZ = ['PENDIENTE EN SAZ', 'PENDIENTE DE SAZ', 'PRECARGADO SIN STOCK'];
@@ -46,27 +49,66 @@ export const ORDER_OPTIONS = [
   { id: 'precio:asc', name: 'Menor precio' },
 ];
 export const EXCEL_ORDER = { id: 'excel:asc', name: 'Orden del Excel' };
-export const defaultFilters = { query: '', marca: '', brandExact: false, color: '', linea: '', sublinea: '', size: '', room: '', zone: '', shelf: '', unlocated: false, saz: 'all', order: 'estilo:asc' };
+export const defaultFilters = {
+  query: '', marca: '', brandExact: false, color: '', acabado: '', material: '', linea: '', sublinea: '',
+  proveedor: '', productType: '', corrida: '', size: '', minPrice: '', maxPrice: '', availability: 'all',
+  room: '', zone: '', shelf: '', unlocated: false, saz: 'all', order: 'estilo:asc',
+};
 
-export function fieldsForQuery(value) {
+export function sizeOnlySpec(spec, size) {
+  return { ...spec, ready: true, wait: false, message: '', mode: 'size', keys: [], terms: [],
+    rawTerms: [], allowPrefix: false, globalSize: size, sizeFallback: '' };
+}
+
+export function fieldsForQuery(value, { sizes = false } = {}) {
   const query = String(value || '').trim().slice(0, 100);
   const planned = search().plan(query, { browse: true });
-  if (planned.wait) return planned;
   const rawTerms = query.split(/\s+/).filter(Boolean);
   const first = planned.terms[0] || '';
-  const globalSize = /^\d+[.,]\d+$/.test(first) ? sizeKey(first) : '';
-  return { ...planned, keys: identitySpellings(first), rawTerms, globalSize };
+  if (sizes) {
+    const last = planned.terms.at(-1) || '';
+    const lastSize = dynamicSizeKey(last);
+    if (lastSize && ((rawTerms.length === 1 && (decimalSize.test(last) || standaloneSizes.test(last))) ||
+      (first === 'TALLA' && rawTerms.length === 2))) return sizeOnlySpec(planned, lastSize);
+    if (!planned.wait && rawTerms.length > 1 && lastSize && (decimalSize.test(last) || standaloneSizes.test(last))) {
+      return { ...planned, keys: identitySpellings(first), rawTerms: rawTerms.slice(0, -1),
+        terms: planned.terms.slice(0, -1), globalSize: lastSize, sizeFallback: '' };
+    }
+  }
+  if (planned.wait) return planned;
+  const globalSize = decimalSize.test(first) ? sizeKey(first) : '';
+  const sizeFallback = sizes && rawTerms.length === 1 && /^[1-9][0-9]?$/.test(first) ? dynamicSizeKey(first) : '';
+  return { ...planned, keys: identitySpellings(first), rawTerms, globalSize, sizeFallback };
+}
+
+export function inventorySearchDelay(value) {
+  const spec = fieldsForQuery(value, { sizes: true });
+  if (spec.mode === 'browse' || spec.wait) return 0;
+  return spec.globalSize || spec.mode === 'exact-estilo' || /[0-9]/.test(spec.terms[0]) ? 80 : INVENTORY_SEARCH_DELAY;
 }
 
 export function normalizeFilters(value = {}) {
   const filters = { ...defaultFilters, ...value };
-  for (const field of ['query', 'marca', 'color', 'linea', 'sublinea', 'size', 'room', 'zone', 'shelf']) filters[field] = String(filters[field] ?? '').trim().slice(0, 100);
+  for (const field of ['query', 'marca', 'color', 'linea', 'sublinea', 'acabado', 'material', 'proveedor', 'corrida', 'size', 'room', 'zone', 'shelf']) filters[field] = String(filters[field] ?? '').trim().slice(0, 100);
+  for (const key of ['minPrice','maxPrice']) {
+    const digits = String(filters[key] ?? '').trim();
+    filters[key] = /^\d{1,12}(?:[.,]\d{1,2})?$/.test(digits) ? digits.replace(',', '.') : '';
+  }
+  if (!Object.hasOwn(productTypes, filters.productType)) filters.productType = '';
+  if (!['all','positive','empty'].includes(filters.availability)) filters.availability = 'all';
   filters.unlocated = filters.unlocated === true;
   if (filters.color) filters.color = colorKey(filters.color);
   filters.brandExact = Boolean(filters.marca && filters.brandExact === true);
   if (!['all', 'pending', 'loaded'].includes(filters.saz)) filters.saz = 'all';
   if (filters.order !== EXCEL_ORDER.id && !ORDER_OPTIONS.some(option => filters.order === option.id)) filters.order = defaultFilters.order;
   return filters;
+}
+
+export function locationSearch(query) {
+  const match = /^(cuarto|zona|estante)\s+(.+)$/i.exec(query);
+  if (match) return { [{ cuarto: 'room', zona: 'zone', estante: 'shelf' }[match[1].toLowerCase()]]: match[2] };
+  if (/^(?:productos\s+)?sin ubicaci[oó]n$/i.test(query)) return { unlocated: true };
+  return null;
 }
 
 export function integrationStatus(product) {
@@ -81,12 +123,14 @@ export function integrationStatus(product) {
   return { key: 'pending', label: 'Pendiente en SAZ', tone: 'warning' };
 }
 
-export function listItem(product, branches) {
+export function listItem(product, branches, requestedSize = '') {
   const allowed = new Set(branches.map(branch => branch.id));
   const run = runsCore().parseCorridaText(product.corrida, product.linea);
   const dynamic = isDynamicType(productCategory(product));
+  const stockKnown = Array.isArray(product.variants);
   let pairs = 0;
   let outsidePairs = 0;
+  let requestedPairs = 0;
   const sizes = new Set();
   for (const variant of product.variants || []) {
     const normalized = dynamic ? dynamicSizeKey(variant.size) : sizeKey(variant.size);
@@ -94,6 +138,7 @@ export function listItem(product, branches) {
     for (const level of variant.levels) {
       if (!allowed.has(level.branch_id) || level.quantity <= 0) continue;
       if (inside) {
+        if (requestedSize && normalized === requestedSize) requestedPairs += Number(level.quantity);
         pairs += Number(level.quantity);
         if (normalized) sizes.add(normalized);
       } else outsidePairs += Number(level.quantity);
@@ -101,7 +146,8 @@ export function listItem(product, branches) {
   }
   const sazPairs = (product.registry || []).reduce((total, registry) =>
     total + (registry.reported || []).reduce((sum, level) => sum + Number(level.quantity), 0), 0);
-  return { ...product, pairs, outsidePairs, sazPairs, sizeCount: sizes.size, integration: integrationStatus(product) };
+  return { ...product, pairs: stockKnown ? pairs : null, outsidePairs, sazPairs, sizeCount: sizes.size,
+    integration: integrationStatus(product), ...(requestedSize && { requestedSize, requestedPairs: stockKnown ? requestedPairs : null }) };
 }
 
 function rowRun(product, allRuns) {

@@ -9,26 +9,37 @@ export async function findPhotographedProducts(labels, repository, branch, signa
   const collect = (row, score, reading) => {
     if (!found.has(row.id) || found.get(row.id).score < score) found.set(row.id, { row, score, reading });
   };
-  for (const label of labels.slice(0, 5)) {
+  const pending = new Map();
+  const once = (kind, key, load) => {
+    const cacheKey = JSON.stringify([kind, key]);
+    if (!pending.has(cacheKey)) pending.set(cacheKey, load());
+    return pending.get(cacheKey);
+  };
+  async function match(label) {
     signal?.throwIfAborted();
     const code = [label.decodedBarcode, label.barcode].find(value => value && !fieldsForQuery(value).wait);
-    const exact = code ? await repository.barcodeMatch(code, signal) : [];
-    for (const row of exact) collect(row, 10, label);
-    if (exact.length) continue;
+    const exact = code ? await once('barcode', code, () => repository.barcodeMatch(code, signal)) : [];
+    if (exact.length) return exact.map(row => [row, 10, label]);
     if (label.style && !fieldsForQuery(label.style).wait) {
-      const { products } = await repository.captureLookup(label.style, signal);
-      const rows = products.filter(row => styleKey(row.estilo) === styleKey(label.style));
-      for (const row of rows) {
+      const style = styleKey(label.style);
+      const { products } = await once('style', style, () => repository.captureLookup(label.style, signal));
+      const rows = products.filter(row => styleKey(row.estilo) === style);
+      if (rows.length) return rows.map(row => {
         const correctBrand = label.brand && referenceKey(row.marca) === referenceKey(label.brand);
         const correctColor = label.color && colorKey(row.color) === colorKey(label.color);
-        collect(row, 5 + Number(Boolean(correctBrand)) + Number(Boolean(correctColor)), label);
-      }
-      if (rows.length) continue;
+        return [row, 5 + Number(Boolean(correctBrand)) + Number(Boolean(correctColor)), label];
+      });
     }
-    const query = label.style || label.brand;
-    if (!query || fieldsForQuery(query).wait) continue;
-    const matches = await repository.list({ filters: { query }, branch, mode: 'suggestions', pageSize: 12 }, signal);
-    for (const row of matches.rows) collect(row, 1, label);
+    const primary = label.style || label.brand;
+    const query = primary && [primary, label.color].filter(Boolean).join(' ');
+    if (!query || fieldsForQuery(query).wait) return [];
+    const matches = await once('list', query, () => repository.list({ filters: { query }, branch, mode: 'suggestions' }, signal));
+    return matches.rows.map(row => [row, 1, label]);
+  }
+  const candidates = labels.slice(0, 5);
+  for (let index = 0; index < candidates.length; index += 2) {
+    const batch = await Promise.all(candidates.slice(index, index + 2).map(match));
+    for (const reading of batch.flat()) collect(...reading);
   }
   return [...found.values()].sort((a,b) => b.score - a.score).slice(0, 20);
 }
@@ -62,6 +73,7 @@ export function openPhotoSearch({ recognition, repository, context, branch, onOp
   function begin(label) {
     current?.abort();
     current = new AbortController();
+    current.queryId = crypto.randomUUID();
     notice.textContent = label;
     matches.replaceChildren();
     return current;
@@ -72,18 +84,26 @@ export function openPhotoSearch({ recognition, repository, context, branch, onOp
     try { await complete([{ barcode: entered }], task); }
     catch (error) { if (!task.signal.aborted) notice.textContent = userError(error, 'buscar el código'); }
   }
+  function measure(task, phase, start) {
+    if (performance.getEntriesByName('rastro:foto-busqueda').length >= 100) performance.clearMeasures('rastro:foto-busqueda');
+    performance.measure('rastro:foto-busqueda', { start, detail: { queryId: task.queryId, phase, cancelled: task.signal.aborted } });
+  }
   async function read(blob) {
     const task = begin('Leyendo etiqueta…');
     try {
       const prepared = blob && !context.demo ? await prepareEvidence(blob) : null;
+      const start = performance.now();
       const result = await recognition.read(prepared?.blob || blob, task.signal, {
         name: blob?.name || 'etiqueta-demo.jpg', organization: context.organization.id, branch: origin,
-      });
+      }).finally(() => measure(task, 'recognition', start));
       await complete(result.labels, task);
     } catch (error) { if (!task.signal.aborted) notice.textContent = userError(error, 'leer la etiqueta'); }
   }
   async function complete(labels, task) {
-    const rows = await findPhotographedProducts(labels, repository, branch, task.signal);
+    const start = performance.now();
+    const signal = AbortSignal.any([task.signal, AbortSignal.timeout(8000)]);
+    const rows = await findPhotographedProducts(labels, repository, branch, signal)
+      .finally(() => measure(task, 'catalog', start));
     if (task.signal.aborted) return;
     notice.textContent = rows.length ? (rows.length === 1 ? 'Una coincidencia' : rows.length + ' coincidencias') : 'No encontré coincidencias.';
     replaceContents(matches, rows.map(({ row, score, reading }) => {

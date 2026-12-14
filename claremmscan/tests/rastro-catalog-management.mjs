@@ -56,6 +56,10 @@ assert.throws(()=>catalogValues({...values,run:'',sizes:'2XG; 2XG'}),/distintas/
 const exact=await time('buscarEtiquetaMs',()=>findPhotographedProducts([{ style:query,brand:'MUESTRA',color:'NEGRO' }],repository,'all'));
 assert.equal(exact[0].row.id,'a');
 assert.equal((await findPhotographedProducts([{ barcode:'0000000120123',style:query }],repository,'all'))[0].row.id,'b');
+const beforeBarcode = calls.length;
+const duplicateLabels = [{ barcode: '0000000120123', style: query }, { decodedBarcode: '0000000120123', style: query }];
+assert.deepEqual((await findPhotographedProducts(duplicateLabels, repository, 'all')).map(value => value.row.id), ['b']);
+assert.deepEqual(calls.slice(beforeBarcode), [['barcode','0000000120123']]);
 const queries=calls.length;
 assert.deepEqual(await findPhotographedProducts([{ style:'00',barcode:'00' }],repository,'all'),[]);
 assert.equal(calls.length,queries);

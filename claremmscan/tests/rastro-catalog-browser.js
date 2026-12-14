@@ -22,11 +22,15 @@ module.exports = async ({ send,evaluate,go,click,until,viewport,screenshotsDir }
   await go('/demo/inventario');
   await pause("document.querySelector('#inventory-new-product')?.offsetWidth>0");
   await click('#inventory-photo-search');
+  await pause("document.querySelector('dialog[open] #inventory-photo-code')");
   started=performance.now();
   await pressed('Buscar etiqueta de ejemplo','dialog[open]');
   await pause("document.querySelector('dialog[open]')?.textContent.includes('COS901')");
   timings.busquedaEtiquetaMs=Math.round(performance.now()-started);
   await snap('01-busqueda-foto');
+  await dismiss();
+  await pressed('Exportar fotografías');
+  await pause("document.querySelector('dialog[open] #catalog-photo-scope')");
   await dismiss();
   await click('#inventory-new-product');
   await pause("document.querySelector('#catalog-management-run')?.options.length>1");
