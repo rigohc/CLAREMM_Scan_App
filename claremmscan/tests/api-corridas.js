@@ -60,11 +60,16 @@ async function transportContracts() {
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-server-key';
   let status = 503;
   let writes = 0;
+  let eligibilityChecks = 0;
   const originalFetch = global.fetch;
   global.fetch = async (resource, options) => {
     switch (new URL(resource).pathname) {
       case '/rest/v1/organizations': return Response.json([org.organization]);
-      case '/rest/v1/rpc/rastro_legacy_writable': return Response.json(true);
+      case '/rest/v1/rpc/rastro_legacy_writable':
+        assert.equal(options.method, 'POST');
+        return ++eligibilityChecks === 1
+          ? Response.json({}, { status: 503, headers: { 'Retry-After': '0.001' } })
+          : Response.json(true);
       case '/rest/v1/branches': return Response.json([]);
       case '/rest/v1/corridas':
         assert.equal(options.method, 'POST');
@@ -87,6 +92,7 @@ async function transportContracts() {
   try {
     const transient = await call();
     assert.equal(transient.status, 503);
+    assert.equal(eligibilityChecks, 2, 'El RPC de consulta conserva el reintento aunque se invoque por POST');
     assert.equal(writes, 1, 'Un fallo transitorio no repite una escritura');
     assert.match(transient.headers.get('X-Request-Id'), /^[a-f0-9-]{36}$/);
     status = 500;

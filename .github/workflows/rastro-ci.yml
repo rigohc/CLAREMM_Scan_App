@@ -43,6 +43,7 @@ jobs:
           node claremmscan/tests/rastro-inventory.mjs
           node claremmscan/tests/rastro-catalog-management.mjs
           node claremmscan/tests/rastro-cutover.mjs
+          node claremmscan/tests/rastro-build-version.mjs
           node claremmscan/scripts/rastro-stage-migrations.mjs
       - name: Locked runtime and dependency audit
         run: |

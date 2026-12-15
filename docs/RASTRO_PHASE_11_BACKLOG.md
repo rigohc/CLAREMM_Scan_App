@@ -1,0 +1,16 @@
+# Rastro · Backlog de endurecimiento para fase 11
+
+Este backlog parte de la auditoría de 10.6.1 y los contratos actuales de CLAREMM. La creación de empresas continúa restringida a cuentas aprovisionadas. Las tareas que cambian esquema o políticas se prueban primero en un entorno aislado y requieren su propia aprobación de producción.
+
+| Prioridad | Entrega | Criterio de aceptación |
+|---|---|---|
+| P0 | Transacción con recibo para la API histórica de stock | Movimiento, nivel y recibo se confirman juntos. El identificador de operación queda ligado a empresa, sucursal, comando y huella de carga. Tras un corte o una respuesta perdida, el mismo identificador devuelve el mismo resultado. Una carga distinta con ese identificador se rechaza. Un proceso concurrente conserva los saldos y la regla de que Juárez no baja existencias. |
+| P0 | Credenciales propias de cada integración | Registrar propietario, empresa, sucursales, operaciones y última actividad. Emitir credenciales revocables de alcance mínimo. Rotar por integración sin cortar a las demás. Registrar únicamente la referencia de credencial. Migrar cada consumidor antes de retirar la clave compartida. |
+| P1 | Cuotas por empresa, usuario y operación | Medir primero la demanda del piloto. Configurar presupuestos separados para API, OCR y exportaciones. Aplicar límites en servidor incluso al llamar directamente a la API. Las respuestas de límite indican cuándo reintentar y conservan las operaciones ya aceptadas. |
+| P1 | Concurrencia y cola por empresa | Limitar pendientes y trabajos activos por clase. Distribuir turnos entre empresas y recuperar concesiones vencidas. Las pruebas de saturación verifican que las capturas urgentes y otras empresas siguen operando y que ninguna ejecución duplica existencias. |
+| P1 | Cuotas de Storage y ciclo de vida | Medir evidencia y galería por empresa, reservar bytes antes de subir, liberar reservas vencidas y retirar objetos huérfanos mediante un proceso auditable. Preservar originales vinculados, evidencia y URLs firmadas dentro de su vigencia. |
+| P1 | Evidencia para CSP obligatoria | Validar sesión, OCR, cámara, galería, PWA y exportaciones con los orígenes autorizados de las integraciones. Fijar y verificar la integridad de los recursos externos de OCR. Probar la política primero en entornos protegidos y conservar las cabeceras obligatorias ya desplegadas en la candidata. |
+| P1 | Restauración a escala de CLAREMM | Determinar RPO y RTO con inventario, autores, recibos y respaldos de los tres buckets. Comparar huellas y totales, restaurar una cuenta de prueba y reanudar un trabajo pendiente exactamente una vez. |
+| P2 | Medición operativa con privacidad | Medir latencias, reintentos, vencimientos, bytes y límites por integración. Conservar identificadores de correlación y reportes agregados. Excluir claves, contenido OCR, URLs firmadas y datos de clientes. |
+
+La idempotencia usa los eventos de dominio `StockIncreased` y `StockSet` y conserva la identidad de estilo compacto más color. La operación de seguridad se despliega independientemente de la habilitación de nuevos clientes. [Reglas de inventario](REGLAS.md) · [Auditoría de 10.6](RASTRO_PHASE_10_6.md) · [Recuperación](BACKUP_AND_RECOVERY.md)

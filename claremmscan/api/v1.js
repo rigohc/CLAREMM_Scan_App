@@ -195,7 +195,8 @@ function restClient(session) {
     }
     if ((response.status === 429 || response.status === 503) && attempt < 2) {
       const wait = retryAfterOf(response, response.status === 429 ? 2 : 1);
-      if (method === 'GET' && attempt === 0 && wait <= 3) {
+      const readOnly = method === 'GET' || (method === 'POST' && resource === 'rpc/rastro_legacy_writable');
+      if (readOnly && attempt === 0 && wait <= 3) {
         await sleep(wait * 1000);
         return rest(resource, { method, body, prefer, attempt: attempt + 1 });
       }
