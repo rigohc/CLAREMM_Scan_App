@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import './rastro-identities.mjs';
 import { catalogValues } from '../app/catalog-management.mjs';
 import { parseCatalogRows, previewCatalog } from '../app/bulk-catalog.mjs';
-import { photoArchive } from '../app/catalog-photo-export.mjs';
+import { catalogPhotoGroups, photoArchive } from '../app/catalog-photo-export.mjs';
 import { findPhotographedProducts } from '../app/inventory-photo-search.mjs';
 import { reviewCorrectionPreview, reviewWorkbookRows } from '../app/review-corrections.mjs';
 import { styleKey } from '../app/inventory-domain.mjs';
@@ -90,10 +90,12 @@ assert.equal(reviewCorrectionPreview(matrix,[{...reading,revision:8}])[0].state,
 assert.ok(reviewCorrectionPreview([matrix[0],matrix[1],matrix[1]],[reading]).every(row=>row.state==='Requiere revisión'));
 
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7N0AAAAASUVORK5CYII=','base64');
-const zip=await time('prepararZipMs',()=>photoArchive(data,repository,'export',new AbortController().signal,async()=>new Response(png)));
+const signal=new AbortController().signal;
+const groups=await catalogPhotoGroups(repository,{ scope:'selection', kind:'export', ids:data.map(row=>row.id) },signal);
+const zip=await time('prepararZipMs',()=>photoArchive(groups,repository,'export',signal,{ fetcher:async()=>new Response(png) }));
 assert.equal(zip.missing,2);
 const contents=Buffer.from(await zip.archive.arrayBuffer());
 assert.equal(contents.subarray(0,2).toString(),'PK');
 assert.ok(contents.includes(Buffer.from('manifiesto.csv')));
-assert.ok(contents.includes(Buffer.from('000034-NEGRO-a.png')));
+assert.ok(contents.includes(Buffer.from('000034-NEGRO.png')));
 console.log(JSON.stringify({ synthetic:true, checks:'catálogo, búsqueda, carga, precio, correcciones y ZIP SAZ', ...report },null,2));

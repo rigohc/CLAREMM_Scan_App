@@ -365,6 +365,11 @@ export function supabaseInventorySource(client, context, { normalizedKeys = fals
         : products(columns).in('estilo', [...new Set(groups.flatMap(identitySpellings))]);
       return request(query.order('id').limit(120), signal);
     },
+    catalogPhotoRows(after, signal) {
+      let query = products('id,estilo,color,corrida,imagen').not('imagen', 'is', null).neq('imagen', '');
+      if (after) query = query.gt('id', after);
+      return request(query.order('id').limit(101), signal);
+    },
     catalogRuns: signal => request(client.from('corridas')
       .select('id,linea,nombre,product_type,talla_inicial,talla_final,incremento,size_values,size_brand')
       .eq('organization_id', organization).eq('activa', true).order('linea').order('id').limit(200), signal),
@@ -967,6 +972,12 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
         ? get(JSON.stringify(['bulk-ready']), abort => source.bulkCatalogReady(abort), signal, 60_000) : Promise.resolve(false);
     },
     catalogRows(selection, signal) { return source.catalogRows(selection, signal); },
+    catalogPhotoPage: managementEditable && !context.scoped && source.catalogPhotoRows
+      ? async (after, signal) => {
+        const records = await source.catalogPhotoRows(after, signal);
+        const rows = records.slice(0, 100);
+        return { rows, next: records.length > rows.length ? rows.at(-1).id : null };
+      } : undefined,
     catalogInactive(query, after, signal) { return source.catalogInactive(query, after, signal); },
     catalogNative(kind, branch, prefix, after, signal) {
       return source.catalogNative(kind,branch,prefix,after,signal);

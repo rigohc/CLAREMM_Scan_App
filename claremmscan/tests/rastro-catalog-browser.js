@@ -31,7 +31,68 @@ module.exports = async ({ send,evaluate,go,click,until,viewport,screenshotsDir }
   await dismiss();
   await pressed('Exportar fotografías');
   await pause("document.querySelector('dialog[open] #catalog-photo-scope')");
+  assert.equal(await evaluate("document.querySelector('#catalog-photo-scope').value"), 'all');
   await dismiss();
+  const photoExport = await evaluate(`(async () => {
+    const { openCatalogPhotoExport } = await import('/app/catalog-photo-export.mjs');
+    const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
+    const paint = canvas.getContext('2d');
+    paint.fillRect(0, 0, 1, 1);
+    const png = canvas.toDataURL('image/png');
+    paint.fillStyle = 'red';
+    paint.fillRect(0, 0, 1, 1);
+    const red = canvas.toDataURL('image/png');
+    const rows = Array.from({ length: 123 }, (_, i) => ({
+      id: 'ficha-' + i, estilo: String(i).padStart(6, '0'), color: 'N/B', imagen: png,
+    }));
+    rows.push({ ...rows[0], id: 'misma-foto' }, { ...rows[1], id: 'otro-png', imagen: red },
+      { id: 'sin-png', estilo: 'NO-PNG', color: 'NEGRO', imagen: 'data:text/plain,no-es-png' });
+    const cursors = [];
+    openCatalogPhotoExport({ repository: {
+      async catalogPhotoPage(after) {
+        cursors.push(after);
+        return after ? { rows: rows.slice(100), next: null } : { rows: rows.slice(0, 100), next: 'página-2' };
+      },
+      async photo(url) { return { url }; },
+    } });
+    const original = HTMLAnchorElement.prototype.click;
+    const report = new Promise(resolve => {
+      HTMLAnchorElement.prototype.click = function () {
+        HTMLAnchorElement.prototype.click = original;
+        resolve(fetch(this.href).then(async response => ({ name: this.download, buffer: await response.arrayBuffer() })));
+      };
+      document.querySelector('dialog .overlay-actions button').click();
+    });
+    try {
+      const { name, buffer } = await Promise.race([report, new Promise((_, reject) => {
+        setTimeout(() => reject(Error(document.querySelector('dialog [role=status]').textContent)), 8_000);
+      })]);
+      const files = new Map();
+      const view = new DataView(buffer);
+      const decode = new TextDecoder();
+      for (let offset = 0; view.getUint32(offset, true) === 0x04034b50;) {
+        const length = view.getUint16(offset + 26, true);
+        const size = view.getUint32(offset + 18, true);
+        const file = decode.decode(new Uint8Array(buffer, offset + 30, length));
+        offset += 30 + length;
+        files.set(file, new Uint8Array(buffer, offset, size));
+        offset += size;
+      }
+      return { name, cursors, count: files.size, first: files.has('000000-NEGRO-BLANCO.png'),
+        last: files.has('000122-NEGRO-BLANCO.png'),
+        unchanged: btoa(String.fromCharCode(...files.get('000000-NEGRO-BLANCO.png'))) === png.split(',')[1],
+        conflicts: [...files.keys()].filter(file => file.startsWith('revisar-coincidencias/')).length,
+        manifest: decode.decode(files.get('manifiesto.csv')).includes('Formato incompatible'),
+        status: document.querySelector('dialog [role=status]').textContent };
+    } finally {
+      HTMLAnchorElement.prototype.click = original;
+      document.querySelector('dialog[open]').close();
+    }
+  })()`);
+  assert.deepEqual(photoExport, { name:'Rastro_Fotografias_export.zip', cursors:[null,'página-2'], count:125,
+    first:true, last:true, unchanged:true, conflicts:2, manifest:true,
+    status:'126 de 126 fichas revisadas. 124 archivos preparados. 3 fichas con incidencias en el manifiesto.' });
+  await pause("!document.querySelector('dialog[open]')");
   await click('#inventory-new-product');
   await pause("document.querySelector('#catalog-management-run')?.options.length>1");
   await fill('catalog-management-estilo','QA-CATALOGO');
