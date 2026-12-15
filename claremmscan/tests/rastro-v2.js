@@ -345,11 +345,16 @@ async function run() {
   chrome.on('error', error => { startupError = error; });
   chrome.stderr.setEncoding('utf8').on('data', chunk => { chromeLog = (chromeLog + chunk).slice(-6000); });
   let socket;
+  const navigationInterrupted = error => error.message === 'Inspected target navigated or closed';
   async function until(fn, timeout = 8000) {
     const end = Date.now() + timeout;
     while (Date.now() < end) {
-      const result = await fn();
-      if (result) return result;
+      try {
+        const result = await fn();
+        if (result) return result;
+      } catch (error) {
+        if (!navigationInterrupted(error)) throw error;
+      }
       await new Promise(resolve => setTimeout(resolve, 70));
     }
     throw Error('Tiempo agotado en prueba de navegador');
@@ -423,7 +428,10 @@ async function run() {
       if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
       return result.value;
     }
-    const go = async url => { await send('Page.navigate', { url: site + url }); };
+    const go = async url => {
+      try { await send('Page.navigate', { url: site + url }); }
+      catch (error) { if (!navigationInterrupted(error)) throw error; }
+    };
     const ready = heading => until(() => evaluate(`document.querySelector('h1')?.textContent === ${JSON.stringify(heading)}`));
     const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     const viewport = width => send('Emulation.setDeviceMetricsOverride', {
