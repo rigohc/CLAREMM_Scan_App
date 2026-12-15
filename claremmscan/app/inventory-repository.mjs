@@ -826,7 +826,7 @@ export function catalogIntent(command, detail) {
   };
 }
 
-export function createInventoryRepository({ source, traceSource, context, isOnline, writer, outbox, onChange = () => {}, now = Date.now }) {
+export function createInventoryRepository({ source, traceSource, context, isOnline, writer, outbox, diagnostics, onChange = () => {}, now = Date.now }) {
   const cache = new Map();
   const photos = new Map();
   const reads = new Map();
@@ -1067,8 +1067,11 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
         if (!branches.length) return { rows: [], next: null, capped: false };
         const readStats = { requests: 0, networkMs: 0 };
         listReadStats.set(abort, readStats);
-        const { rows: data, ordered } = useExcel ? await source.listExcel(input, abort) : { rows: await source.list(input, abort) };
-        listReadStats.delete(abort);
+        const read = async () => useExcel ? source.listExcel(input, abort) : { rows: await source.list(input, abort) };
+        let result;
+        try { result = await (diagnostics ? diagnostics.observe('search', read) : read()); }
+        finally { listReadStats.delete(abort); }
+        const { rows: data, ordered } = result;
         const page = data.slice(0, remaining);
         const last = page.at(-1);
         const more = data.length > remaining;
@@ -1144,7 +1147,8 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
       if (refresh) photos.delete(key);
       return get(key, async abort => {
         const expiresAt = now() + PHOTO_CACHE_MS;
-        return { url: await source.photo(path, abort), expiresAt };
+        const read = () => source.photo(path, abort);
+        return { url: await (diagnostics ? diagnostics.observe('storage', read) : read()), expiresAt };
       }, signal, PHOTO_CACHE_MS, photos);
     },
     preview(command, detail) {
@@ -1197,11 +1201,15 @@ export function createInventoryRepository({ source, traceSource, context, isOnli
             if (entry.attempts) receipt = await writer.receipt?.(intent, context);
           }
           revision();
-          receipt ||= await writer.commit(intent, context, revision, entry?.media || media, branch);
+          const send = () => writer.commit(intent, context, revision, entry?.media || media, branch);
+          receipt ||= await (diagnostics ? diagnostics.observe(['image', 'gallery'].includes(intent.kind) ? 'storage' : 'catalog', send) : send());
           if (receipt?.eventId !== id || receipt.event !== intent.event || receipt.updated !== intent.records.length) {
             throw inventoryError('receipt', 'El servidor no confirmó el cambio.');
           }
-          if (entry) await outbox.remove(id).catch(error => console.warn('Rastro: limpiar cambio confirmado', error));
+          if (entry) {
+            const remove = () => outbox.remove(id);
+            await (diagnostics ? diagnostics.observe('storage', remove) : remove()).catch(() => {});
+          }
           if (!closed) {
             invalidateProducts(intent);
             onChange(receipt, { kind: intent.kind, ids: intent.records.map(row => row.id) });

@@ -62,7 +62,7 @@ async function consume(connect) {
   try {
     await client.connect();
     await client.query("set statement_timeout='480s'; set lock_timeout='8s'; set idle_in_transaction_session_timeout='20s'");
-    log('worker.ready');
+    log('worker.ready', { rssBytes: process.memoryUsage.rss() });
     while (!controller.signal.aborted) {
       await status('ready');
       const { rows: [row] } = await client.query({ text: 'select public.rastro_job_claim() job', query_timeout: 12_000 });
@@ -80,7 +80,8 @@ async function consume(connect) {
       log('worker.started', { job: row.job.id, kind: row.job.kind });
       const { rows: [outcome] } = await client.query('select public.rastro_job_execute($1,$2) result', [row.job.id, row.job.lease]);
       log('worker.finished', { job: row.job.id, kind: row.job.kind, state: outcome.result?.state || 'lease_changed',
-        code: outcome.result?.error || undefined, ms: Math.round(performance.now() - start) });
+        code: /^[A-Z0-9]{5}$/.test(outcome.result?.error || '') ? outcome.result.error : undefined,
+        ms: Math.round(performance.now() - start), rssBytes: process.memoryUsage.rss() });
       if (once) return;
     }
   } finally {

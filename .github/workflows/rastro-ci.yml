@@ -125,6 +125,7 @@ jobs:
         run: |
           RASTRO_COMMERCIAL_ACCEPTANCE=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci/comercial
           RASTRO_PRODUCT_ACCEPTANCE=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci/producto
+          RASTRO_SECURITY_BROWSER=1 node claremmscan/tests/rastro-v2.js entregables/rastro-ci/seguridad
       - name: PWA and prior phase regression
         timeout-minutes: 9
         run: |

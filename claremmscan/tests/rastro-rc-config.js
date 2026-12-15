@@ -9,12 +9,18 @@ async function test(){
  const initial=keys.map(key=>process.env[key]);
  delete process.env.VERCEL_ENV;
  delete process.env.RASTRO_PILOT_SCAN_DRAFTS;
- const config=(environment,url,host,organizations,expected=200)=>{
-  Object.assign(process.env,{RASTRO_ENVIRONMENT:environment,SUPABASE_URL:url,SUPABASE_PUBLISHABLE_KEY:'public-fixture',
+ const config=(environment,url,host,organizations,expected=200,key='sb_publishable_fixture')=>{
+  Object.assign(process.env,{RASTRO_ENVIRONMENT:environment,SUPABASE_URL:url,SUPABASE_PUBLISHABLE_KEY:key,
     RASTRO_STAGING_SUPABASE_HOST:host,RASTRO_STAGING_ORGANIZATIONS:organizations,RASTRO_STAGING_CAPABILITIES:'scan,operations,bogus'});
   return handler({method:'GET'},{setHeader(){},status(value){assert.equal(value,expected);return this;},json(payload){return payload;}});
  };
  try {
+  const legacy=role=>'fixture.'+Buffer.from(JSON.stringify({role})).toString('base64url')+'.signature';
+  for(const key of ['sb_secret_fixture',legacy('service_role'),legacy('authenticated'),'not-a-key']){
+   const value=await config('production','https://pilot.example.test','pilot.example.test',id,503,key);
+   assert.equal(value.publishableKey,undefined);
+  }
+  assert.equal((await config('production','https://pilot.example.test','pilot.example.test',id,200,legacy('anon'))).publishableKey,legacy('anon'));
   for(const environment of ['development','demo','production']){
    const value=await config(environment,'https://pilot.example.test','pilot.example.test',id);
    assert.equal(value.staging,undefined);

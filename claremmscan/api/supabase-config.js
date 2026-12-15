@@ -1,6 +1,14 @@
 'use strict';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const { observeResponse } = require('../lib/http-diagnostics.js');
+
+function isPublicKey(key) {
+  if (/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) return true;
+  if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(key)) return false;
+  try { return JSON.parse(Buffer.from(key.split('.')[1], 'base64url')).role === 'anon'; }
+  catch { return false; }
+}
 
 function stagingCapabilities(url) {
   if (process.env.RASTRO_ENVIRONMENT !== 'staging') return undefined;
@@ -30,7 +38,7 @@ function pilotCapabilities(url) {
   return { organization, capabilities, managed, workerReady: managed && process.env.RASTRO_PILOT_WORKER_READY === '1' };
 }
 
-module.exports = async function handler(req, res) {
+module.exports = observeResponse('supabase-config', async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
@@ -38,7 +46,7 @@ module.exports = async function handler(req, res) {
   }
   const url = process.env.SUPABASE_URL || '';
   const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || '';
-  if (!url || !publishableKey) {
+  if (!url || !isPublicKey(publishableKey)) {
     return res.status(503).json({ error: 'supabase_not_configured' });
   }
   const legacy = process.env.RASTRO_LEGACY_ORGANIZATION_ID || '';
@@ -47,5 +55,5 @@ module.exports = async function handler(req, res) {
   if (pilot === null) return res.status(503).json({ error: 'pilot_not_configured' });
   return res.status(200).json({ url, publishableKey,
     ...(UUID.test(legacy) ? {rastroLegacyOrganization:legacy.toLowerCase()} : {}), ...(staging ? {staging} : {}), ...(pilot ? {pilot} : {}) });
-};
+});
 module.exports.pilotCapabilities = pilotCapabilities;

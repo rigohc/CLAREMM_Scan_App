@@ -53,6 +53,52 @@ function fakeDb() {
   };
 }
 
+async function transportContracts() {
+  process.env.CLAREMM_AGENT_API_KEY = 'test-agent';
+  process.env.CLAREMM_AGENT_ORGANIZATION_ID = organizationId;
+  process.env.SUPABASE_URL = 'https://data.example.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-server-key';
+  let status = 503;
+  let writes = 0;
+  const originalFetch = global.fetch;
+  global.fetch = async (resource, options) => {
+    switch (new URL(resource).pathname) {
+      case '/rest/v1/organizations': return Response.json([org.organization]);
+      case '/rest/v1/rpc/rastro_legacy_writable': return Response.json(true);
+      case '/rest/v1/branches': return Response.json([]);
+      case '/rest/v1/corridas':
+        assert.equal(options.method, 'POST');
+        writes++;
+        return Response.json({ message: 'internal-detail-test' }, { status });
+      default: throw Error('Petición inesperada en prueba de transporte');
+    }
+  };
+  const request = {
+    method: 'POST', url: '/api/v1/catalog/corridas',
+    headers: { 'x-api-key': 'test-agent' },
+    body: { linea: 'NIÑAS', inicial: 15, final: 17.5, incremento: 0.5, motivo: 'prueba sintética' },
+  };
+  const call = () => {
+    const headers = new Map();
+    return api(request, { setHeader(key,value) { headers.set(key,value); },
+      status(n) { this.statusCode = n; return this; },
+      json(body) { return { headers, status: this.statusCode, body }; } });
+  };
+  try {
+    const transient = await call();
+    assert.equal(transient.status, 503);
+    assert.equal(writes, 1, 'Un fallo transitorio no repite una escritura');
+    assert.match(transient.headers.get('X-Request-Id'), /^[a-f0-9-]{36}$/);
+    status = 500;
+    const failure = await call();
+    assert.equal(failure.status, 502);
+    assert.equal(writes, 2);
+    assert.ok(!JSON.stringify(failure.body).includes('internal-detail-test'));
+  } finally {
+    global.fetch = originalFetch;
+  }
+}
+
 (async () => {
   const db = fakeDb();
   const invalid = await api.handleCreateCorrida(db, session, org, {
@@ -81,6 +127,7 @@ function fakeDb() {
   assert.equal(listed.estilo, 'COS901');
   assert.equal(listed.corridas.length, 1);
   assert.equal(listed.corridas[0].fuentes[0].external_id, '9');
+  await transportContracts();
 
   console.log('api-corridas: OK');
 })().catch(error => {

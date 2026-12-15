@@ -16,9 +16,9 @@ const {Client}=dependency(process.env.RASTRO_TEST_PG_DEPS)('pg');
 const service=createClient(api.href,env.SERVICE_ROLE_KEY||env.SECRET_KEY,{auth:{persistSession:false}});
 const postgres=new Client({connectionString:db.href});
 const manifest=join(folder,'inventory.json');
-const storage=new Set(['product-images','rastro-scan-evidence']);
+const storage=new Set(['product-images','product-media','rastro-scan-evidence']);
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const objects=async()=> (await postgres.query("select bucket_id bucket,name from storage.objects where bucket_id in ('product-images','rastro-scan-evidence') order by bucket_id,name")).rows;
+const objects=async()=> (await postgres.query('select bucket_id bucket,name from storage.objects where bucket_id=any($1) order by bucket_id,name', [[...storage]])).rows;
 async function download({bucket,name}){
   const entry=await service.storage.from(bucket).download(name);
   assert.equal(entry.error,null);
