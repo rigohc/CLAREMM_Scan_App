@@ -458,7 +458,7 @@ async function run() {
       })()`);
       await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
       await go('/app/inventario');
-      await until(() => evaluate("document.body.textContent.includes('Conéctate para validar tu cuenta en este dispositivo.')"));
+      await until(() => evaluate("document.body?.textContent.includes('Conéctate para validar tu cuenta en este dispositivo.')"));
       assert.ok(!await evaluate("document.querySelector('.inventory-open-product')"));
       await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
       await go('/demo/escaner');
