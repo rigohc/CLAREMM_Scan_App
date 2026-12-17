@@ -3,7 +3,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const handler = require('../api/ocr.js');
-process.env.CLAREMMSCAN_TEST = '1';
 
 const cases = [
   ['WhatsApp Image 2026-11-15 at 11.53.05 (1).jpeg', 'ROD410', 'NEGRO', '26.5'],
@@ -26,10 +25,10 @@ function response() {
 async function analyze(file) {
   const image = `data:image/jpeg;base64,${fs.readFileSync(file, 'base64')}`;
   const res = response();
-  await handler({ method: 'POST', body: { image } }, res);
+  await handler({ method: 'POST', headers: { authorization: 'Bearer ' + process.env.RASTRO_OCR_TEST_ACCESS_TOKEN },
+    body: { image, organization: process.env.RASTRO_OCR_TEST_ORGANIZATION, branch: process.env.RASTRO_OCR_TEST_BRANCH } }, res);
   if (res.statusCode !== 200) {
-    const provider = [res.body?.providerCode, res.body?.providerType, res.body?.providerReason, res.body?.providerMessage].filter(Boolean).join('/');
-    throw new Error(`${res.body?.error || res.statusCode}: ${res.body?.message || 'sin detalle'}${provider ? ` (${provider})` : ''}`);
+    throw new Error(`${res.body?.error || res.statusCode} · ${res.body?.message || 'sin detalle'}`);
   }
   return { provider: res.body.provider || 'desconocido', labels: res.body.labels || [] };
 }
@@ -38,6 +37,9 @@ async function analyze(file) {
   if (!process.env.GEMINI_API_KEY && !process.env.OPENAI_API_KEY) {
     console.error('Falta GEMINI_API_KEY u OPENAI_API_KEY. Configúrala solo en .env.local; nunca la guardes en Git.');
     process.exit(2);
+  }
+  if (!process.env.RASTRO_OCR_TEST_ACCESS_TOKEN || !process.env.RASTRO_OCR_TEST_ORGANIZATION || !process.env.RASTRO_OCR_TEST_BRANCH) {
+    throw Error('Configura el token, la empresa y la sucursal de prueba para autorizar OCR.');
   }
   const fixtureDir = path.resolve(__dirname, '../tests/prueba');
   const start = Math.max(0, Math.min(cases.length - 1, Number(process.argv[3]) || 0));
@@ -51,10 +53,10 @@ async function analyze(file) {
       const labels = result.labels;
       const match = labels.find(label => String(label.style).toUpperCase() === style);
       const ok = match && String(match.color).toUpperCase().includes(color) && String(match.size).replace(',', '.') === size;
-      console.log(`${ok ? '✓' : '✗'} ${name} [${result.provider}]:`, JSON.stringify(labels));
+      console.log(`${ok ? '✓' : '✗'} Caso ${caseIndex} · ${result.provider} · ${labels.length} etiquetas`);
       if (ok) passed++;
     } catch (error) {
-      console.log(`✗ ${name}: ${error.message}`);
+      console.log(`✗ Caso ${caseIndex} · ${error.message}`);
     }
   }
   console.log(`Resultado real de visión: ${passed}/${selectedCases.length} fotografías correctas.`);

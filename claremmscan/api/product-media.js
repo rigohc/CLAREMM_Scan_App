@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { inflateSync } = require('node:zlib');
+const { observeResponse } = require('../lib/http-diagnostics.js');
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const variantLimits = { original: [30000000, 50000000], detail: [2000000, 1600],
   small: [400000, 640], thumbnail: [102400, 256], export: [102400, 1024] };
@@ -87,7 +88,7 @@ async function verifyVariant({ organization, product, id, fileName, getObject },
   if (kind === 'export' && !validSazPng(data, measured)) throw issue('validation', 'El PNG para SAZ está dañado.', 422);
 }
 
-module.exports = async function handler(req, res) {
+module.exports = observeResponse('product-media', async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
@@ -97,10 +98,15 @@ module.exports = async function handler(req, res) {
   const publishable = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
   const service = process.env.RASTRO_MEDIA_SUPABASE_KEY;
   if (!url || !publishable || !service) return res.status(503).json({ code: 'save', message: 'La verificación de medios no está configurada.' });
-  const token = req.headers.authorization;
-  if (!/^Bearer [^ ]+$/.test(token || '')) return res.status(401).json({ code: 'session' });
+  const token = req.headers?.authorization;
+  if (typeof token !== 'string' || !/^Bearer [A-Za-z0-9_.-]{20,4096}$/.test(token)) return res.status(401).json({ code: 'session' });
   try {
-    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+    let body = req.body;
+    if (typeof body === 'string') {
+      if (body.length > 50000) throw issue('validation', 'Comando de fotografía inválido.', 422);
+      try { body = JSON.parse(body); }
+      catch { throw issue('validation', 'Comando de fotografía inválido.', 422); }
+    }
     const { organization, command } = body || {};
     const product = command?.productId;
     if (![organization, product, command?.eventId].every(value => uuid.test(value || '')) ||
@@ -115,8 +121,14 @@ module.exports = async function handler(req, res) {
         headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
       const data = await response.json();
       if (!response.ok) {
-        const code = { '23505': 'duplicate', '40001': 'conflict', '42501': 'permission', '22023': 'validation', '55000': 'upload' }[data.code] || 'save';
-        throw issue(code, data.message, response.status);
+        const mapped = {
+          '23505': ['duplicate', 'La operación ya tiene otro resultado.', 409],
+          '40001': ['conflict', 'La galería cambió.', 409],
+          '42501': ['permission', 'Tu cuenta no tiene acceso a la galería.', 403],
+          '22023': ['validation', 'La galería contiene datos inválidos.', 422],
+          '55000': ['upload', 'Una variante todavía no está disponible.', 409],
+        };
+        throw issue(...(mapped[data?.code] || ['save', 'No se pudo guardar la galería.', 503]));
       }
       return data;
     };
@@ -140,8 +152,8 @@ module.exports = async function handler(req, res) {
     }
     return res.status(200).json(await commit());
   } catch (error) {
-    return res.status(error.status || 503).json({ code: error.code || 'save', message: error.status
+    return res.status(error.status || 503).json({ code: error.status ? error.code : 'save', message: error.status
       ? error.message : 'No se pudo verificar la fotografía. Vuelve a intentar.' });
   }
-};
+});
 module.exports.verifyVariant = verifyVariant;

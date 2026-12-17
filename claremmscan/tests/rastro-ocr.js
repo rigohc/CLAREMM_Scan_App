@@ -4,13 +4,13 @@ const assert = require('node:assert/strict');
 const ocr = require('../api/ocr.js');
 
 const fixture = { labels: [{ style: 'RI-380', color: 'NEGRO', size: '9.5', quantity: 1 }], raw_text: 'RI-380 NEGRO 9.5' };
-const image = 'data:image/png;base64,AA==';
+const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXyoAAAAASUVORK5CYII=';
 
 const scope = { organization: '4cba2b7b-b8d1-48ec-8ed3-22dbceef356a', branch: '72d05bcb-ae0f-45ee-bbb0-a71992f0729b' };
 const authorization = 'Bearer fixture.valid.token.example';
 
 async function request(body, headers = {}) {
-  const response = { headers:{},setHeader(name,value) { this.headers[name]=value; }, status(value) { this.code = value; return this; }, json(data) { this.data = data; } };
+  const response = { headers:{},setHeader(name,value) { this.headers[name]=value; }, status(value) { this.code = value; this.statusCode = value; return this; }, json(data) { this.data = data; } };
   await ocr({ method: 'POST', body, headers }, response);
   return response;
 }
@@ -35,7 +35,9 @@ async function run() {
     return Response.json({ output_text: JSON.stringify(emitted) });
   };
 
-  const previous = await request({ image });
+  assert.equal((await request({ image })).code, 401);
+  assert.equal(requests.length, 0);
+  const previous = await request({ image, ...scope }, { authorization });
   assert.equal(previous.data.labels[0].style, 'RI380');
   assert.equal(previous.data.requests, undefined);
   const literal = await request({ image, ...scope, preserveTranscription: true }, { authorization });
@@ -51,17 +53,15 @@ async function run() {
   assert.deepEqual(alternative.data.requests, { gemini: 1, openai: 1 });
   assert.match(requests[3].body.instructions, /ceros iniciales/);
   assert.equal((await request({ image: 'malformada' })).code, 400);
+  assert.equal((await request({image:'data:image/png;base64,AA==',...scope},{authorization})).code,400);
   assert.equal((await request({ image, ...scope, preserveTranscription: true })).code, 401);
   admit = false;
   assert.equal((await request({ image, ...scope, preserveTranscription: true }, { authorization })).code, 429);
   assert.equal(requests.length, 4, 'Solicitudes denegadas no deben iniciar proveedores.');
-  process.env.CLAREMM_OCR_REQUIRE_AUTH = '1';
-  assert.equal((await request({ image })).code, 401);
   admit = true;
   const legacyAuthenticated = await request({ image, ...scope }, { authorization });
   assert.equal(legacyAuthenticated.code, 200);
   assert.equal(legacyAuthenticated.data.labels[0].style, 'RI380');
-  delete process.env.CLAREMM_OCR_REQUIRE_AUTH;
   process.env.RASTRO_SAAS_ENABLED='1';
   const saasDenied=await request({image});
   assert.equal(saasDenied.code,401);
@@ -79,6 +79,23 @@ async function run() {
   process.env.RASTRO_PILOT_SCAN_DRAFTS='1';
   emitted = { ...fixture, labels: Array(41).fill(fixture.labels[0]) };
   assert.equal((await request({image,...scope,preserveTranscription:true},{authorization})).data.labels.length,40);
+  const lines = [];
+  const write = process.stdout.write;
+  const diagnostics = process.env.RASTRO_DIAGNOSTICS;
+  try {
+    process.env.RASTRO_DIAGNOSTICS = '1';
+    process.stdout.write = value => { lines.push(JSON.parse(value)); return true; };
+    const response = await request({image,...scope,preserveTranscription:true},{authorization});
+    assert.equal(response.code,200);
+    assert.deepEqual(lines.map(line=>line.event),['ocr.provider','ocr.provider','http.response']);
+    assert.ok(lines.every(line=>line.id===response.headers['X-Request-Id']));
+    assert.deepEqual(Object.keys(lines[0]).sort(),['event','id','ms','outcome','provider']);
+    assert.deepEqual(Object.keys(lines[2]).sort(),['endpoint','event','id','ms','rssBytes','status']);
+  } finally {
+    process.stdout.write = write;
+    if (diagnostics === undefined) delete process.env.RASTRO_DIAGNOSTICS;
+    else process.env.RASTRO_DIAGNOSTICS = diagnostics;
+  }
   console.log('OCR · contratos anterior y literal, Gemini, OpenAI, conteo de intentos y validación, con proveedores simulados.');
 }
 

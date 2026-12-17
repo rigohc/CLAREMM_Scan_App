@@ -108,7 +108,7 @@ export function scanCloudSource(client, context) {
   };
 }
 
-export function createScanCloud({ store, source, context, isOnline, onReceipt = () => {} }) {
+export function createScanCloud({ store, source, context, isOnline, diagnostics, onReceipt = () => {} }) {
   const cancel = new AbortController();
   const signal = cancel.signal;
   let inFlight;
@@ -263,7 +263,10 @@ export function createScanCloud({ store, source, context, isOnline, onReceipt = 
 
   const sync = () => {
     if (!online()) return Promise.resolve();
-    if (!inFlight) inFlight = protectReleaseWork(flush).finally(() => { inFlight = null; });
+    if (!inFlight) {
+      const run = () => diagnostics ? diagnostics.observe('sync', flush, Boolean) : flush();
+      inFlight = protectReleaseWork(run).finally(() => { inFlight = null; });
+    }
     return inFlight;
   };
   return {

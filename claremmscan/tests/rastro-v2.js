@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const vercelHeaders = require('../vercel.json').headers;
 
 const scanner = path.resolve(__dirname, '..');
 const serve = process.argv[2] === '--serve';
@@ -31,6 +32,13 @@ function isolatedConfig() {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const pathname = url.pathname;
+  if (process.env.RASTRO_SECURITY_BROWSER === '1' && !serve) {
+    for (const { key, value } of vercelHeaders.find(rule => rule.source === '/(.*)').headers) res.setHeader(key, value);
+    if (/^\/(app|demo|login|platform)(\/|$)/.test(pathname)) {
+      const reportOnly = vercelHeaders.flatMap(rule => rule.headers).find(header => header.key === 'Content-Security-Policy-Report-Only');
+      res.setHeader(reportOnly.key, reportOnly.value);
+    }
+  }
   const testWorkbook = !serve && process.env.RASTRO_OPERATIONS_BROWSER_XLSX;
   if (testWorkbook && pathname === '/operations-test-xlsx.js') {
     res.setHeader('Content-Type', 'text/javascript');
@@ -337,11 +345,16 @@ async function run() {
   chrome.on('error', error => { startupError = error; });
   chrome.stderr.setEncoding('utf8').on('data', chunk => { chromeLog = (chromeLog + chunk).slice(-6000); });
   let socket;
+  const navigationInterrupted = error => error.message === 'Inspected target navigated or closed';
   async function until(fn, timeout = 8000) {
     const end = Date.now() + timeout;
     while (Date.now() < end) {
-      const result = await fn();
-      if (result) return result;
+      try {
+        const result = await fn();
+        if (result) return result;
+      } catch (error) {
+        if (!navigationInterrupted(error)) throw error;
+      }
       await new Promise(resolve => setTimeout(resolve, 70));
     }
     throw Error('Tiempo agotado en prueba de navegador');
@@ -415,7 +428,10 @@ async function run() {
       if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
       return result.value;
     }
-    const go = async url => { await send('Page.navigate', { url: site + url }); };
+    const go = async url => {
+      try { await send('Page.navigate', { url: site + url }); }
+      catch (error) { if (!navigationInterrupted(error)) throw error; }
+    };
     const ready = heading => until(() => evaluate(`document.querySelector('h1')?.textContent === ${JSON.stringify(heading)}`));
     const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     const viewport = width => send('Emulation.setDeviceMetricsOverride', {
@@ -425,6 +441,46 @@ async function run() {
     await send('Runtime.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['https://*'] });
+    if (process.env.RASTRO_SECURITY_BROWSER === '1') {
+      const initial = '(' + stubSupabase.toString() + ')(); window.fixture.role="admin";';
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: initial });
+      await viewport(1440);
+      await go('/app/inventario');
+      await until(() => evaluate("document.querySelector('.inventory-open-product strong')?.textContent==='000034'"));
+      await evaluate("location.hash='#/configuracion'");
+      await ready('Configuración');
+      const button = text => `[...document.querySelectorAll('button')].find(button=>button.textContent===${JSON.stringify(text)})`;
+      await evaluate(button('Diagnóstico de sesión') + '.click()');
+      await until(() => evaluate("document.querySelector('dialog[open]')?.textContent.includes('Consultas de inventario')"));
+      assert.ok(await evaluate("!document.querySelector('dialog[open]').textContent.includes('000034')"));
+      await evaluate("window.fixture.role='viewer'; window.fixture.auth('USER_UPDATED',window.fixture.session)");
+      await until(() => evaluate("document.body.textContent.includes('Permiso de la empresa · Consulta') && !document.querySelector('dialog[open]')"));
+      assert.ok(!(await evaluate('Boolean(' + button('Diagnóstico de sesión') + ')')));
+      const headers = await fetch(site + '/app/escaner');
+      assert.match(headers.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+      assert.match(headers.headers.get('permissions-policy'), /camera=\(self\)/);
+      await until(() => evaluate('navigator.serviceWorker.controller'));
+      await evaluate(`(()=>{
+        const {authStorageKey}=JSON.parse(localStorage.getItem('rastro-verified-scan-scope-v1'));
+        localStorage.setItem(authStorageKey,JSON.stringify({...window.fixture.session,expires_at:Math.floor(Date.now()/1000)-1}));
+      })()`);
+      await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+      await go('/app/inventario');
+      await until(() => evaluate("document.body?.textContent.includes('Conéctate para validar tu cuenta en este dispositivo.')"));
+      assert.ok(!await evaluate("document.querySelector('.inventory-open-product')"));
+      await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await go('/demo/escaner');
+      await until(() => evaluate("document.querySelector('#scan-demo-photo')"));
+      assert.ok(await evaluate("document.permissionsPolicy?.allowsFeature('camera') ?? document.featurePolicy.allowsFeature('camera')"));
+      assert.equal(await evaluate(`(async()=>{
+        const stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+        try { return stream.getVideoTracks().length; }
+        finally { for (const track of stream.getTracks()) track.stop(); }
+      })()`),1);
+      assert.deepEqual(exceptions, []);
+      console.log('Cabeceras candidatas, escáner, sesión vencida offline y diagnóstico con revocación de rol verificados.');
+      return;
+    }
     if (process.env.RASTRO_CATALOG_BROWSER === '1') {
       await require('./rastro-catalog-browser.js')({ send, evaluate, go, click, until, viewport, screenshotsDir });
       assert.deepEqual(exceptions, []);

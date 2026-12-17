@@ -222,7 +222,7 @@ function waitForPace(delay, signal) {
   });
 }
 
-export function recognitionService({ remote, isOnline = () => navigator.onLine, fetcher = fetch, authorize } = {}) {
+export function recognitionService({ remote, isOnline = () => navigator.onLine, fetcher = fetch, authorize, diagnostics } = {}) {
   let workerPromise;
   let nextVisionRequest = 0;
   const local = async blob => {
@@ -256,11 +256,12 @@ export function recognitionService({ remote, isOnline = () => navigator.onLine, 
           attempts.push('vision');
           requests.vision++;
           const token = authorize ? await authorize() : '';
-          const response = await fetcher('../api/ocr', {
+          const read = () => fetcher('../api/ocr', {
             method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
             body: JSON.stringify({ image, preserveTranscription: true, organization: scope?.organization, branch: scope?.branch }),
             signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
           });
+          const response = await (diagnostics ? diagnostics.observe('ocr', read, result => !result.ok) : read());
           const body = await response.json();
           for (const provider of ['gemini', 'openai']) requests[provider] = Number(body.requests?.[provider]) || 0;
           if (requests.gemini || body.provider === 'gemini') nextVisionRequest = Date.now() + 6500;

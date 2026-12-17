@@ -118,6 +118,21 @@ async function flow(company,foreign){
   assert.equal((await repo.captureLookup('00')).products.length,0);
   assert.deepEqual(await valid(operator.client.from('products').select('id').eq('organization_id',org)),[]);
   await assert.rejects(rpc(operator,'branch_catalog',{p_org:foreign.org,p_style:'34'}),{code:'42501'});
+  assert.deepEqual(await valid(owner.client.from('products').select('id').eq('id',foreign.product)),[]);
+  await assert.rejects(rpc(owner,'tenant_create_product',{p_org:foreign.org,p_id:id(),
+    p_value:{style:'LIMIT-TEST',color:'CAFE',run:'18-21.5'}}),{code:'42501'});
+  for (const attempt of [
+    owner.client.from('products').update({precio:0}).eq('id',foreign.product).select('id'),
+    owner.client.from('products').delete().eq('id',foreign.product).select('id'),
+  ]) {
+    const {data,error}=await attempt;
+    if(error) assert.equal(error.code,'42501');
+    else assert.deepEqual(data,[]);
+  }
+  assert.deepEqual(await valid(foreign.owner.client.from('products').select('id').eq('id',foreign.product)),[{id:foreign.product}]);
+  await assert.rejects(rpc(owner,'tenant_details',{p_org:foreign.org}),{code:'42501'});
+  await assert.rejects(rpc(owner,'platform_set',{p_org:org,p_state:'suspended',p_subscription:'trial',p_reason:'Permiso de prueba'}),{code:'42501'});
+  await assert.rejects(rpc(owner,'product_media_gallery',{p_org:foreign.org,p_product:foreign.product}),{code:'42501'});
   const shoe = { p_org: org,
     p_value: { style:'CAJA99', color:'NEGRO', brand:'Prueba', material:'SINTETICO', size:'19.5' },
     p_definition: { line:'NIÑAS', start:'17.5', end:'21.5', step:'0.5' } };
@@ -232,6 +247,8 @@ try {
   const b=await flow(second,first);
   const platform=await account('rc-plataforma');
   await admin.query("insert into rastro_private.platform_members values($1,'admin')",[platform.user.id]);
+  await assert.rejects(rpc(platform,'tenant_details',{p_org:first.org}),{code:'42501'});
+  assert.deepEqual(await valid(platform.client.from('products').select('id').eq('id',first.product)),[]);
   await rpc(platform,'platform_set',{p_org:first.org,p_state:'suspended',p_subscription:'trial',p_reason:'Interrupción sintética'});
   const paused=scanCloudSource(first.operator.client,{organization:{id:first.org}});
   assert.deepEqual(await paused.list('captures',signal()),[]);
@@ -241,7 +258,8 @@ try {
   if(process.env.RASTRO_RC_FIXTURE) await writeFile(process.env.RASTRO_RC_FIXTURE,JSON.stringify({
     url:api.href,publishableKey:browserKey,session:first.operator.session,org:first.org,main:first.main,scoped:true,
   }),{mode:0o600,flag:'wx'});
-  console.log(JSON.stringify({companies:2,pairsEach:3,concurrentWorkers:2,scanMs:[a.scanMs,b.scanMs],snapshot:true,revocation:true,storage:true}));
+  console.log(JSON.stringify({companies:2,pairsEach:3,concurrentWorkers:2,scanMs:[a.scanMs,b.scanMs],snapshot:true,revocation:true,storage:true,
+    catalogIsolation:true,platformIsolation:true}));
   }
 } finally {
   await Promise.allSettled([admin.end(),...workers.map(worker=>worker.end())]);

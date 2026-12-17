@@ -85,8 +85,7 @@ module.exports = async ({ send, evaluate, go, until, viewport, screenshotsDir, t
   if (sdk && fixture?.login) {
     await send('Page.addScriptToEvaluateOnNewDocument',{source:sdk});
     await go('/login?scan-cloud=1&next='+encodeURIComponent('/app/configuracion?scan-cloud=1'));
-    await heading('Iniciar sesión');
-    await until(()=>evaluate("document.querySelector('.login-form button[type=submit]')?.disabled === false"));
+    await until(()=>evaluate("location.pathname==='/login' && new URLSearchParams(location.search).has('scan-cloud') && document.querySelector('.login-form button[type=submit]')?.disabled === false"));
     const submit = async password=>{
       await evaluate(`document.querySelector('#login-email').value=${JSON.stringify(fixture.login.email)};
         document.querySelector('#login-password').value=${JSON.stringify(password)};

@@ -10,6 +10,7 @@ import { createInventoryView } from './inventory.mjs';
 import { openScanStore } from './scan-store.mjs';
 import { catalogOutbox } from './catalog-outbox.mjs';
 import { createReleaseUpdates } from './release-updates.mjs';
+import { createSessionDiagnostics } from './session-diagnostics.mjs';
 import { protectReleaseWork, releaseWorkPending } from './release-work.mjs';
 import { userError } from './errors.mjs';
 import { recognitionService } from './recognition.mjs';
@@ -126,6 +127,7 @@ let scanError;
 let lastScopeCheck = 0;
 let authEventVersion = 0;
 let initializing = false;
+let diagnostics = createSessionDiagnostics();
 const catalogChannel = !demo && typeof BroadcastChannel === 'function' ? new BroadcastChannel('rastro-catalog-v1') : null;
 const updates = createReleaseUpdates({ safeToReload: () => {
   if (!sampleReady || state.get().loading || releaseWorkPending() || document.querySelector('dialog[open]')) return false;
@@ -178,6 +180,7 @@ function repositoryFor(view) {
     const catalogPermission = !view.context.scoped && (catalogWrites || scanWrites && !view.context.managed)
       && ['admin','editor'].includes(view.context.role);
     inventoryRepository = createInventoryRepository({ source, traceSource, context: view.context, isOnline: online,
+      diagnostics: view.demo ? undefined : diagnostics,
       outbox: view.demo ? (demoSession.durable ? demoSession.outbox : null) : view.context.user ? catalogOutbox(view.context) : null,
       writer: view.demo ? sample.mediaWriter : !view.context.offline && view.context.canOperate
         ? rpcCatalogWriter(client, { photoOnly: !catalogWrites, priceAllowed: true, physicalOnly: !catalogPermission }) : null,
@@ -194,6 +197,7 @@ function repositoryFor(view) {
 function recognitionFor(view) {
   const { context } = view;
   return view.demo ? sample.recognition : recognitionService({
+    diagnostics,
     remote: context.canOperate && !context.offline && (!onlyOrganization || scanCloud || scanDrafts),
     isOnline: () => state.get().online && !context.offline,
     authorize: async () => (await client?.auth.getSession())?.data?.session?.access_token,
@@ -216,7 +220,7 @@ function startScanner(view) {
       };
       const enabled = scanWrites && (!context.managed || scanCloud) && !context.offline && !view.demo && context.canOperate;
       const cloud = enabled && scanCloud ? createScanCloud({
-        store, source: scanCloudSource(client, context), context, isOnline, onReceipt: invalidateStock,
+        store, source: scanCloudSource(client, context), context, isOnline, diagnostics, onReceipt: invalidateStock,
       }) : null;
       const draftOnly = (scanDrafts || context.offlineScanDrafts) && !scanWrites && !context.offlineScanCloud;
       const workflow = scanWorkflow({ store, context, isOnline, cloud, draftOnly, lookup: repository.captureLookup, shoeLookup: repository.shoeRuns,
@@ -444,6 +448,21 @@ function recoveryPanel(view) {
     }}));
 }
 
+async function openDiagnostics(view) {
+  const { context } = state.get();
+  if (context !== view.context || context.role !== 'admin' || context.offline || context.suspended || view.demo) return;
+  const repository = inventoryRepository?.organization === context.organization?.id ? inventoryRepository : null;
+  const pending = await repository?.pendingChanges().then(rows => rows.length).catch(() => null);
+  if (state.get().context !== context) return;
+  const samples = diagnostics.snapshot();
+  Dialog({ title: 'Diagnóstico de esta sesión', content: h('div', {},
+    h('p', {}, 'Mediciones de este dispositivo desde que se abrió la empresa.'),
+    Number.isInteger(pending) && h('p', {}, 'Cambios de catálogo en este dispositivo · ' + pending),
+    samples.length ? h('ul', {}, samples.map(row => h('li', {},
+      `${row.label} · ${row.total} observaciones · ${row.errors} fallos · última ${row.ms} ms`)))
+      : h('p', {}, 'Aún no hay mediciones en esta sesión.')) });
+}
+
 function configuration(view) {
   return h('div', { class: 'settings-grid' },
     h('section', { class: 'panel bridge-panel' }, h('h2', {}, 'Cuenta'),
@@ -456,6 +475,8 @@ function configuration(view) {
       SyncIndicator({ online: view.online, pending: view.pending, busy: view.loading, demo: view.demo }),
       view.dashboard?.readAt && h('p', {}, 'Última consulta · ' + formatReadAt(view.dashboard.readAt)),
       Button({ label: 'Fuentes de indicadores', icon: 'help', onClick: () => Dialog({ title: 'Fuentes de indicadores', content: summaryAbout(view.demo) }) }),
+      !view.demo && view.context.role === 'admin' && !view.context.offline && !view.context.suspended &&
+        Button({ label: 'Diagnóstico de sesión', icon: 'help', onClick: () => void openDiagnostics(view) }),
       !view.demo && Button({ label: 'Ver demostración', onClick: handlers.enterDemo })),
     updates.panel);
 }
@@ -646,6 +667,7 @@ window.addEventListener('storage', () => {
 });
 
 function clearSessionViews(userId, error = '') {
+  diagnostics = createSessionDiagnostics();
   dashboardRequest?.abort();
   cache.clear();
   scanView?.close();

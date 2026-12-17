@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const core = require('../lib/branch-upload-core.js');
 const corridasCore = require('../lib/corridas-core.js');
+const { observeResponse } = require('../lib/http-diagnostics.js');
 
 const ORG_NAME = 'CLAREMM';
 const PRODUCT_SELECT = 'id,estilo,color,marca,proveedor,temporada,sublinea,departamento,clasificacion,linea,corrida,acabado,precio,source_system,estado,imagen,descripcion,activo,created_at,organization_id';
@@ -130,6 +131,7 @@ async function passwordGrant(url, apiKey, email, password) {
     method: 'POST',
     headers: { apikey: apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
+    signal: AbortSignal.timeout(8_000),
   });
   const raw = await authResponse.text();
   let auth = null;
@@ -181,6 +183,7 @@ function restClient(session) {
         ...(prefer ? { Prefer: prefer } : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(15_000),
     });
     if (response.status === 401 && !session.service && attempt === 0) {
       sessionCache.value = null;
@@ -192,19 +195,19 @@ function restClient(session) {
     }
     if ((response.status === 429 || response.status === 503) && attempt < 2) {
       const wait = retryAfterOf(response, response.status === 429 ? 2 : 1);
-      if (attempt === 0 && wait <= 3) {
+      const readOnly = method === 'GET' || (method === 'POST' && resource === 'rpc/rastro_legacy_writable');
+      if (readOnly && attempt === 0 && wait <= 3) {
         await sleep(wait * 1000);
         return rest(resource, { method, body, prefer, attempt: attempt + 1 });
       }
       throw fail(response.status === 429 ? 429 : 503, response.status === 429 ? 'rate_limited' : 'supabase_unavailable', 'Supabase rechazó la petición por carga. Reintenta.', {
         retry_after: wait,
-        resource,
       });
     }
     const raw = await response.text();
     let data = null;
     try { data = raw ? JSON.parse(raw) : null; } catch { data = { message: raw }; }
-    if (!response.ok) throw Object.assign(fail(502, 'supabase_error', data?.message || data?.details || raw || response.status, { resource }),
+    if (!response.ok) throw Object.assign(fail(502, 'supabase_error', 'El servicio de datos no pudo completar la solicitud.'),
       { databaseCode: data?.code });
     return data;
   }
@@ -1287,11 +1290,11 @@ async function handler(req, res) {
     return send(res, 200, result);
   } catch (error) {
     const status = error.status || 500;
-    return send(res, status, error.public || { error: { code: 'unexpected', message: error.message || 'Error inesperado.' } });
+    return send(res, status, error.public || { error: { code: 'unexpected', message: 'No se pudo completar la solicitud.' } });
   }
 }
 
-module.exports = handler;
+module.exports = observeResponse('legacy-api', handler);
 module.exports.handleApply = handleApply;
 module.exports.handlePatchProduct = handlePatchProduct;
 module.exports.handleDeleteProduct = handleDeleteProduct;

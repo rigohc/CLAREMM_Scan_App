@@ -1,6 +1,6 @@
 'use strict';
 
-const { randomUUID } = require('node:crypto');
+const { observeResponse, writeDiagnostic } = require('../lib/http-diagnostics.js');
 
 const MAX_LABELS = 40;
 const MAX_IMAGE_CHARACTERS = 3_500_000;
@@ -137,7 +137,6 @@ function parseStructuredText(text) {
 
 function providerFailure(provider, status, response) {
   const providerCode = String(response?.error?.code || response?.error?.status || '');
-  const providerType = String(response?.error?.type || response?.error?.status || '');
   const noCredit = providerCode === 'credit_balance_exhausted' || providerCode === 'insufficient_quota';
   const invalidKey = status === 401 || status === 403 || providerCode === 'PERMISSION_DENIED' || providerCode === 'UNAUTHENTICATED';
   const unavailableModel = status === 404 || providerCode === 'NOT_FOUND';
@@ -155,10 +154,6 @@ function providerFailure(provider, status, response) {
           ? `${provider === 'gemini' ? 'Gemini alcanzó su cuota gratuita o límite temporal' : 'OpenAI alcanzó su límite temporal'}. Intenta nuevamente.`
           : `No fue posible analizar la imagen con ${provider === 'gemini' ? 'Gemini' : 'OpenAI'}.`;
   error.provider = provider;
-  error.providerCode = providerCode;
-  error.providerType = providerType;
-  error.providerReason = (response?.error?.details || []).map(detail => detail?.reason || detail?.metadata?.reason || '').filter(Boolean).join(',');
-  error.providerMessage = typeof response?.error?.message === 'string' ? response.error.message.slice(0, 500) : '';
   return error;
 }
 
@@ -264,7 +259,7 @@ async function authorizeVision(req, body) {
   } catch { return 503; }
 }
 
-async function recognize(req, res) {
+async function recognize(req, res, id) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return send(res, 405, { error: 'method_not_allowed', message: 'Usa una solicitud POST.' });
@@ -300,14 +295,19 @@ async function recognize(req, res) {
     }
   }
 
-  if (body.preserveTranscription === true || process.env.CLAREMM_OCR_REQUIRE_AUTH === '1' || process.env.RASTRO_SAAS_ENABLED === '1' ||
-      process.env.RASTRO_ENVIRONMENT === 'pilot') {
-    const authorized = await authorizeVision(req, body);
-    if (authorized !== 200) return send(res, authorized, {
-      error: 'vision_admission_denied',
-      message: authorized === 429 ? 'No hay cupo de OCR para esta cuenta o sucursal.' : 'No se pudo autorizar el reconocimiento en la nube.',
-    });
+  const { rasterMime, rasterSize } = await import('../lib/raster-format.mjs');
+  const separator = image.indexOf(',');
+  const mime = image.slice(5, image.indexOf(';'));
+  const bytes = Buffer.from(image.slice(separator + 1), 'base64');
+  const size = rasterMime(bytes) === mime ? rasterSize(bytes, mime) : null;
+  if (!size?.width || !size.height || size.width > 4096 || size.height > 4096) {
+    return send(res, 400, { error: 'invalid_image', message: 'El formato o la resolución de la imagen no son válidos.' });
   }
+  const authorized = await authorizeVision(req, body);
+  if (authorized !== 200) return send(res, authorized, {
+    error: 'vision_admission_denied',
+    message: authorized === 429 ? 'No hay cupo de OCR para esta cuenta o sucursal.' : 'No se pudo autorizar el reconocimiento en la nube.',
+  });
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 55_000);
   const preserveTranscription = body.preserveTranscription === true;
@@ -315,17 +315,21 @@ async function recognize(req, res) {
   const metrics = preserveTranscription ? { requests } : {};
   try {
     const failures = [];
-    if (process.env.GEMINI_API_KEY) {
+    const providers = [
+      ['gemini', process.env.GEMINI_API_KEY, analyzeWithGemini],
+      ['openai', process.env.OPENAI_API_KEY, analyzeWithOpenAI],
+    ];
+    for (const [provider, configured, analyze] of providers) {
+      if (!configured) continue;
+      const started = performance.now();
       try {
-        const result = await analyzeWithGemini(image, controller.signal, preserveTranscription, requests);
-        return send(res, 200, { provider: 'gemini', labels: result.labels, rawText: result.raw_text, ...metrics });
-      } catch (error) { failures.push(error); }
-    }
-    if (process.env.OPENAI_API_KEY) {
-      try {
-        const result = await analyzeWithOpenAI(image, controller.signal, preserveTranscription, requests);
-        return send(res, 200, { provider: 'openai', labels: result.labels, rawText: result.raw_text, ...metrics });
-      } catch (error) { failures.push(error); }
+        const result = await analyze(image, controller.signal, preserveTranscription, requests);
+        writeDiagnostic({ event: 'ocr.provider', id, provider, outcome: 'ok', ms: Math.round(performance.now() - started) });
+        return send(res, 200, { provider, labels: result.labels, rawText: result.raw_text, ...metrics });
+      } catch (error) {
+        writeDiagnostic({ event: 'ocr.provider', id, provider, outcome: 'failed', ms: Math.round(performance.now() - started) });
+        failures.push(error);
+      }
     }
     const error = failures[0] || new Error('vision_unavailable');
     if (error.name === 'AbortError') throw error;
@@ -333,11 +337,7 @@ async function recognize(req, res) {
       error: error.publicCode || 'vision_unavailable',
       message: error.publicMessage || 'El servicio de visión no está disponible.',
       provider: error.provider || '',
-      providerCode: error.providerCode || '',
-      providerType: error.providerType || '',
-      providerReason: error.providerReason || '',
       ...metrics,
-      ...(process.env.CLAREMMSCAN_TEST === '1' ? { providerMessage: error.providerMessage || '' } : {}),
     });
   } catch (error) {
     const timedOut = error?.name === 'AbortError';
@@ -351,15 +351,4 @@ async function recognize(req, res) {
   }
 }
 
-module.exports = async function handler(req, res) {
-  const id = randomUUID();
-  const started = Date.now();
-  res.setHeader('X-Request-Id', id);
-  res.setHeader('Cache-Control', 'no-store');
-  try { return await recognize(req,res); }
-  finally {
-    if (process.env.RASTRO_DIAGNOSTICS === '1') {
-      process.stdout.write(JSON.stringify({event:'ocr.response',id,status:res.statusCode,ms:Date.now()-started})+'\n');
-    }
-  }
-};
+module.exports = observeResponse('ocr', recognize);
